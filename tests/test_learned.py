@@ -226,3 +226,22 @@ def test_a_valid_request_passes(write):
     kit = _contract_kit(write)
     with kit:
         assert requests.post(f"{kit.url}/v1/quotes?currency=SGD", json={"sku": "kettle", "qty": 2}, timeout=5).ok
+
+
+# D. Connection-level faults (WireMock: CONNECTION_RESET_BY_PEER, EMPTY_RESPONSE); mockkit had status and delay only
+@pytest.mark.parametrize("fault", ["connection_reset", "empty_response"])
+def test_fault_reaches_the_client_as_a_connection_error(fault):
+    m = HttpMock([{"method": "GET", "path": "/x", "times": 1, "fault": fault},
+                  {"method": "GET", "path": "/x", "json": {"ok": True}}])
+    with m:
+        with pytest.raises(requests.exceptions.ConnectionError):
+            requests.get(m.url + "/x", timeout=5)
+        assert requests.get(m.url + "/x", timeout=5).json() == {"ok": True}   # the server keeps serving
+        m.raise_handler_errors()
+
+
+def test_unknown_fault_is_rejected():
+    from mockkit import MockError
+
+    with pytest.raises(MockError, match="fault"):
+        HttpMock([{"method": "GET", "path": "/x", "fault": "explode"}])

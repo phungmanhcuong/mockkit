@@ -6,7 +6,11 @@ from __future__ import annotations
 import base64
 import gzip
 import json
+import logging
+import os
 import re
+import socket
+import struct
 import threading
 import time
 from typing import Any
@@ -23,6 +27,17 @@ def path_regex(template: str) -> re.Pattern:
     """`/users/{user-id}` -> regex for fullmatch. A concrete path matches only itself."""
     parts = re.split(r"(\{[^/{}]+\})", template)
     return re.compile("".join("[^/]+" if p.startswith("{") else re.escape(p) for p in parts))
+
+
+class _QuietFaults(logging.Filter):
+    """Werkzeug logs a traceback when it writes to a connection a `connection_reset` fault closed on purpose."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return not (msg.startswith("Error on request") and "Invalid file descriptor: -1" in msg)
+
+
+logging.getLogger("werkzeug").addFilter(_QuietFaults())
 
 
 class _FastStopServer(HTTPServer):
@@ -141,6 +156,8 @@ class HttpMock:
             for problem in check_request(hit["_spec"], r.method, r.path, query, body):
                 with self._lock:
                     self.contract_violations.append(f"{r.method} {r.path} breaks the contract: {problem}")
+        if hit.get("fault"):
+            return self._fault(r, hit["fault"])
         if hit.get("delay"):
             time.sleep(float(hit["delay"]))
         # recorded/hand-written headers: drop the ones that describe the old body; Content-Type case-insensitive
@@ -161,6 +178,18 @@ class HttpMock:
             if not has_type:
                 headers["Content-Type"] = "text/plain; charset=utf-8"
         return Response(data, status=int(hit.get("status", 200)), headers=headers)
+
+    @staticmethod
+    def _fault(r: Request, fault: str) -> Response:
+        """Break the connection the way a failing server or network does; the client sees a connection error."""
+        sock = r.environ["werkzeug.socket"]
+        if fault == "connection_reset":  # RST instead of FIN: SO_LINGER on, timeout 0
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        if fault == "empty_response":
+            sock.shutdown(socket.SHUT_RDWR)  # FIN without a byte of response
+        else:  # close the descriptor itself: Werkzeug's file wrappers would otherwise keep the connection open
+            os.close(sock.detach())
+        return Response(b"", status=200)  # never reaches the client
 
     @staticmethod
     def _match(e: dict, req: dict) -> bool:

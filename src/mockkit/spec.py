@@ -28,7 +28,9 @@ AWS_KEYS = {
     "features",
     "description",
 }
+FAULTS = {"connection_reset", "empty_response"}
 HTTP_KEYS = {
+    "fault",
     "method",
     "path",
     "match",
@@ -92,6 +94,8 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     bad = set(e) - allowed
     if bad:
         raise MockError(f"{src}: unknown key(s) {sorted(bad)}; allowed {sorted(allowed)}")
+    if section == "http" and "fault" in e and e["fault"] not in FAULTS:
+        raise MockError(f"{src}: unknown fault {e['fault']!r}; use one of {sorted(FAULTS)}")
     need = ("service", "operation") if section == "aws" else ("path",)
     if any(k not in e for k in need):
         raise MockError(f"{src}: needs {need}")
