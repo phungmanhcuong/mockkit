@@ -1,0 +1,10 @@
+{
+  "description": "GetItem for an unknown key: DynamoDB returns no Item at all.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "response": {}
+    }
+  ]
+}

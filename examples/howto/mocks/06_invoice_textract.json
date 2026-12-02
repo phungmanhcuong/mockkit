@@ -1,0 +1,15 @@
+{
+  "description": "Textract built from a real document by aws-textract-simulator; no blocks written by hand.",
+  "aws": [
+    {
+      "service": "textract",
+      "operation": "AnalyzeDocument",
+      "match": {
+        "FeatureTypes": [
+          "TABLES"
+        ]
+      },
+      "from_document": "../../docs/invoice.docx"
+    }
+  ]
+}

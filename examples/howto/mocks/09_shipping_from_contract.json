@@ -1,0 +1,16 @@
+{
+ "openapi": "../specs/shipping.yaml",
+ "http": [
+  {
+   "method": "POST",
+   "path": "/v1/quotes",
+   "status": 200,
+   "description": "createQuote",
+   "json": {
+    "price_cents": 1500,
+    "currency": "SGD",
+    "eta_days": 3
+   }
+  }
+ ]
+}

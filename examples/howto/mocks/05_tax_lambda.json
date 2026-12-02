@@ -1,0 +1,39 @@
+{
+  "description": "Two answers from one Lambda, chosen by the request payload: a normal result, and a function error.",
+  "aws": [
+    {
+      "service": "lambda",
+      "operation": "Invoke",
+      "match": {
+        "FunctionName": "tax-calculator",
+        "Payload": {
+          "amount_cents": 1000,
+          "country": "SG"
+        }
+      },
+      "response": {
+        "StatusCode": 200,
+        "Payload": {
+          "total_cents": 1090
+        }
+      }
+    },
+    {
+      "service": "lambda",
+      "operation": "Invoke",
+      "match": {
+        "Payload": {
+          "country": "XX"
+        }
+      },
+      "response": {
+        "StatusCode": 200,
+        "FunctionError": "Unhandled",
+        "Payload": {
+          "errorMessage": "unknown country XX",
+          "errorType": "KeyError"
+        }
+      }
+    }
+  ]
+}

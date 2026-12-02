@@ -17,6 +17,13 @@ Mock any boto3 call (DynamoDB, Lambda, Textract, OpenSearch control plane, any s
 uv add --dev "mockkit[textract] @ git+<this repo>"     # or a path dependency; `textract` extra is optional
 ```
 
+## Start here: worked examples
+
+`examples/howto/` is a small inventory service (`inventory.py`) and one short test per feature (`test_howto.py`),
+each with its JSON file in `examples/howto/mocks/`: DynamoDB item / missing / error / pages, Lambda result and function
+error, Textract from a document, a third-party API with a retry, OpenSearch search with a shared base response, stubs
+generated from OpenAPI, inline stubs, and what a wrong stub looks like. Run them with `uv run pytest examples/howto -v`.
+
 ## One test, one JSON file
 
 ```python

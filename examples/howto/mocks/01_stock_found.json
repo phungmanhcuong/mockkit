@@ -1,0 +1,23 @@
+{
+  "description": "GetItem returns an item. `plain: true` lets you write DynamoDB items as plain JSON.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {
+        "TableName": "inventory",
+        "Key": {
+          "pk": "SKU#kettle"
+        }
+      },
+      "response": {
+        "Item": {
+          "pk": "SKU#kettle",
+          "qty": 12,
+          "name": "Kettle"
+        }
+      }
+    }
+  ]
+}

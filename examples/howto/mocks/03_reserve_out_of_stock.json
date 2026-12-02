@@ -1,0 +1,23 @@
+{
+  "description": "The conditional update fails. The stub also matches the condition, so dropping it from the code fails this test.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "UpdateItem",
+      "plain": true,
+      "match": {
+        "Key": {
+          "pk": "SKU#kettle"
+        },
+        "ConditionExpression": "qty >= :n",
+        "ExpressionAttributeValues": {
+          ":n": 50
+        }
+      },
+      "error": {
+        "code": "ConditionalCheckFailedException",
+        "message": "The conditional request failed"
+      }
+    }
+  ]
+}

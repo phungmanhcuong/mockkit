@@ -1,0 +1,110 @@
+"""The code under test for the how-to examples: a small inventory service.
+
+It talks to DynamoDB, a Lambda, Textract, a third-party HTTP API and OpenSearch, the way real code does:
+clients are created inside the functions, and endpoints/names come from environment variables.
+Nothing here knows about mockkit.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+import boto3
+import requests
+from botocore.exceptions import ClientError
+from opensearchpy import OpenSearch
+
+REGION = "ap-southeast-1"
+
+
+class OutOfStock(Exception):
+    pass
+
+
+class TaxError(Exception):
+    pass
+
+
+def _table() -> Any:
+    return boto3.resource("dynamodb", region_name=REGION).Table(os.environ["INVENTORY_TABLE"])
+
+
+# -- DynamoDB ---------------------------------------------------------------------------------------------------
+def get_stock(sku: str) -> int | None:
+    item = _table().get_item(Key={"pk": f"SKU#{sku}"}).get("Item")
+    return int(item["qty"]) if item else None
+
+
+def reserve(sku: str, n: int) -> None:
+    """Take n items, but never go below zero (the condition is the business rule)."""
+    try:
+        _table().update_item(
+            Key={"pk": f"SKU#{sku}"},
+            UpdateExpression="SET qty = qty - :n",
+            ConditionExpression="qty >= :n",
+            ExpressionAttributeValues={":n": n},
+        )
+    except ClientError as e:
+        if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            raise OutOfStock(sku) from e
+        raise
+
+
+def all_skus() -> list[str]:
+    """Every SKU, following DynamoDB's pages."""
+    skus: list[str] = []
+    kwargs: dict = {"ProjectionExpression": "pk"}
+    while True:
+        page = _table().scan(**kwargs)
+        skus += [i["pk"].removeprefix("SKU#") for i in page["Items"]]
+        if "LastEvaluatedKey" not in page:
+            return skus
+        kwargs["ExclusiveStartKey"] = page["LastEvaluatedKey"]
+
+
+# -- Lambda -----------------------------------------------------------------------------------------------------
+def price_with_tax(amount_cents: int, country: str) -> int:
+    r = boto3.client("lambda", region_name=REGION).invoke(
+        FunctionName=os.environ["TAX_FUNCTION"],
+        Payload=json.dumps({"amount_cents": amount_cents, "country": country}).encode(),
+    )
+    body = json.loads(r["Payload"].read())
+    if "FunctionError" in r:
+        raise TaxError(body.get("errorMessage", "unknown"))
+    return int(body["total_cents"])
+
+
+# -- Textract ---------------------------------------------------------------------------------------------------
+def invoice_total(document: bytes) -> str:
+    """The text on the line after the line that says "Total"."""
+    r = boto3.client("textract", region_name=REGION).analyze_document(
+        Document={"Bytes": document}, FeatureTypes=["TABLES"]
+    )
+    lines = [b["Text"] for b in r["Blocks"] if b["BlockType"] == "LINE"]
+    return lines[lines.index("Total") + 1]
+
+
+# -- third-party HTTP API ---------------------------------------------------------------------------------------
+def shipping_quote(sku: str, qty: int, country: str) -> int:
+    """Ask the carrier for a price; retry once when the carrier is briefly unavailable."""
+    for attempt in range(2):
+        r = requests.post(
+            f"{os.environ['SHIPPING_URL']}/v1/quotes",
+            json={"sku": sku, "qty": qty, "country": country},
+            headers={"X-Api-Key": os.environ["SHIPPING_KEY"]},
+            timeout=5,
+        )
+        if r.status_code == 503 and attempt == 0:
+            continue
+        r.raise_for_status()
+        return int(r.json()["price_cents"])
+    raise RuntimeError("unreachable")
+
+
+# -- OpenSearch (data plane) ------------------------------------------------------------------------------------
+def search_products(text: str) -> list[str]:
+    client = OpenSearch(hosts=[os.environ["SEARCH_URL"]], use_ssl=False)
+    r = client.search(index="products", body={"query": {"match": {"name": text}}, "size": 5})
+    return [h["_source"]["name"] for h in r["hits"]["hits"]]
