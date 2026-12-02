@@ -25,8 +25,10 @@ def test_customer_cannot_reserve_more_than_in_stock(story):
 
 
 def test_a_busy_database_does_not_fail_the_lookup(story):
-    """A short database overload does not fail a stock lookup."""
-    story.given("the stock database is busy for one moment", stub="stock/read_throttled_once")
+    """A moment when the stock database is busy does not fail a stock lookup."""
+    story.given(
+        "12 kettles are in stock, and the stock database is busy for one moment", stub="stock/read_throttled_once"
+    )
     stock = story.when("the clerk looks up kettles", inventory.get_stock, "kettle")
     with story.then("the clerk still sees 12 kettles"):
         assert stock.value == 12
@@ -35,7 +37,7 @@ def test_a_busy_database_does_not_fail_the_lookup(story):
 def in_stock(sku: str, qty: int) -> Fact:
     """The business fact and its stub from the same numbers, so the text cannot drift from the data."""
     return Fact(
-        f"{qty} {sku}s are in stock",
+        f"{qty} {sku if qty == 1 else sku + 's'} {'is' if qty == 1 else 'are'} in stock",
         {
             "aws": [
                 {
@@ -57,5 +59,5 @@ def test_stock_is_reported_as_stored(story, qty):
     """Stock is reported exactly as the warehouse stores it."""
     story.given(in_stock("kettle", qty))
     stock = story.when("the clerk looks up kettles", inventory.get_stock, "kettle")
-    with story.then(f"the clerk sees {qty} kettles"):
+    with story.then(f"the clerk sees {qty} {'kettle' if qty == 1 else 'kettles'}"):
         assert stock.value == qty

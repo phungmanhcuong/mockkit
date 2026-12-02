@@ -86,3 +86,33 @@ def test_cookbook_lists_every_example_test():
     }
     listed = {t.split("::")[1] for r in gen_docs.RECIPES for t in r[6]}
     assert names - listed == set(), f"example tests missing from the cookbook: {sorted(names - listed)}"
+
+
+def test_living_document_matches_the_story_examples():
+    """docs/stories.md is what `pytest examples/stories --mockkit-stories=docs/stories.md` writes now."""
+    import subprocess
+
+    out = ROOT / "docs" / "stories.md"
+    fresh = ROOT / "docs" / ".stories.check.md"  # same folder: links are relative to the document
+    try:
+        r = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                "examples/stories",
+                f"--mockkit-stories={fresh}",
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        assert r.returncode == 0, r.stdout[-2000:]
+        assert fresh.read_text() == out.read_text(), (
+            "run: uv run pytest examples/stories --mockkit-stories=docs/stories.md"
+        )
+    finally:
+        fresh.unlink(missing_ok=True)

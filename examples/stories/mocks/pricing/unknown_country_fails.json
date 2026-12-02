@@ -4,7 +4,9 @@
       "service": "lambda",
       "operation": "Invoke",
       "match": {
+        "FunctionName": "tax-calculator",
         "Payload": {
+          "amount_cents": 1000,
           "country": "XX"
         }
       },

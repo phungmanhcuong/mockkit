@@ -5,3 +5,4 @@ __pycache__/
 *.egg-info/
 .venv310/
 .venv314/
+docs/.stories.check.md

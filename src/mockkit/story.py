@@ -95,8 +95,10 @@ class Result(Generic[T]):
 
     def raised(self, kind: type[BaseException] | tuple[type[BaseException], ...]) -> bool:
         """True when the action raised this kind of error."""
-        self._checked = True
-        return isinstance(self._error, kind)
+        matched = isinstance(self._error, kind)
+        if matched:  # `assert not result.raised(KeyError)` must not silence an unexpected error
+            self._checked = True
+        return matched
 
 
 class Story:
@@ -110,6 +112,8 @@ class Story:
         """A precondition, in business words. `stub` names mock files by business fact: `"stock/kettles_12"` is
         `mocks/stock/kettles_12.json` next to the test; a dict is a mock document built in Python."""
         __tracebackhide__ = True
+        if isinstance(fact, Fact) and stub is not None:
+            raise TypeError("given(Fact(...), stub=...): put the stub inside the Fact, not both")
         text, stubs = (fact.text, fact.stub) if isinstance(fact, Fact) else (fact, stub)
         step = self._start("Given", text)
         try:
@@ -121,8 +125,9 @@ class Story:
 
     def _load(self, stub: str | dict) -> str:
         if isinstance(stub, dict):
-            self.kit.load_doc(stub, name="inline stub")
-            return "inline"
+            name = f"inline stub {len(self.steps)}"
+            self.kit.load_doc(stub, name=name)
+            return name
         path = self.base / (stub if stub.endswith(".json") else f"{self.mocks_dir}/{stub}.json")
         if not path.exists():
             raise MockError(f"no stub file for {stub!r}: looked for {os.path.relpath(path, self.base)}")
@@ -138,11 +143,12 @@ class Story:
 
     def when(self, text: str, action: Callable[..., Any] | None = None, /, *args: Any, **kwargs: Any) -> Any:
         """The action under test. With a callable: runs it now and returns a Result. Without: a `with` block."""
+        self.check_results()  # an earlier action's error nobody looked at fails here, before a new action
         step = self._start("When", text)
         result: Result[Any] = Result(step)
         self._results.append(result)
         if action is None:
-            return _WhenBlock(result)
+            return _WhenBlock(self, result)
         try:
             result.value = action(*args, **kwargs)
         except MockError as e:  # a request no stub matches is a test problem, never the business outcome
@@ -162,8 +168,11 @@ class Story:
             yield
         except BaseException as e:
             self._fail(step, e)
+            unchecked = next((r for r in self._results if r._error is not None and not r._checked), None)
+            if unchecked is not None and isinstance(e, AssertionError) and e.__cause__ is None:
+                unchecked._checked = True  # shown here as the cause; not raised again at the end
+                e.__cause__ = unchecked._error
             raise
-        self.check_results()
 
     # -- bookkeeping --------------------------------------------------------------------------------------------
     def _start(self, keyword: str, text: str) -> Step:
@@ -189,7 +198,7 @@ class Story:
         unused = self.kit.aws.unused() + http.unused()
         for s in self.steps:
             for src in unused:
-                if any(Path(p).name == src.split("#")[0] for p in s.stubs):
+                if any(Path(p).name == src.split("#")[0] or p == src.split("#")[0] for p in s.stubs):
                     late.append((s, f"stub {src} was never used"))
         for step, problem in late:
             if step is not None and step.status == "passed":
@@ -206,8 +215,12 @@ class Story:
 
     def _fail(self, step: Step, e: BaseException, why: str = "") -> None:
         step.status = "failed" if isinstance(e, AssertionError) and not isinstance(e, MockError) else "error"
-        first = (str(e).strip().splitlines() or [""])[0]
+        lines = str(e).strip().splitlines() or [""]
+        first = lines[0]
         step.detail = f"{type(e).__name__}: {first}" if not isinstance(e, AssertionError) else first
+        if isinstance(e, MockError):  # the line that says what differed
+            diff = next((ln.strip() for ln in lines if "stub wants" in ln), "")
+            step.detail = f"{type(e).__name__}: {first}" + (f"; {diff}" if diff else "")
         if why:
             step.detail = f"{step.detail} ({why})"
         if hasattr(e, "add_note"):  # Python 3.11+: the business step appears in the traceback too
@@ -227,14 +240,15 @@ class Story:
 class _WhenBlock:
     """`with story.when("...") as result:` for actions that take several lines; set `result.value` if needed."""
 
-    def __init__(self, result: Result[Any]) -> None:
-        self.result = result
+    def __init__(self, story: Story, result: Result[Any]) -> None:
+        self.story, self.result = story, result
 
     def __enter__(self) -> Result[Any]:
         return self.result
 
     def __exit__(self, kind: type[BaseException] | None, e: BaseException | None, tb: Any) -> bool:
-        if isinstance(e, MockError):  # a test problem, not the business outcome
+        if isinstance(e, MockError) or (e is not None and not isinstance(e, Exception)):
+            self.story._fail(self.result._step, e)  # a test problem (or pytest.fail / exit), not the outcome
             return False
         if isinstance(e, Exception):
             self.result._error = e

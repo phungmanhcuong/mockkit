@@ -123,7 +123,7 @@ def test_unchecked(story):
         pass
 """,
     )
-    r.assert_outcomes(failed=1)
+    r.assert_outcomes(passed=1, errors=1)  # reported when the story ends (a later Then may still check it)
     r.stdout.fnmatch_lines(["*OutOfStock: 50 requested, 12 available*"])
 
 
@@ -240,7 +240,7 @@ def test_living_document(project):
     assert doc.count("Reserving reduces stock") == 1
     assert "plain test without story" not in doc.lower()
     assert "[`mocks/stock/kettles_12.json`](../mocks/stock/kettles_12.json)" in doc
-    assert "<details>" in doc and re.search(r"\| Stock \| 4 \| 3 \| 1 \| 0 \|", doc)
+    assert "<details>" in doc and re.search(r"\| Stock \| 3 \| 4 \| 3 \| 1 \| 0 \|", doc)
     first = doc
     run(project, DOC_TESTS, "--mockkit-stories=docs/stories.md")
     assert (project.path / "docs" / "stories.md").read_text() == first  # deterministic: no timestamps
@@ -335,3 +335,150 @@ def test_label(story):
         r"body at weight_g: '750' is not of type 'integer'",
         out,
     )
+
+
+# -- round-2 review (Gemini Neon High): written before the fixes ---------------------------------------------------
+def test_r2_raised_marks_checked_only_on_a_match(project):
+    """`assert not result.raised(KeyError)` must not silence an unexpected OutOfStock."""
+    r = run(
+        project,
+        """
+def test_wrong_check(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    result = story.when("the customer reserves 50 kettles", service.reserve, "kettle", 50)
+    with story.then("no key error"):
+        assert not result.raised(KeyError)
+""",
+    )
+    assert r.ret != 0
+    r.stdout.fnmatch_lines(["*OutOfStock: 50 requested, 12 available*"])
+
+
+def test_r2_an_error_may_be_checked_in_a_later_then(project):
+    r = run(
+        project,
+        """
+def test_two_thens(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    result = story.when("the customer reserves 50 kettles", service.reserve, "kettle", 50)
+    with story.then("the stock is unchanged"):
+        assert service.stock("kettle") == 12
+    with story.then("the reservation is refused"):
+        assert result.raised(service.OutOfStock)
+""",
+    )
+    r.assert_outcomes(passed=1)
+
+
+def test_r2_with_block_mock_error_marks_the_when_step(project):
+    r = run(
+        project,
+        """
+def test_block(story):
+    story.given("a teapot", stub={"aws": [{"service": "dynamodb", "operation": "GetItem", "plain": True,
+        "match": {"Key": {"pk": "SKU#teapot"}}, "response": {}}]})
+    with story.when("the clerk looks up kettles"):
+        service.stock("kettle")
+""",
+    )
+    r.assert_outcomes(failed=1)
+    assert "💥 When the clerk looks up kettles" in r.stdout.str()
+
+
+def test_r2_transcript_shows_the_mismatch_line(project):
+    r = run(
+        project,
+        """
+def test_refused(story):
+    story.given("a teapot", stub={"aws": [{"service": "dynamodb", "operation": "GetItem", "plain": True,
+        "match": {"Key": {"pk": "SKU#teapot"}}, "response": {}}]})
+    story.when("the clerk looks up kettles", service.stock, "kettle")
+""",
+    )
+    assert re.search(
+        r"💥 When the clerk looks up kettles  — .*match\.Key\.pk\.S: stub wants 'SKU#teapot', request has 'SKU#kettle'",
+        r.stdout.str(),
+    )
+
+
+def test_r2_a_then_that_fails_names_the_error_the_when_raised(project):
+    r = run(
+        project,
+        """
+def test_crash(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    result = story.when("the customer reserves kettles", service.reserve, "kettle", "fifty")
+    with story.then("the reservation is refused as out of stock"):
+        assert result.raised(service.OutOfStock)
+""",
+    )
+    r.assert_outcomes(failed=1)
+    r.stdout.fnmatch_lines(["*TypeError*", "*The above exception was the direct cause*"])
+
+
+def test_r2_fact_and_stub_together_is_an_error(project):
+    r = run(
+        project,
+        """
+def test_both(story):
+    story.given(Fact("12 kettles are in stock", "stock/kettles_12"), stub="stock/kettles_12")
+""",
+    )
+    r.stdout.fnmatch_lines(["*TypeError*Fact*stub*"])
+
+
+DOC2 = """
+__doc__ = "Stock: what the warehouse holds."  # run() puts imports first, so set the module docstring explicitly
+
+class TestShop:
+    @feature("Stock")
+    @pytest.mark.parametrize("n", [1, 2])
+    def test_same_name(self, story, n):
+        story.given("12 kettles | in stock", stub="stock/kettles_12")
+        left = story.when(f"the customer reserves {n}", service.reserve, "kettle", n)
+        with story.then("some are left"):
+            assert left.value > 0
+
+class TestOther:
+    @feature("Stock")
+    @pytest.mark.parametrize("m", [5])
+    def test_same_name(self, story, m):
+        story.given("12 kettles are in stock", stub="stock/kettles_12")
+        left = story.when(f"the customer reserves {m}", service.reserve, "kettle", m)
+        with story.then("some are left"):
+            assert left.value > 0
+
+@feature("Stock")
+@pytest.mark.xfail(reason="rounding bug #12")
+def test_expected_failure(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    left = story.when("the customer reserves 5", service.reserve, "kettle", 5)
+    with story.then("8 are left"):
+        assert left.value == 8
+"""
+
+
+def test_r2_document_classes_xfail_counts_banner_feature_text(project):
+    r = run(project, DOC2, "--mockkit-stories=docs/stories.md")
+    r.assert_outcomes(passed=3, xfailed=1)
+    doc = (project.path / "docs" / "stories.md").read_text()
+    assert doc.count("Same name") == 2  # one scenario per class, not merged
+    assert "expected to fail: rounding bug #12" in doc
+    assert re.search(r"\| Stock \| 3 \| 4 \| 3 \| 0 \| 1 \|", doc)  # scenarios, cases, passed, failed, skipped
+    assert re.search(r"\| \*\*Total\*\* \| 3 \| 4 \|", doc)
+    assert "Every AWS and HTTP dependency" in doc  # scope banner
+    assert "Stock: what the warehouse holds." in doc  # module docstring under the feature
+    assert "12 kettles \\| in stock" in doc  # pipes escaped in Markdown
+
+
+def test_r2_partial_run_is_marked(project):
+    run(project, DOC2 + "\n\ndef test_other(story):\n    pass\n", "--mockkit-stories=docs/stories.md", "-k", "expected")
+    doc = (project.path / "docs" / "stories.md").read_text()
+    assert "Partial run" in doc
+
+
+def test_r2_collect_only_does_not_overwrite_the_document(project):
+    (project.path / "docs").mkdir()
+    (project.path / "docs" / "stories.md").write_text("keep me")
+    run(project, DOC2, "--mockkit-stories=docs/stories.md", "--collect-only")
+    assert (project.path / "docs" / "stories.md").read_text() == "keep me"

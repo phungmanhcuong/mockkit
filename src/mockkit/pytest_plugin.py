@@ -107,5 +107,10 @@ def story(request: pytest.FixtureRequest, mockkit: Kit) -> Iterator[Story]:
     )
     request.node.stash[_STORY] = st
     yield st
-    st.attribute_late_problems()  # before the mockkit fixture's teardown checks report them
-    st.check_results()
+    try:
+        st.check_results()  # an action's error that no Then looked at
+    except BaseException:
+        request.node.stash[_FAILED] = True  # so the mockkit teardown neither records nor adds unused-stub noise
+        raise
+    if not request.node.stash.get(_FAILED, False) and mockkit.strict:
+        st.attribute_late_problems()  # before the mockkit fixture's teardown checks report them
