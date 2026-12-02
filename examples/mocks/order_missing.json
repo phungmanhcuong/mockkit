@@ -1,0 +1,9 @@
+{
+ "aws": [
+  {
+   "service": "dynamodb",
+   "operation": "GetItem",
+   "response": {}
+  }
+ ]
+}

@@ -1,0 +1,17 @@
+{
+ "aws": [
+  {
+   "service": "lambda",
+   "operation": "Invoke",
+   "response": {
+    "StatusCode": 200,
+    "FunctionError": "Unhandled",
+    "Payload": {
+     "errorMessage": "tax table missing",
+     "errorType": "KeyError",
+     "stackTrace": []
+    }
+   }
+  }
+ ]
+}

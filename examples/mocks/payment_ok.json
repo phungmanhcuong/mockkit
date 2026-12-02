@@ -1,0 +1,22 @@
+{
+ "http": [
+  {
+   "method": "POST",
+   "path": "/v1/charges",
+   "match": {
+    "json": {
+     "order_id": "o-1",
+     "amount": 1250
+    },
+    "headers": {
+     "Idempotency-Key": "o-1"
+    }
+   },
+   "status": 200,
+   "json": {
+    "id": "ch_123",
+    "status": "succeeded"
+   }
+  }
+ ]
+}

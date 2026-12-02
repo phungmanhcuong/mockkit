@@ -1,0 +1,66 @@
+openapi: 3.0.3
+info: {title: shop, version: "1"}
+paths:
+  /users/{id}:
+    get:
+      operationId: getUser
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/User"}
+        "404": {description: missing}
+  /orders:
+    get:
+      operationId: listOrders
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, minItems: 2, maxItems: 5, items: {$ref: "#/components/schemas/Order"}}
+                  next: {type: string, nullable: true}
+    post:
+      operationId: createOrder
+      responses:
+        "201":
+          description: created
+          content:
+            application/json:
+              example: {id: "o-1", total: 12.5, status: NEW, created_at: "2026-12-02T10:00:00Z"}
+              schema: {$ref: "#/components/schemas/Order"}
+  /health:
+    get:
+      responses:
+        "204": {description: no body}
+components:
+  schemas:
+    User:
+      type: object
+      required: [id, email, role]
+      properties:
+        id: {type: string, format: uuid}
+        email: {type: string, format: email}
+        role: {type: string, enum: [admin, member]}
+        nickname: {type: string, nullable: true, maxLength: 20}
+        password: {type: string, writeOnly: true}
+    Order:
+      allOf:
+        - type: object
+          required: [id, total]
+          properties:
+            id: {type: string}
+            total: {type: number, minimum: 0, maximum: 500}
+        - type: object
+          required: [status, created_at]
+          properties:
+            status: {type: string, enum: [NEW, PAID, SHIPPED]}
+            created_at: {type: string, format: date-time}
+            lines: {type: integer, minimum: 1, maximum: 9}
+            note: {oneOf: [{type: string}, {type: integer}]}

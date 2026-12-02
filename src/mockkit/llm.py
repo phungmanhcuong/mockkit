@@ -1,0 +1,128 @@
+"""Realistic fake records from an OpenAI model (Responses API, Structured Outputs), cached to a JSON file.
+
+Tests read the cache only; the model is called when a record set is missing or `refresh=True`, and never in CI
+unless MOCKKIT_ALLOW_LLM=1. Every record is validated against the original schema before it is cached.
+The API key comes from OPENAI_API_KEY and is never written anywhere.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+
+from .spec import MockError
+
+# Structured Outputs strict subset (developers.openai.com/api/docs/guides/structured-outputs, Dec 2026):
+# minLength/maxLength are not listed, so they are dropped here and enforced by the jsonschema check after the call.
+KEEP = {"type", "properties", "required", "items", "enum", "const", "description", "anyOf", "minimum", "maximum",
+        "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "pattern", "format"}
+FORMATS = {"date-time", "time", "date", "duration", "email", "hostname", "ipv4", "ipv6", "uuid"}
+DEFAULT_MODEL = "gpt-6-luna"        # cheapest active model on 2 Dec 2026; gpt-5-mini/nano shut down 11 Dec 2026
+DEFAULT_EFFORT = "none"
+
+
+def strict_schema(s: Any) -> Any:
+    """JSON Schema -> the Structured Outputs strict subset: every object closed, every property required
+    (optional ones become nullable), oneOf -> anyOf, allOf merged, unknown keywords dropped."""
+    if not isinstance(s, dict):
+        return s
+    s = copy.deepcopy(s)
+    if "allOf" in s:
+        merged: dict = {"type": "object", "properties": {}, "required": []}
+        for part in s.pop("allOf"):
+            merged["properties"].update(part.get("properties", {}))
+            merged["required"] += part.get("required", [])
+        s = {**merged, **s}
+    if "oneOf" in s:
+        s["anyOf"] = s.pop("oneOf")
+    out = {k: v for k, v in s.items() if k in KEEP}
+    if out.get("format") not in FORMATS:
+        out.pop("format", None)
+    if "anyOf" in out:
+        out["anyOf"] = [strict_schema(x) for x in out["anyOf"]]
+    if "items" in out:
+        out["items"] = strict_schema(out["items"])
+    if out.get("type") == "object" or "properties" in out:
+        props = out.get("properties", {})
+        req = set(s.get("required", []))
+        out["properties"] = {k: strict_schema(v) if k in req else {"anyOf": [strict_schema(v), {"type": "null"}]}
+                             for k, v in props.items()}
+        out["required"] = list(props)
+        out["additionalProperties"] = False
+        out["type"] = "object"
+    return out
+
+
+def _drop_nulls(record: Any, schema: Any) -> Any:
+    """Optional properties came back as null (strict mode needs them all); drop them unless null is allowed."""
+    if isinstance(record, dict) and isinstance(schema, dict):
+        props, req = schema.get("properties", {}), set(schema.get("required", []))
+        return {k: _drop_nulls(v, props.get(k)) for k, v in record.items() if v is not None or k in req}
+    if isinstance(record, list) and isinstance(schema, dict):
+        return [_drop_nulls(v, schema.get("items")) for v in record]
+    return record
+
+
+def _key(schema: dict, count: int, hint: str, model: str) -> str:
+    blob = json.dumps({"schema": schema, "count": count, "hint": hint, "model": model}, sort_keys=True)
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def call_openai(schema: dict, count: int, hint: str, model: str) -> tuple[list, dict]:
+    key = os.environ.get("OPENAI_API_KEY")
+    if not key:
+        raise MockError("OPENAI_API_KEY is not set and the record set is not in the cache")
+    wrapper = {"type": "object", "properties": {"records": {"type": "array", "items": strict_schema(schema)}},
+               "required": ["records"], "additionalProperties": False}
+    prompt = (f"Generate exactly {count} realistic, varied test records that fit the schema. "
+              f"Use plausible but fictional values (no real people, emails at example.com). "
+              f"Include some edge cases (long text, unicode, boundary numbers) where the schema allows. {hint}")
+    payload: dict = {"model": model, "input": prompt, "store": False,
+                     "max_output_tokens": int(os.environ.get("MOCKKIT_MAX_OUTPUT_TOKENS", "16000")),
+                     "text": {"format": {"type": "json_schema", "name": "records", "schema": wrapper, "strict": True}}}
+    payload["reasoning"] = {"effort": os.environ.get("MOCKKIT_OPENAI_REASONING", DEFAULT_EFFORT)}
+    base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    req = urllib.request.Request(f"{base}/responses", data=json.dumps(payload).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            resp = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        raise MockError(f"OpenAI {e.code}: {e.read()[:500].decode('utf-8', 'replace')}") from None
+    if resp.get("status") != "completed":
+        raise MockError(f"OpenAI response {resp.get('status')}: {resp.get('incomplete_details')}")
+    parts = [c for item in resp.get("output", []) if item.get("type") == "message" for c in item.get("content", [])]
+    refusal = [c.get("refusal") for c in parts if c.get("type") == "refusal"]
+    if refusal:
+        raise MockError(f"OpenAI refused: {refusal[0]}")
+    text = "".join(c.get("text", "") for c in parts if c.get("type") == "output_text")
+    return json.loads(text)["records"], resp.get("usage", {})
+
+
+def fake(schema: dict, count: int = 5, cache: str | Path = "fake_data.json", hint: str = "",
+         model: str | None = None, refresh: bool = False) -> list:
+    """Return `count` records for `schema`: from the cache file, else from the model (then cached)."""
+    model = model or os.environ.get("MOCKKIT_OPENAI_MODEL", DEFAULT_MODEL)
+    path = Path(cache)
+    store = json.loads(path.read_text()) if path.exists() else {}
+    k = _key(schema, count, hint, model)
+    if k in store and not refresh:
+        return store[k]["records"]
+    if os.environ.get("CI") and not os.environ.get("MOCKKIT_ALLOW_LLM"):
+        raise MockError(f"fake data {k} is not in {path}; generate it locally and commit the file")
+    records, usage = call_openai(schema, count, hint, model)
+    records = [_drop_nulls(r, schema) for r in records]
+    v = jsonschema.Draft202012Validator(schema, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
+    errors = [f"record {i}: {e.message}" for i, r in enumerate(records) for e in v.iter_errors(r)]
+    if errors or len(records) != count:
+        raise MockError(f"model output rejected ({len(records)} of {count} records): {errors[:5]}")
+    store[k] = {"model": model, "hint": hint, "usage": usage, "records": records}
+    path.write_text(json.dumps(store, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    return records

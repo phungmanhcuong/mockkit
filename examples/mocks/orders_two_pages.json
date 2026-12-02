@@ -1,0 +1,53 @@
+{
+ "aws": [
+  {
+   "service": "dynamodb",
+   "operation": "Query",
+   "plain": true,
+   "times": 1,
+   "match": {
+    "IndexName": "by_customer",
+    "ExpressionAttributeValues": {
+     ":v0": "acme"
+    }
+   },
+   "response": {
+    "Items": [
+     {
+      "pk": "ORDER#o-1",
+      "sk": "META",
+      "customer": "acme"
+     }
+    ],
+    "Count": 1,
+    "ScannedCount": 1,
+    "LastEvaluatedKey": {
+     "pk": "ORDER#o-1",
+     "sk": "META",
+     "customer": "acme"
+    }
+   }
+  },
+  {
+   "service": "dynamodb",
+   "operation": "Query",
+   "plain": true,
+   "match": {
+    "ExclusiveStartKey": {
+     "pk": "ORDER#o-1"
+    }
+   },
+   "response": {
+    "Items": [
+     {
+      "pk": "ORDER#o-2",
+      "sk": "META",
+      "customer": "acme"
+     }
+    ],
+    "Count": 1,
+    "ScannedCount": 1
+   }
+  }
+ ]
+}

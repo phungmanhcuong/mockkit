@@ -1,0 +1,19 @@
+{
+ "description": "duplicate create -> ConditionalCheckFailedException",
+ "aws": [
+  {
+   "service": "dynamodb",
+   "operation": "PutItem",
+   "plain": true,
+   "match": {
+    "Item": {
+     "pk": "ORDER#o-1"
+    }
+   },
+   "error": {
+    "code": "ConditionalCheckFailedException",
+    "message": "The conditional request failed"
+   }
+  }
+ ]
+}
