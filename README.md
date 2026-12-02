@@ -101,18 +101,14 @@ If the code builds the key wrong, no stub matches and the test fails with the fi
 ## How it works
 
 ```mermaid
-flowchart LR
-    subgraph test["your test"]
-        M["@pytest.mark.mockkit('mocks/x.json')"]
-        C["your code"]
-    end
-    C -- "boto3 call" --> B["botocore"]
-    B -- "before-call event" --> K{{"mockkit<br/>stubs from JSON"}}
-    K -- "parsed response<br/>(retries via botocore)" --> B
-    C -- "HTTP call" --> S["local server<br/>127.0.0.1"]
+flowchart TB
+    C["your code"] -->|"boto3 call (sync or async)"| B["botocore"]
+    C -->|"HTTP call"| S["local server · 127.0.0.1"]
+    B -->|"before-call event"| K{{"mockkit"}}
     S --> K
-    M -. "loads + checks" .-> K
-    K -. "teardown: unused stubs,<br/>unmatched calls" .-> R(["pass / fail"])
+    J[("mocks/x.json<br/>checked on load")] --> K
+    K -->|"answer from the file<br/>(botocore still validates, retries, raises)"| C
+    K -.->|"at teardown"| R(["unused stubs · unmatched calls · contract breaks"])
 ```
 
 botocore still validates the request, runs the DynamoDB resource layer and raises modeled exceptions; mockkit only
