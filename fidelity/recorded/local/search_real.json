@@ -1,0 +1,35 @@
+{
+  "_shards": {
+    "failed": 0,
+    "skipped": 0,
+    "successful": 1,
+    "total": 1
+  },
+  "hits": {
+    "hits": [
+      {
+        "_id": "o-1",
+        "_index": "orders",
+        "_score": 0.04789114,
+        "_source": {
+          "customer": "acme"
+        }
+      },
+      {
+        "_id": "o-2",
+        "_index": "orders",
+        "_score": 0.04789114,
+        "_source": {
+          "customer": "acme"
+        }
+      }
+    ],
+    "max_score": 0.04789114,
+    "total": {
+      "relation": "eq",
+      "value": 2
+    }
+  },
+  "timed_out": false,
+  "took": 2
+}

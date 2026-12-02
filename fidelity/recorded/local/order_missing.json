@@ -1,0 +1,21 @@
+{
+  "aws": [
+    {
+      "match": {
+        "Key": {
+          "pk": {
+            "S": "ORDER#nope"
+          },
+          "sk": {
+            "S": "META"
+          }
+        },
+        "TableName": "orders"
+      },
+      "operation": "GetItem",
+      "response": {},
+      "service": "dynamodb",
+      "times": 1
+    }
+  ]
+}

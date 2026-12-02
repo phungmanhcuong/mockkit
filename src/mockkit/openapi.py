@@ -195,7 +195,8 @@ def check(spec: dict, http_entries: list[dict]) -> list[str]:
         if media is None or "json" not in e:
             continue
         schema = to_jsonschema(spec, media.get("schema", {}))
-        for err in jsonschema.Draft202012Validator(schema).iter_errors(e["json"]):
+        v = jsonschema.Draft202012Validator(schema, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
+        for err in v.iter_errors(e["json"]):
             loc = "/".join(map(str, err.absolute_path)) or "(root)"
             problems.append(f"{name}: {method.upper()} {p} {status} at {loc}: {err.message}")
     return problems

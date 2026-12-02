@@ -75,6 +75,8 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
         return parse_timestamp(value)
     if t == "blob" and isinstance(value, str):
         return base64.b64decode(value)
+    if t == "blob" and isinstance(value, (dict, list)):        # JSON written inline, e.g. a Lambda Payload
+        return json.dumps(value).encode()
     return value
 
 
@@ -89,6 +91,12 @@ def to_json(shape: Shape | None, value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, (bytes, bytearray)):
+        try:
+            doc = json.loads(value)
+            if isinstance(doc, (dict, list)):
+                return doc
+        except ValueError:
+            pass
         return base64.b64encode(value).decode()
     if isinstance(value, Decimal):
         return int(value) if value == value.to_integral_value() else float(value)
@@ -175,6 +183,8 @@ def _meta(status: int) -> dict:
 class AwsMock:
     """Serve AWS calls from stub entries. `record=True` lets calls through and keeps what came back."""
 
+    max_calls = 1000
+
     def __init__(self, entries: list[dict] | None = None, record: bool = False):
         self.entries: list[dict] = []
         self.add(entries or [])
@@ -235,8 +245,12 @@ class AwsMock:
 
     def _respond(self, model: OperationModel, context: dict, **_: Any) -> Any:
         service, op = model.service_model.service_name, model.name
-        params = context.get("mockkit_params", {})
+        # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
+        params = to_json(model.input_shape, context.get("mockkit_params", {}))
         self.calls.append({"service": service, "operation": op, "params": params})
+        if len(self.calls) > self.max_calls:
+            raise MockError(f"more than {self.max_calls} AWS calls in one test: a pagination or retry loop "
+                            f"that never ends? (raise AwsMock.max_calls if this is intended)")
         if self.record:
             return None
         near = []
@@ -245,7 +259,7 @@ class AwsMock:
                 if e["service"] == service and e["operation"] == op:
                     expected = e.get("match", {})
                     if e.get("plain"):
-                        expected = to_wire(model.input_shape, expected, plain=True)
+                        expected = to_json(model.input_shape, to_wire(model.input_shape, expected, plain=True))
                     if not available(e):
                         near.append(f"  {e['_src']}: used up (times={e['times']})")
                     elif matches(expected, params):
@@ -279,7 +293,9 @@ class AwsMock:
 
     def _keep(self, http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> None:
         params = to_json(model.input_shape, context.get("mockkit_params", {}))
-        entry: dict = {"service": model.service_model.service_name, "operation": model.name, "match": params}
+        # a recording replays once per call, in order (like a VCR cassette), so page 1 cannot answer page 2
+        entry: dict = {"service": model.service_model.service_name, "operation": model.name, "match": params,
+                       "times": 1}
         body = {k: v for k, v in parsed.items() if k != "ResponseMetadata"}
         streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
         if "Error" in body:

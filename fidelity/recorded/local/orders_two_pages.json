@@ -1,0 +1,156 @@
+{
+  "aws": [
+    {
+      "match": {
+        "ExpressionAttributeNames": {
+          "#n0": "customer"
+        },
+        "ExpressionAttributeValues": {
+          ":v0": {
+            "S": "acme"
+          }
+        },
+        "IndexName": "by_customer",
+        "KeyConditionExpression": "#n0 = :v0",
+        "Limit": 1,
+        "TableName": "orders"
+      },
+      "operation": "Query",
+      "response": {
+        "Count": 1,
+        "Items": [
+          {
+            "customer": {
+              "S": "acme"
+            },
+            "pk": {
+              "S": "ORDER#o-2"
+            },
+            "sk": {
+              "S": "META"
+            },
+            "status": {
+              "S": "NEW"
+            },
+            "total": {
+              "N": "12.5"
+            }
+          }
+        ],
+        "LastEvaluatedKey": {
+          "customer": {
+            "S": "acme"
+          },
+          "pk": {
+            "S": "ORDER#o-2"
+          },
+          "sk": {
+            "S": "META"
+          }
+        },
+        "ScannedCount": 1
+      },
+      "service": "dynamodb",
+      "times": 1
+    },
+    {
+      "match": {
+        "ExclusiveStartKey": {
+          "customer": {
+            "S": "acme"
+          },
+          "pk": {
+            "S": "ORDER#o-2"
+          },
+          "sk": {
+            "S": "META"
+          }
+        },
+        "ExpressionAttributeNames": {
+          "#n0": "customer"
+        },
+        "ExpressionAttributeValues": {
+          ":v0": {
+            "S": "acme"
+          }
+        },
+        "IndexName": "by_customer",
+        "KeyConditionExpression": "#n0 = :v0",
+        "Limit": 1,
+        "TableName": "orders"
+      },
+      "operation": "Query",
+      "response": {
+        "Count": 1,
+        "Items": [
+          {
+            "customer": {
+              "S": "acme"
+            },
+            "pk": {
+              "S": "ORDER#o-1"
+            },
+            "sk": {
+              "S": "META"
+            },
+            "status": {
+              "S": "NEW"
+            },
+            "total": {
+              "N": "12.5"
+            }
+          }
+        ],
+        "LastEvaluatedKey": {
+          "customer": {
+            "S": "acme"
+          },
+          "pk": {
+            "S": "ORDER#o-1"
+          },
+          "sk": {
+            "S": "META"
+          }
+        },
+        "ScannedCount": 1
+      },
+      "service": "dynamodb",
+      "times": 1
+    },
+    {
+      "match": {
+        "ExclusiveStartKey": {
+          "customer": {
+            "S": "acme"
+          },
+          "pk": {
+            "S": "ORDER#o-1"
+          },
+          "sk": {
+            "S": "META"
+          }
+        },
+        "ExpressionAttributeNames": {
+          "#n0": "customer"
+        },
+        "ExpressionAttributeValues": {
+          ":v0": {
+            "S": "acme"
+          }
+        },
+        "IndexName": "by_customer",
+        "KeyConditionExpression": "#n0 = :v0",
+        "Limit": 1,
+        "TableName": "orders"
+      },
+      "operation": "Query",
+      "response": {
+        "Count": 0,
+        "Items": [],
+        "ScannedCount": 0
+      },
+      "service": "dynamodb",
+      "times": 1
+    }
+  ]
+}

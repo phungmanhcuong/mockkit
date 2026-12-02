@@ -1,0 +1,22 @@
+{
+  "aws": [
+    {
+      "match": {
+        "FunctionName": "function",
+        "Payload": {
+          "id": "o-1"
+        }
+      },
+      "operation": "Invoke",
+      "response": {
+        "Payload": {
+          "tax_cents": 100,
+          "total_cents": 1250
+        },
+        "StatusCode": 200
+      },
+      "service": "lambda",
+      "times": 1
+    }
+  ]
+}

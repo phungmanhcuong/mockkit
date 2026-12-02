@@ -1,0 +1,27 @@
+{
+  "aws": [
+    {
+      "match": {
+        "FunctionName": "function",
+        "Payload": {
+          "fail": true,
+          "id": "o-1"
+        }
+      },
+      "operation": "Invoke",
+      "response": {
+        "Payload": {
+          "errorMessage": "'tax table missing'",
+          "errorType": "KeyError",
+          "requestId": "fba06b11-9d84-4b34-9e4e-bf8ffbf2c783",
+          "stackTrace": [
+            "  File \"/var/task/app.py\", line 3, in handler\n    raise KeyError(\"tax table missing\")\n"
+          ]
+        },
+        "StatusCode": 200
+      },
+      "service": "lambda",
+      "times": 1
+    }
+  ]
+}
