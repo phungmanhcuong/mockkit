@@ -47,10 +47,29 @@ story.given("two warehouses", stub=["stock/kettles_12", "stock/mugs_3"])  # seve
 story.given("a teapot", stub={"aws": [...]})  # a mock document built in Python
 ```
 
-- `stub="stock/kettles_12"` loads `mocks/stock/kettles_12.json` next to the test file. A name that ends in `.json` is
-  used as a path. Change the folder with the ini setting `mockkit_mocks_dir`.
+- `stub="stock/kettles_12"` loads `mocks/stock/kettles_12.json`, relative to the folder of the test file. Change
+  `mocks` with the ini setting `mockkit_mocks_dir` (empty: stubs sit next to the test).
+- A name that ends in `.json` is a path relative to the test file's folder and does not use `mockkit_mocks_dir`; use
+  it to share stubs between folders (`stub="../shared/kettles_12.json"`).
 - A missing file fails the step: `no stub file for 'stock/kettles_12': looked for mocks/stock/kettles_12.json`.
 - `stub` is optional: a Given can state context that needs no data.
+
+Stub files use mockkit's normal format ([reference](reference.md)). An AWS stub names the service and operation;
+an HTTP stub names the method and path. Both can `match` on the request:
+
+```json
+{
+  "description": "The carrier creates a label; requests and responses follow its OpenAPI contract.",
+  "openapi": "../../../howto/specs/carrier_labels.yaml",
+  "http": [
+    {"method": "POST", "path": "/v1/labels", "status": 201,
+     "json": {"order_id": "o-9", "weight_g": 750, "label_url": "https://labels.example/o-9.pdf"}}
+  ]
+}
+```
+
+Point the code under test at `mockkit.url` (the `story` fixture uses the same `mockkit` fixture, so ask for both
+when you need it, or set the URL in an autouse fixture as in [examples/stories/conftest.py](../examples/stories/conftest.py)).
 
 ### One source for the words and the data: `Fact`
 
@@ -90,13 +109,18 @@ Pass the function and its arguments. The action runs at once and you get a `Resu
 reservation = story.when("the customer reserves 50 kettles", inventory.reserve, "kettle", 50)
 ```
 
-For an action that takes several lines, use the `with` form and set `result.value` yourself:
+For an action that takes several lines, or for `async` code, use the `with` form and set `result.value` yourself:
 
 ```python
 with story.when("the clerk reserves 2 kettles and 1 mug") as result:
     inventory.reserve("kettle", 2)
     result.value = inventory.reserve("mug", 1)
+
+with story.when("the clerk reserves 2 kettles") as result:  # in an async test
+    result.value = await inventory.reserve_async("kettle", 2)
 ```
+
+Passing an `async def` function to `story.when(text, action)` is a `TypeError`: it would only create a coroutine.
 
 What `when` does with errors:
 
@@ -104,10 +128,13 @@ What `when` does with errors:
 |---|---|
 | returns | `result.value` is the return value |
 | raises a business error (any `Exception`) | keeps it in the `Result` for a Then to check |
-| makes a call no stub matches (`MockError`) | fails the When step at once: a test problem, never a business outcome |
+| makes an AWS call no stub matches (`MockError`) | fails the When step at once: a test problem, never a business outcome |
+| makes an HTTP call no stub matches | the code gets a `501` answer; the test fails at the end and names this step |
+| fails an `assert` written inside a `with story.when` block | fails the When step: put checks in a Then |
 
 An error that no Then looks at fails the test with that error, at the next `when` or at the end of the story. A
-Then that fails while such an error is waiting shows it as the cause.
+Then that fails while such an error is waiting shows it as the cause. If a Then reads `result.value` and the action
+had raised, the failure is reported on the When.
 
 ## Then: plain asserts
 
@@ -116,26 +143,48 @@ with story.then("the reservation is refused as out of stock"):
     assert reservation.raised(inventory.OutOfStock)
 
 with story.then("the message names what was missing"):
-    assert "50 requested, 12 available" in str(reservation.error)
+    assert reservation.raised(inventory.OutOfStock, match=r"50 requested, 12 available")
 
 with story.then("the customer is quoted 15.00"):
     assert quote.value == 1500
 ```
 
 - `result.value`: the return value; if the action raised, reading it raises that error, so the failure shows it.
-- `result.raised(Kind)`: `True` when the action raised that kind of error. It counts as checked only when it matches,
-  so `assert not result.raised(KeyError)` cannot hide an unexpected error.
-- `result.error`: the exception, or `None`.
+- `result.raised(Kind, match=None)`: `True` when the action raised that kind of error and, with `match`, its message
+  matches the regular expression (`re.search`, as in `pytest.raises`). It counts as checked only when it matches, so
+  `assert not result.raised(KeyError)` cannot hide an unexpected error.
+- `result.error`: the exception, or `None`. Reading it counts as checked, so prefer `raised(Kind, match=...)`.
 - A story can have several Thens; an error may be checked in any of them.
+
+### Checking the calls your code makes
+
+The request is checked by the stub: `match` in a Given's stub states what the code must send (keys, body fields,
+`json_exact` for a whole body), and a call that does not match fails the step that made it. Say it in the Given's
+words: "the payment service accepts a charge of SGD 31.50 for order o-9".
 
 ## Features, titles and examples
 
 - `feature("Stock")` groups scenarios in the document. Use it as `pytestmark = feature("Stock")` for a whole module
-  or as a decorator on one test. It is a registered pytest marker, so `pytest -m feature` works.
+  (a list, `pytestmark = [feature("Stock"), pytest.mark.slow]`, when the module has other marks) or as a decorator on
+  one test. Stories without a feature are listed under "General"; tests that do not use `story` are left out.
+- It is a registered pytest marker: `pytest -m feature` runs every story with a feature; to run one feature, select
+  its files or use `-k`.
 - The scenario title is the first line of the test's docstring; without one, the test name in words.
 - The first paragraph of the module docstring is printed under its feature.
-- `@pytest.mark.parametrize` cases become one scenario with an examples table. Give each case an `id` in business
-  words (`pytest.param(0, id="sold out")`).
+- `@pytest.mark.parametrize` cases become one scenario with an examples table, steps shown for the first case (or
+  the failing one). Give each case an `id` in business words:
+
+```python
+@pytest.mark.parametrize(
+    "qty", [pytest.param(0, id="sold out"), pytest.param(1, id="last one"), pytest.param(250, id="pallet")]
+)
+def test_stock_is_reported_as_stored(story, qty):
+    """Stock is reported exactly as the warehouse stores it."""
+    story.given(in_stock("kettle", qty))
+    stock = story.when("the clerk looks up kettles", inventory.get_stock, "kettle")
+    with story.then(f"the clerk sees {qty} kettles"):
+        assert stock.value == qty
+```
 
 ## When a story fails
 
@@ -151,6 +200,7 @@ E           [mockkit story] Then failed: the total is $31,544.60
 ✅ Given the Meridian Cloud invoice is scanned
 ✅ When the invoice total is extracted
 ❌ Then the total is $31,544.60  — assert '$28,940.00' == '$31,544.60'
+   (the test stopped here)
 ```
 
 Icons: ✅ passed, ❌ an expectation failed, 💥 the step itself broke (an exception, or a request no stub matches).
@@ -180,8 +230,9 @@ the examples table, skip and expected-failure reasons, and a collapsed block wit
 
 - Deterministic: sorted, no timestamps, so it can be committed and reviewed in a pull request.
 - Works with `pytest -n auto` (pytest-xdist): the output equals a serial run.
-- A run with `-k` or `-m` that leaves tests out says so at the top ("Partial run").
-- `--collect-only` never overwrites it.
+- A run with `-k` or `-m` that leaves tests out, or that stops early (`-x`, `--maxfail`), says so at the top
+  ("Partial run").
+- `--collect-only`, `--setup-plan`, an interrupted run and a run that collected nothing never overwrite it.
 - The document states that services were answered from stubs; it does not replace tests against real services.
 
 mockkit's own test suite fails when the committed `docs/stories.md` differs from what the examples produce, so the
@@ -197,7 +248,8 @@ pytest tests --mockkit-stories=docs/stories.md && git diff --exit-code docs/stor
    in stock."
 2. **Business words in the steps**: amounts, products, people. No table names, status codes or function names.
 3. **Name stub files after the fact they make true**: `stock/kettles_12.json`, `pricing/singapore_gst_9_percent.json`.
-   When the sentence and the data share numbers, use a `Fact`.
+   When the sentence and the data share numbers, use a `Fact`. A stub for a conditional write also states what it
+   refuses, so its name says that too: `stock/kettles_12_cannot_cover_50.json`.
 4. **State every precondition the Then depends on.** If the Then says "12 kettles", a Given says so.
 5. **Units and currency in the words**: "SGD 10.00", "750 g".
 6. **Examples get business ids**: `id="sold out"`, not `id="0"`.

@@ -109,7 +109,7 @@ def test_left(story):
     assert re.search(r"✅ Given 12 kettles are in stock", out)
     assert re.search(r"❌ Then 8 kettles are left", out)
     assert "not run: Then the customer gets a receipt" not in out  # steps after a failure are unknown, not invented
-    assert "steps after this were not run" in out
+    assert "(the test stopped here)" in out
 
 
 def test_an_error_nobody_checks_still_fails(project):
@@ -505,3 +505,198 @@ def test_unmarked(story):
         "feature",
     )
     r.assert_outcomes(passed=1, deselected=1)
+
+
+# -- round-3 review (Gemini Neon High): written before the fixes ---------------------------------------------------
+def test_r3_skip_in_then_stays_a_skip(project):
+    r = run(
+        project,
+        """
+def test_skipped(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    result = story.when("the customer reserves 50 kettles", service.reserve, "kettle", 50)
+    with story.then("checked later"):
+        pytest.skip("not ready")
+""",
+        "--mockkit-stories=docs/stories.md",
+    )
+    r.assert_outcomes(skipped=1)
+    doc = (project.path / "docs" / "stories.md").read_text()
+    assert "*Skipped: not ready*" in doc and "❌" not in doc.split("## General")[1]
+
+
+def test_r3_document_kept_when_nothing_ran_and_marked_when_stopped_early(project):
+    (project.path / "docs").mkdir()
+    (project.path / "docs" / "stories.md").write_text("keep me")
+    body = "\ndef test_a(story):\n    assert False\n\ndef test_b(story):\n    pass\n"
+    run(project, body, "--mockkit-stories=docs/stories.md", "--setup-plan")
+    assert (project.path / "docs" / "stories.md").read_text() == "keep me"
+    run(project, body, "--mockkit-stories=docs/stories.md", "-x")
+    assert "Partial run" in (project.path / "docs" / "stories.md").read_text()
+
+
+def test_r3_stubs_next_to_the_test_when_mocks_dir_is_empty(project):
+    project.makeini("[pytest]\nmockkit_mocks_dir =\n")
+    (project.path / "stock").mkdir()
+    (project.path / "stock" / "kettles_12.json").write_text(json.dumps(STOCK))
+    r = run(
+        project,
+        """
+def test_here(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    stock = story.when("the clerk looks up kettles", service.stock, "kettle")
+    with story.then("12"):
+        assert stock.value == 12
+""",
+    )
+    r.assert_outcomes(passed=1)
+
+
+def test_r3_pytest_fail_in_an_action_marks_the_when(project):
+    r = run(
+        project,
+        """
+def broken():
+    pytest.fail("cannot run")
+
+def test_fail(story):
+    story.when("the clerk does something", broken)
+""",
+    )
+    r.assert_outcomes(failed=1)
+    assert "💥 When the clerk does something" in r.stdout.str()
+
+
+DOC3 = """
+@pytest.mark.parametrize("n", [pytest.param(1, marks=pytest.mark.skip(reason="later")), 2])
+def test_first_case_skipped(story, n):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    left = story.when(f"the customer reserves {n}", service.reserve, "kettle", n)
+    with story.then("some are left"):
+        assert left.value > 0
+
+@pytest.mark.feature(name="Pricing")
+def test_keyword_feature(story):
+    story.given("nothing")
+
+@pytest.mark.xfail(strict=True, reason="should fail")
+def test_strict_xpass(story):
+    story.given("nothing")
+"""
+
+
+def test_r3_document_skipped_first_case_keyword_feature_strict_xpass(project):
+    r = run(project, DOC3, "--mockkit-stories=docs/stories.md")
+    r.assert_outcomes(passed=2, skipped=1, failed=1)
+    doc = (project.path / "docs" / "stories.md").read_text()
+    first = doc.split("First case skipped")[1].split("<details>")[0]
+    assert "**When** the customer reserves 2" in first  # steps of a case that ran
+    assert "## Pricing" in doc
+    xpass = doc.split("Strict xpass")[1].split("<details>")[0]
+    assert "XPASS" in xpass
+
+
+def test_r3_an_unchecked_error_found_at_the_end_keeps_the_later_steps(project):
+    r = run(
+        project,
+        """
+def test_unchecked(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    story.when("the customer reserves 50 kettles", service.reserve, "kettle", 50)
+    with story.then("nothing about it"):
+        pass
+""",
+    )
+    out = r.stdout.str()
+    assert "💥 When the customer reserves 50 kettles" in out and "✅ Then nothing about it" in out
+
+
+def test_r3_unused_stub_is_tied_to_the_step_that_loaded_it(project):
+    (project.path / "mocks" / "other").mkdir()
+    (project.path / "mocks" / "other" / "kettles_12.json").write_text(
+        json.dumps({"aws": [{"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}]})
+    )
+    r = run(
+        project,
+        """
+def test_two(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    story.given("a second warehouse", stub="other/kettles_12")
+    stock = story.when("the clerk looks up kettles", service.stock, "kettle")
+    with story.then("12"):
+        assert stock.value == 12
+""",
+    )
+    out = r.stdout.str()
+    assert "✅ Given 12 kettles are in stock" in out
+    assert re.search(r"❌ Given a second warehouse  — stub kettles_12.json#aws\[0\] was never used", out)
+
+
+def test_r3_an_error_read_through_value_is_blamed_on_the_when(project):
+    r = run(
+        project,
+        """
+def test_crash(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    result = story.when("the customer reserves kettles", service.reserve, "kettle", "fifty")
+    with story.then("2 are left"):
+        assert result.value == 2
+""",
+    )
+    assert re.search(r"💥 When the customer reserves kettles  — TypeError", r.stdout.str())
+
+
+def test_r3_async_action_is_refused(project):
+    r = run(
+        project,
+        """
+async def act():
+    return 1
+
+def test_async(story):
+    story.when("the clerk acts", act)
+""",
+    )
+    r.stdout.fnmatch_lines(["*TypeError*coroutine*with story.when*"])
+
+
+def test_r3_assert_inside_a_when_block_fails_the_when(project):
+    r = run(
+        project,
+        """
+def test_assert(story):
+    with story.when("the clerk checks") as result:
+        assert 1 == 2
+""",
+    )
+    r.assert_outcomes(failed=1)
+    assert "❌ When the clerk checks" in r.stdout.str()
+
+
+def test_r3_raised_match_and_repr(project):
+    r = run(
+        project,
+        """
+def test_match(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    result = story.when("the customer reserves 50 kettles", service.reserve, "kettle", 50)
+    with story.then("refused, naming the numbers"):
+        assert result.raised(service.OutOfStock, match=r"50 requested, 12 available")
+    with story.then("not some other message"):
+        assert not result.raised(service.OutOfStock, match="nope")
+    assert "OutOfStock('50 requested, 12 available')" in repr(result)
+""",
+    )
+    r.assert_outcomes(passed=1)
+
+
+def test_r3_transcript_says_where_the_test_stopped(project):
+    r = run(
+        project,
+        """
+def test_stop(story):
+    with story.then("one"):
+        assert False
+""",
+    )
+    assert "(the test stopped here)" in r.stdout.str()

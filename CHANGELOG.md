@@ -3,6 +3,22 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-03
+
+Tests that read as documentation, designed over Gemini review rounds and measured: 8 how-to tests rewritten as
+stories catch the same 9 planted bugs, and every failure names the business step.
+
+### Added
+- `story` fixture: `story.given / when / then` in plain pytest tests, plain `assert`s inside `then`
+  ([guide](docs/writing-stories.md)).
+- Stubs named by business fact: `stub="stock/kettles_12"` loads `mocks/stock/kettles_12.json`; `Fact` builds the
+  sentence and the stub from the same values; `Kit.load_doc` loads a mock document built in Python.
+- A **Story** section in pytest's failure output names the failed step; mismatched stubs, contract violations and
+  unused stubs are tied to the step during which they happened.
+- `pytest --mockkit-stories=PATH` writes a deterministic Markdown document (features, scenarios, examples tables,
+  skip and xfail reasons, links to tests and stubs); works with pytest-xdist. Example: [docs/stories.md](docs/stories.md).
+- `feature("...")` marker and the `mockkit_mocks_dir` ini setting.
+
 ## [0.2.0] - 2026-12-03
 
 Learned from a head-to-head with moto, botocore Stubber, placebo, responses, respx, pook, pytest-httpserver, kmock,
@@ -31,5 +47,6 @@ proxy_mock and pytest-recording ([comparison](docs/comparison.md)). Each behavio
 - Recording from real AWS with redaction; OpenAI fake data cached in files (experimental).
 - pytest plugin with strict teardown checks; CLI `mockkit check | openapi | fake`.
 
-[0.2.0]: https://github.com/phungmanhcuong/mockkit/compare/9fc66e4...main
+[0.3.0]: https://github.com/phungmanhcuong/mockkit/compare/a72a2ee...main
+[0.2.0]: https://github.com/phungmanhcuong/mockkit/compare/9fc66e4...a72a2ee
 [0.1.0]: https://github.com/phungmanhcuong/mockkit/tree/9fc66e4

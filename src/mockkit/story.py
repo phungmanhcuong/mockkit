@@ -14,7 +14,9 @@ writes the scenarios as a document (see mockkit.stories_doc).
 
 from __future__ import annotations
 
+import inspect
 import os
+import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -25,6 +27,8 @@ import pytest
 
 from . import Kit
 from .spec import MockError
+
+_PASS_THROUGH = (pytest.skip.Exception, pytest.xfail.Exception, KeyboardInterrupt, SystemExit)  # outcomes, not failures
 
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -52,8 +56,9 @@ class Step:
     status: str = "passed"  # passed | failed | error
     stubs: list[str] = field(default_factory=list)
     detail: str = ""
-    late: bool = False  # the problem was found after the test (teardown checks); later steps did run
+    late: bool = False  # the problem was found after later steps ran (teardown checks, an unchecked error)
     marks: tuple[int, int] = (0, 0)  # contract violations and unmatched HTTP calls seen when the step started
+    entries: list[dict] = field(default_factory=list, repr=False)  # the stub entries this step loaded
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -93,12 +98,18 @@ class Result(Generic[T]):
         self._checked = True
         return self._error
 
-    def raised(self, kind: type[BaseException] | tuple[type[BaseException], ...]) -> bool:
-        """True when the action raised this kind of error."""
-        matched = isinstance(self._error, kind)
+    def raised(
+        self, kind: type[BaseException] | tuple[type[BaseException], ...], match: str | re.Pattern[str] | None = None
+    ) -> bool:
+        """True when the action raised this kind of error (and, with `match`, its message matches, as in
+        `pytest.raises(match=...)`: `re.search`)."""
+        matched = isinstance(self._error, kind) and (match is None or re.search(match, str(self._error)) is not None)
         if matched:  # `assert not result.raised(KeyError)` must not silence an unexpected error
             self._checked = True
         return matched
+
+    def __repr__(self) -> str:
+        return f"Result(error={self._error!r})" if self._error is not None else f"Result(value={self._value!r})"
 
 
 class Story:
@@ -117,18 +128,19 @@ class Story:
         text, stubs = (fact.text, fact.stub) if isinstance(fact, Fact) else (fact, stub)
         step = self._start("Given", text)
         try:
-            for s in stubs if isinstance(stubs, list) else ([] if stubs is None else [stubs]):
-                step.stubs.append(self._load(s))
+            for i, s in enumerate(stubs if isinstance(stubs, list) else ([] if stubs is None else [stubs])):
+                before = len(self.kit.aws.entries), len(self.kit.http.entries)
+                step.stubs.append(self._load(s, f"inline stub {len(self.steps)}.{i + 1}"))
+                step.entries += self.kit.aws.entries[before[0] :] + self.kit.http.entries[before[1] :]
         except Exception as e:
             self._fail(step, e)
             raise
 
-    def _load(self, stub: str | dict) -> str:
+    def _load(self, stub: str | dict, name: str) -> str:
         if isinstance(stub, dict):
-            name = f"inline stub {len(self.steps)}"
             self.kit.load_doc(stub, name=name)
             return name
-        path = self.base / (stub if stub.endswith(".json") else f"{self.mocks_dir}/{stub}.json")
+        path = self.base / stub if stub.endswith(".json") else self.base / Path(self.mocks_dir) / f"{stub}.json"
         if not path.exists():
             raise MockError(f"no stub file for {stub!r}: looked for {os.path.relpath(path, self.base)}")
         self.kit.load(path)
@@ -150,12 +162,26 @@ class Story:
         if action is None:
             return _WhenBlock(self, result)
         try:
-            result.value = action(*args, **kwargs)
+            value = action(*args, **kwargs)
         except MockError as e:  # a request no stub matches is a test problem, never the business outcome
             self._fail(step, e)
             raise
-        except Exception as e:  # the outcome to check; KeyboardInterrupt and friends still stop the run
+        except Exception as e:  # the outcome to check
             result._error = e
+            return result
+        except BaseException as e:  # pytest.fail and friends: the step broke
+            if not isinstance(e, _PASS_THROUGH):
+                self._fail(step, e)
+            raise
+        if inspect.iscoroutine(value):
+            value.close()
+            err = TypeError(
+                f"{getattr(action, '__name__', action)!s} returned a coroutine: for async code use "
+                "`with story.when(...) as result: result.value = await ...`"
+            )
+            self._fail(step, err)
+            raise err
+        result.value = value
         return result
 
     # -- then ---------------------------------------------------------------------------------------------------
@@ -167,6 +193,14 @@ class Story:
         try:
             yield
         except BaseException as e:
+            if isinstance(e, _PASS_THROUGH):
+                raise
+            owner = next((r for r in self._results if r._error is e), None)
+            if owner is not None:  # `result.value` re-raised the action's error: the When broke, not this Then
+                owner._checked = True
+                self.steps.remove(step)
+                self._fail(owner._step, e)
+                raise
             self._fail(step, e)
             unchecked = next((r for r in self._results if r._error is not None and not r._checked), None)
             if unchecked is not None and isinstance(e, AssertionError) and e.__cause__ is None:
@@ -195,14 +229,15 @@ class Story:
         late += [
             (step_at(i, 1), f"no stub matched HTTP {r['method']} {r['path']}") for i, r in enumerate(http.unmatched)
         ]
-        unused = self.kit.aws.unused() + http.unused()
         for s in self.steps:
-            for src in unused:
-                if any(Path(p).name == src.split("#")[0] or p == src.split("#")[0] for p in s.stubs):
-                    late.append((s, f"stub {src} was never used"))
+            late += [(s, f"stub {e['_src']} was never used") for e in s.entries if e["_used"] == 0]
         for step, problem in late:
-            if step is not None and step.status == "passed":
+            if step is None:
+                continue
+            if step.status == "passed":
                 step.status, step.detail, step.late = "failed", problem, True
+            elif step.late:
+                step.detail += f"; {problem}"
 
     def check_results(self) -> None:
         """An action that raised and was never looked at fails the test with its own error."""
@@ -211,6 +246,7 @@ class Story:
             if r._error is not None and not r._checked:
                 r._checked = True
                 self._fail(r._step, r._error, "raised, and no Then checked it")
+                r._step.late = r._step is not self.steps[-1]
                 raise r._error
 
     def _fail(self, step: Step, e: BaseException, why: str = "") -> None:
@@ -232,7 +268,7 @@ class Story:
         for s in self.steps:
             lines.append(f"{icon[s.status]} {s.keyword} {s.text}" + (f"  — {s.detail}" if s.detail else ""))
             if s.status != "passed" and not s.late:
-                lines.append("   (steps after this were not run)")
+                lines.append("   (the test stopped here)")
                 break
         return "\n".join(lines)
 
@@ -247,8 +283,11 @@ class _WhenBlock:
         return self.result
 
     def __exit__(self, kind: type[BaseException] | None, e: BaseException | None, tb: Any) -> bool:
-        if isinstance(e, MockError) or (e is not None and not isinstance(e, Exception)):
-            self.story._fail(self.result._step, e)  # a test problem (or pytest.fail / exit), not the outcome
+        if e is None or isinstance(e, _PASS_THROUGH):
+            return False
+        if isinstance(e, AssertionError) or not isinstance(e, Exception):
+            # a stub mismatch, an `assert` written in the block, pytest.fail: the step broke, not the outcome
+            self.story._fail(self.result._step, e)
             return False
         if isinstance(e, Exception):
             self.result._error = e

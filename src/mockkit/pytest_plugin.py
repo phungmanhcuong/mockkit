@@ -59,6 +59,8 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
             record["steps"] = [s.as_dict() for s in story.steps]
         if rep.failed and call.excinfo is not None:
             record["error"] = (str(call.excinfo.value).strip().splitlines() or [call.excinfo.typename])[0]
+        elif rep.failed:  # e.g. a strict xfail that passed
+            record["error"] = (str(rep.longrepr).strip().splitlines() or ["failed"])[0]
         rep.user_properties.append((KEY, record))
 
 
@@ -107,10 +109,12 @@ def story(request: pytest.FixtureRequest, mockkit: Kit) -> Iterator[Story]:
     )
     request.node.stash[_STORY] = st
     yield st
+    if request.node.stash.get(_FAILED, False):  # failed, skipped or xfailed: that outcome stands
+        return
     try:
         st.check_results()  # an action's error that no Then looked at
     except BaseException:
         request.node.stash[_FAILED] = True  # so the mockkit teardown neither records nor adds unused-stub noise
         raise
-    if not request.node.stash.get(_FAILED, False) and mockkit.strict:
+    if mockkit.strict:
         st.attribute_late_problems()  # before the mockkit fixture's teardown checks report them
