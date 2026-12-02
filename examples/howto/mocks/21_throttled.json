@@ -1,5 +1,5 @@
 {
-  "description": "DynamoDB throttles the read. Stubbed errors are raised once, without botocore retries.",
+  "description": "DynamoDB keeps throttling the read; after botocore's retries the error reaches the caller.",
   "aws": [
     {
       "service": "dynamodb",
