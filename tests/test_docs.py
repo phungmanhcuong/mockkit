@@ -1,0 +1,88 @@
+"""The docs must not drift from the code: links resolve, quoted code equals the files it shows, quoted messages come
+from real runs, and generated pages equal what tools/gen_docs.py produces now."""
+
+import re
+import sys
+from pathlib import Path
+
+import boto3
+import pytest
+
+from mockkit import AwsMock, MockError
+
+ROOT = Path(__file__).resolve().parent.parent
+PAGES = [
+    ROOT / "README.md",
+    ROOT / "CHANGELOG.md",
+    ROOT / "CONTRIBUTING.md",
+    ROOT / "SECURITY.md",
+    *sorted((ROOT / "docs").glob("*.md")),
+]
+sys.path.insert(0, str(ROOT / "tools"))
+import gen_docs  # noqa: E402
+
+
+def anchors(page: Path) -> set[str]:
+    text = page.read_text()
+    heads = {re.sub(r"[^\w\- ]", "", h.strip().lower()).replace(" ", "-") for h in re.findall(r"^#+ (.+)$", text, re.M)}
+    return heads | set(re.findall(r'<a id="([^"]+)"', text))
+
+
+@pytest.mark.parametrize("page", PAGES, ids=lambda p: p.relative_to(ROOT).as_posix())
+def test_links_and_images_resolve(page):
+    text = page.read_text()
+    targets = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'(?:src|srcset|href)="([^"]+)"', text)
+    for t in targets:
+        if t.startswith(("http://", "https://", "mailto:")):
+            continue
+        path, _, frag = t.partition("#")
+        target = (page.parent / path).resolve() if path else page
+        assert target.exists(), f"{page.name}: broken link {t}"
+        if frag and target.suffix == ".md":
+            assert frag in anchors(target), f"{page.name}: no anchor #{frag} in {target.name}"
+
+
+def test_readme_code_blocks_equal_the_files_they_show():
+    text = (ROOT / "README.md").read_text()
+    blocks = re.findall(r"<!-- (file|function): ([^ ]+) -->\n```\w*\n(.*?)\n```", text, re.S)
+    assert len(blocks) == 3
+    for kind, ref, code in blocks:
+        if kind == "file":
+            assert code == (ROOT / ref).read_text().rstrip(), ref
+        else:
+            file, name = ref.split("::")
+            assert code == gen_docs.functions(ROOT / file)[name], ref
+
+
+def test_message_quoted_in_the_docs_is_real(monkeypatch):
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    quoted = "match.Key.pk.S: stub wants 'SKU#kettle', request has 'kettle'"
+    assert quoted in (ROOT / "README.md").read_text() and quoted in (ROOT / "docs/getting-started.md").read_text()
+    stub = {
+        "service": "dynamodb",
+        "operation": "GetItem",
+        "plain": True,
+        "match": {"Key": {"pk": "SKU#kettle"}},
+        "response": {},
+    }
+    table = boto3.resource("dynamodb", region_name="ap-southeast-1").Table("inventory")
+    with AwsMock([stub]), pytest.raises(MockError) as e:
+        table.get_item(Key={"pk": "kettle"})
+    assert quoted in str(e.value)
+
+
+@pytest.mark.parametrize("path", list(gen_docs.outputs()), ids=lambda p: p.relative_to(ROOT).as_posix())
+def test_generated_docs_are_up_to_date(path):
+    assert path.read_text() == gen_docs.outputs()[path], f"run: uv run python tools/gen_docs.py ({path.name})"
+
+
+def test_cookbook_lists_every_example_test():
+    names = {
+        n
+        for f in ("test_howto.py", "test_cookbook.py", "test_cookbook_module.py")
+        for n in gen_docs.functions(ROOT / "examples/howto" / f)
+        if n.startswith("test_")
+    }
+    listed = {t.split("::")[1] for r in gen_docs.RECIPES for t in r[6]}
+    assert names - listed == set(), f"example tests missing from the cookbook: {sorted(names - listed)}"

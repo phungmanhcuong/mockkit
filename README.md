@@ -1,133 +1,153 @@
-# mockkit
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+    <img alt="mockkit" src="docs/assets/logo-light.svg" width="300">
+  </picture>
+</p>
 
-[![tests](https://github.com/phungmanhcuong/mockkit/actions/workflows/tests.yml/badge.svg)](https://github.com/phungmanhcuong/mockkit/actions/workflows/tests.yml)
+<p align="center"><em>Mock AWS and HTTP responses in pytest from JSON files, checked against the real API models.</em></p>
 
-Mock any boto3 call (DynamoDB, Lambda, Textract, OpenSearch control plane, any service) and any HTTP API
-(third-party APIs, the OpenSearch data plane) from **JSON files**, in unit tests. Python 3.10+, pytest plugin.
+<p align="center">
+  <a href="https://github.com/phungmanhcuong/mockkit/actions/workflows/tests.yml"><img src="https://github.com/phungmanhcuong/mockkit/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
+  <img src="https://img.shields.io/badge/python-3.10%20%7C%203.13%20%7C%203.14-3776AB?logo=python&logoColor=white" alt="Python 3.10 | 3.13 | 3.14">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" alt="Ruff"></a>
+  <img src="https://img.shields.io/badge/types-mypy%20strict-2A6DB2" alt="mypy strict">
+</p>
 
-- Stubs are checked against the real botocore models when they load: a typo in a key, a wrong type, an unknown
-  operation or error code fails at once, with a "did you mean".
-- HTTP stubs are served by a real local server (pytest-httpserver), so `requests`, `httpx`, `urllib3` and
-  `opensearch-py` all work unchanged.
-- Responses can be generated from an OpenAPI document, and every HTTP stub can be checked against that contract.
-- Realistic fake records can come from an OpenAI model. They are cached to a JSON file, so tests never call the model.
-- Textract responses can be built from a real `.docx`/PDF by [aws-textract-simulator](https://github.com/phungmanhcuong/aws-textract-simulator).
+---
 
-## Install
+mockkit is a small pytest plugin. One JSON file per test describes what AWS and HTTP services answer. Your code
+runs unchanged: boto3 clients (sync and async) and any HTTP client get the answers from the file, with no AWS account
+and no network.
+
+## Highlights
+
+| | |
+|---|---|
+| 🧩 **Any boto3 service** | DynamoDB, Lambda, S3, SQS, Textract, OpenSearch… one format for all |
+| ✅ **Stubs checked on load** | Keys, types, operations and error codes are checked against botocore's own models |
+| 🔁 **Real retry behaviour** | A stubbed throttle goes through botocore's retry decision, as it would against AWS |
+| 🌐 **HTTP on a real server** | `requests`, `httpx`, `urllib3`, `opensearch-py`: anything that opens a socket |
+| 📜 **OpenAPI contracts** | Generate stubs from a spec; check stub responses *and* your requests against it |
+| 🎥 **Record from AWS** | Replay real responses offline; secrets redacted, account ids masked |
+| 📄 **Textract from documents** | Real-shaped `Blocks` from a .docx or PDF, via [aws-textract-simulator](https://github.com/phungmanhcuong/aws-textract-simulator) |
+| 💥 **Faults and templates** | Connection resets, timeouts, and responses that echo the request |
+
+## Installation
 
 ```bash
 uv add --dev "mockkit @ git+https://github.com/phungmanhcuong/mockkit"
-# with Textract stubs (from_document): "mockkit[textract] @ git+https://github.com/phungmanhcuong/mockkit"
+# with Textract stubs:
+uv add --dev "mockkit[textract] @ git+https://github.com/phungmanhcuong/mockkit"
 ```
 
-## Start here: worked examples
+## A 30-second example
 
-`examples/howto/` is a small inventory service (`inventory.py`) and one short test per feature (`test_howto.py`),
-each with its JSON file in `examples/howto/mocks/`: DynamoDB item / missing / error / pages, Lambda result and function
-error, Textract from a document, a third-party API with a retry, OpenSearch search with a shared base response, stubs
-generated from OpenAPI, inline stubs, and what a wrong stub looks like. Run them with `uv run pytest examples/howto -v`.
+The code under test reads stock from DynamoDB:
 
-## One test, one JSON file
-
+<!-- function: examples/howto/inventory.py::get_stock -->
 ```python
-@pytest.mark.mockkit("mocks/order_conflict.json")  # path relative to the test file
-def test_duplicate_create_is_conflict():
-    with pytest.raises(orders.Conflict):
-        orders.create_order("o-1", "acme", Decimal("12.5"))
+def get_stock(sku: str) -> int | None:
+    item = _table().get_item(Key={"pk": f"SKU#{sku}"}).get("Item")
+    return int(item["qty"]) if item else None
 ```
 
+The answer it should get lives in a JSON file next to the test:
+
+<!-- file: examples/howto/mocks/01_stock_found.json -->
 ```json
-{"aws": [{"service": "dynamodb", "operation": "PutItem", "plain": true,
-          "match": {"Item": {"pk": "ORDER#o-1"}, "ConditionExpression": "attribute_not_exists(pk)"},
-          "error": {"code": "ConditionalCheckFailedException", "message": "The conditional request failed"}}]}
+{
+  "description": "GetItem returns an item. `plain: true` lets you write DynamoDB items as plain JSON.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {
+        "TableName": "inventory",
+        "Key": {
+          "pk": "SKU#kettle"
+        }
+      },
+      "response": {
+        "Item": {
+          "pk": "SKU#kettle",
+          "qty": 12,
+          "name": "Kettle"
+        }
+      }
+    }
+  ]
+}
 ```
 
-The marker alone turns the mocks on; take the `mockkit` fixture when the test needs `mockkit.url` or the call log.
-At teardown, an unused stub, an HTTP call that matched no stub, or a request that breaks the stub file's OpenAPI
-contract fails the test (`strict=False` turns the first two off).
+The test only names the file:
 
-### AWS entries (`"aws": [...]`)
+<!-- function: examples/howto/test_howto.py::test_get_stock -->
+```python
+@pytest.mark.mockkit("mocks/01_stock_found.json")
+def test_get_stock():
+    assert inventory.get_stock("kettle") == 12
+```
 
-| key | meaning |
+If the code builds the key wrong, no stub matches and the test fails with the first difference:
+`match.Key.pk.S: stub wants 'SKU#kettle', request has 'kettle'`. A stub that is never used also fails the test.
+
+> [!TIP]
+> The [cookbook](docs/cookbook.md) has 26 recipes like this one: errors, pagination, Lambda, Textract, retries,
+> OpenSearch, third-party APIs, contracts, faults. Each one is a test that runs in CI.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph test["your test"]
+        M["@pytest.mark.mockkit('mocks/x.json')"]
+        C["your code"]
+    end
+    C -- "boto3 call" --> B["botocore"]
+    B -- "before-call event" --> K{{"mockkit<br/>stubs from JSON"}}
+    K -- "parsed response<br/>(retries via botocore)" --> B
+    C -- "HTTP call" --> S["local server<br/>127.0.0.1"]
+    S --> K
+    M -. "loads + checks" .-> K
+    K -. "teardown: unused stubs,<br/>unmatched calls" .-> R(["pass / fail"])
+```
+
+botocore still validates the request, runs the DynamoDB resource layer and raises modeled exceptions; mockkit only
+supplies the response. Details: [how it works](docs/how-it-works.md).
+
+## How it compares
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/comparison-dark.svg">
+    <img alt="Bar chart: planted bugs caught per tool on the same service" src="docs/assets/comparison-light.svg">
+  </picture>
+</p>
+
+<p align="center"><em>Same service, same 7 planted bugs, 11 tools. Many tools cover only AWS or only HTTP by design;
+"out of reach" counts those scenarios. Method and numbers: <a href="docs/comparison.md">comparison</a>.</em></p>
+
+## Documentation
+
+| Guide | What is in it |
 |---|---|
-| `service`, `operation` | boto3 service name and API operation, e.g. `dynamodb` / `GetItem`, `lambda` / `Invoke` |
-| `match` | partial match on the request parameters (dicts: subset; lists: item by item). Match what your code's correctness depends on |
-| `response` | the parsed response, as JSON. Timestamps as ISO strings, blobs as base64 (or inline JSON), Lambda `Payload` as JSON or text |
-| `error` | `{"code", "message", "status"(400), "extra"}`. `extra` holds modeled fields such as `Item` for ConditionalCheckFailed with ALL_OLD |
-| `plain` | DynamoDB items/keys in plain JSON (`{"pk": "a"}`); converted to `{"S": "a"}` for you |
-| `times` | serve this stub at most N times; entries are tried in order, so `times: 1` makes sequences (page 1, page 2, retry then success) |
+| [Getting started](docs/getting-started.md) | Install, first test, project layout |
+| [Cookbook](docs/cookbook.md) | 26 tested recipes, each with the bug its test catches |
+| [Reference](docs/reference.md) | Every JSON key, the CLI and the pytest options |
+| [How it works](docs/how-it-works.md) | The botocore hook, the HTTP server, retries, teardown checks |
+| [Recording](docs/recording.md) | Record real AWS responses; redaction; HTTP recording with VCR |
+| [OpenAPI](docs/openapi.md) | Generate stubs from a spec; response and request checks |
+| [Fake data](docs/fake-data.md) | Realistic records from OpenAI, cached in a file |
+| [Comparison](docs/comparison.md) | Head-to-head with moto, Stubber, placebo, responses, VCR and others |
 
-A stubbed error goes through botocore's own retry decision, so `[ThrottlingException (times: 1), success]` ends in
-success after two calls, as it does against AWS (checked against real botocore over HTTP for 7 retry configs); the
-backoff sleep is skipped. Async clients (aiobotocore, aioboto3) are answered from the same stubs; there, stubbed errors
-are raised without the retry step.
-| `response_file` + `merge` | load a big response from a file and change a few fields (RFC 7386 merge patch: `null` deletes) |
-| `from_document` (+ `features`) | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`/`GetDocumentTextDetection` (pages + `NextToken`) built from the document |
+## Contributing
 
-### HTTP entries (`"http": [...]`)
-
-`method`, `path` (`/users/{id}` templates), `match` (`query`, `headers`, `json` subset, `json_exact`, `body_contains`,
-`sigv4_service` = `es` or `aoss`), `status`, `json` / `text` / `body_b64`, `headers`, `delay` (seconds, for
-client timeouts), `fault` (`connection_reset` or `empty_response`: the client sees a connection error), `times`,
-`response_file` + `merge`, and `template: true` to fill `{{path.x}}`, `{{query.x}}` and `{{json.a.b}}` from the request
-(a string that is one placeholder keeps the value's type). Point your code at `mockkit.url` (fixture) through config or env.
-
-### Record from real AWS
-
-```bash
-pytest tests/test_x.py --mockkit-record      # real calls; the test's first mock file gets an `aws` section
-```
-
-Recordings are stable JSON (sorted keys), 12-digit account ids become `123456789012`, and each recorded call replays
-once, in order. Review the diff before you commit it, and record only from a sandbox account. For HTTP record/replay, use
-pytest-recording (VCR.py).
-
-## OpenAPI
-
-```bash
-mockkit openapi api.yaml -o mocks/api.json      # one stub per operation: the spec's example, else seeded values
-mockkit check mocks/api.json                    # every HTTP stub vs the contract: path, method, status, schema, formats
-```
-
-A mock file with `"openapi": "path/to/spec"` is checked every time it loads, so contract drift fails the tests.
-
-## Fake data from OpenAI (optional)
-
-```bash
-export OPENAI_API_KEY=...                       # read from the environment only, never written
-mockkit fake api.yaml --pointer '#/components/schemas/Item' --count 5 --cache tests/fake/items.json --hint "warehouse items"
-```
-
-Structured Outputs (strict) with `gpt-6-luna` and reasoning effort `none` by default (`MOCKKIT_OPENAI_MODEL`,
-`MOCKKIT_OPENAI_REASONING`). The records are validated against the original schema (formats included) before
-they are cached. Commit the cache file. With `CI` set, a cache miss fails instead of calling the model.
-
-## Limits
-
-- `times` is an upper bound, not an exact count. Match operators are `$regex` and `$exists`.
-- Stubs answer what you wrote; they do not run DynamoDB logic. For multi-step state (conditions, GSIs,
-  transactions) use moto or DynamoDB Local, and keep JSON stubs for single responses, errors and services moto lacks
-  (Textract AnalyzeDocument, the OpenSearch data plane).
-- The local Lambda emulator (RIE) does not set `FunctionError`; real Lambda does. Write stubs from real recordings.
-
-## What was learned from similar projects
-
-mockkit was compared with moto, botocore's Stubber, placebo, responses, respx, pook, pytest-httpserver, kmock,
-proxy_mock and pytest-recording on six shared scenarios, with planted bugs. Adopted, each with a test that fails on the
-code before it: the marker alone activates the mocks (a forgotten fixture argument had sent calls to real AWS);
-a 20 ms server stop (was 0.5 s per HTTP test; this suite went from 36 s to under 10 s); stubbed errors through
-botocore's retry decision (from moto's design); async clients; request checks against the OpenAPI contract (from
-Prism); connection faults (from WireMock); `json_exact` (from responses); response templating (from WireMock).
-
-## Fidelity
-
-`fidelity/record.py` runs the example app against real engines, records every AWS call with mockkit, replays the
-recording offline and compares: on real AWS (DynamoDB, Lambda, Textract) and on DynamoDB Local, the Lambda Runtime
-Interface Emulator and OpenSearch 3.10, every replay gave the same result as the live call (`fidelity/report_*.tsv`).
-One measured difference worth knowing: the Lambda emulator does not set `FunctionError` when the handler raises; real
-Lambda does.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the tests and how the
+generated docs are rebuilt. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-Apache-2.0. Not affiliated with AWS, OpenAI or the OpenSearch Project (see NOTICE).
-
+[Apache-2.0](LICENSE). Not affiliated with AWS, OpenAI or the OpenSearch Project; see [NOTICE](NOTICE).

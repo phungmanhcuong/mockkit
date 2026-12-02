@@ -1,0 +1,31 @@
+tool	scenario	test_lines	setup_lines_in_file	data_lines	seconds	clean_run	planted_bugs_caught
+mockkit	s1 DynamoDB item	3	4	23	0.08	pass	1/1
+mockkit	s2 conditional write fails	4	4	23	0.08	pass	1/1
+mockkit	s3 pagination	3	4	51	0.07	pass	1/1
+mockkit	s4 Lambda function error	4	4	39	0.07	pass	1/1
+mockkit	s5 HTTP 503 then 200	3	4	31	0.03	pass	2/2
+mockkit	s6 OpenSearch search	3	4	62	0.02	pass	1/1
+botocore Stubber	s1 DynamoDB item	4	14	0	0.06	pass	1/1
+botocore Stubber	s2 conditional write fails	7	14	0	0.06	pass	1/1
+botocore Stubber	s3 pagination	7	14	0	0.06	pass	1/1
+botocore Stubber	s4 Lambda function error	6	14	0	0.05	pass	1/1
+moto	s1 DynamoDB item	3	8	0	0.21	pass	1/1
+moto	s2 conditional write fails	4	8	0	0.17	pass	0/1
+moto	s3 pagination	4	8	0	0.18	pass	1/1
+placebo	s1 DynamoDB item	3	8	14	0.05	pass	0/1
+placebo	s2 conditional write fails	4	8	12	0.06	pass	0/1
+placebo	s3 pagination	3	8	36	0.06	pass	1/1
+placebo	s4 Lambda function error	4	8	13	0.04	pass	1/1
+responses	s5 HTTP 503 then 200	8	1	0	0.00	pass	2/2
+responses	s6 OpenSearch search	7	1	0	-	NOT INTERCEPTED (client not patched)	-
+respx	s5 HTTP 503 then 200	7	0	0	-	NOT INTERCEPTED (client not patched)	-
+pytest-httpserver	s5 HTTP 503 then 200	8	4	0	0.01	pass	2/2
+pytest-httpserver	s6 OpenSearch search	5	4	0	0.00	pass	1/1
+pook	s5 HTTP 503 then 200	8	5	0	0.00	pass	2/2
+pook	s6 OpenSearch search	6	5	0	0.00	pass	1/1
+kmock	s5 HTTP 503 then 200	9	4	0	0.01	pass	2/2
+kmock	s6 OpenSearch search	5	4	0	0.00	pass	1/1
+proxy_mock	s5 HTTP 503 then 200	8	4	0	0.40	pass	1/2
+proxy_mock	s6 OpenSearch search	4	4	0	0.39	pass	1/1
+pytest-recording (VCR)	s5 HTTP 503 then 200	3	8	70	0.05	pass	1/2
+pytest-recording (VCR)	s6 OpenSearch search	3	8	40	0.03	pass	1/1

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="96" viewBox="0 0 360 96" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+  <title>mockkit</title>
+  <rect x="4" y="10" width="78" height="78" rx="18" fill="#238636"/>
+  <text x="43" y="62" font-size="36" font-weight="700" text-anchor="middle" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">{}</text>
+  <circle cx="80" cy="14" r="11" fill="#ffffff" stroke="#238636" stroke-width="3"/>
+  <path d="M75 14.2 l3.4 3.5 5.8-6.4" stroke="#238636" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="104" y="63" font-size="44" font-weight="700" fill="#3fb950">mockkit</text>
+</svg>
