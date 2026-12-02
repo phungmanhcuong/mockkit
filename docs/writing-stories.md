@@ -35,7 +35,8 @@ def test_customer_cannot_reserve_more_than_in_stock(story):
 
 ## The `story` fixture
 
-Ask for `story` in the test. It comes with mockkit's plugin and uses the same `mockkit` fixture underneath, so the
+Set up mockkit as in [Getting started](getting-started.md) (fake AWS credentials and region in a `conftest.py`; the
+plugin answers boto3 calls itself, no `endpoint_url` needed). Then ask for `story` in the test. It comes with mockkit's plugin and uses the same `mockkit` fixture underneath, so the
 test still fails when a stub is never used or a request breaks an OpenAPI contract.
 
 ## Given: stubs named by business fact
@@ -54,7 +55,8 @@ story.given("a teapot", stub={"aws": [...]})  # a mock document built in Python
 - A missing file fails the step: `no stub file for 'stock/kettles_12': looked for mocks/stock/kettles_12.json`.
 - `stub` is optional: a Given can state context that needs no data.
 
-Stub files use mockkit's normal format ([reference](reference.md)). An AWS stub names the service and operation;
+Stub files use mockkit's normal format; the [reference](reference.md) lists every key (`times` for one-shot
+stubs, AWS errors, `plain` DynamoDB values, how relative `openapi` paths resolve). An AWS stub names the service and operation;
 an HTTP stub names the method and path. Both can `match` on the request:
 
 ```json
@@ -132,6 +134,9 @@ What `when` does with errors:
 | makes an HTTP call no stub matches | the code gets a `501` answer; the test fails at the end and names this step |
 | fails an `assert` written inside a `with story.when` block | fails the When step: put checks in a Then |
 
+(An `AssertionError` raised by the function passed to `story.when(text, action)` is code under test raising, so it
+is kept like any other error; an `assert` you write in a `with story.when` block is a check in the wrong place.)
+
 An error that no Then looks at fails the test with that error, at the next `when` or at the end of the story. A
 Then that fails while such an error is waiting shows it as the cause. If a Then reads `result.value` and the action
 had raised, the failure is reported on the When.
@@ -167,8 +172,8 @@ words: "the payment service accepts a charge of SGD 31.50 for order o-9".
 - `feature("Stock")` groups scenarios in the document. Use it as `pytestmark = feature("Stock")` for a whole module
   (a list, `pytestmark = [feature("Stock"), pytest.mark.slow]`, when the module has other marks) or as a decorator on
   one test. Stories without a feature are listed under "General"; tests that do not use `story` are left out.
-- It is a registered pytest marker: `pytest -m feature` runs every story with a feature; to run one feature, select
-  its files or use `-k`.
+- It is a registered pytest marker: `pytest -m feature` runs every story with a feature. `-k` and `-m` do not see
+  the feature's name; to run one feature, select its files (`pytest tests/stories/test_stock.py`).
 - The scenario title is the first line of the test's docstring; without one, the test name in words.
 - The first paragraph of the module docstring is printed under its feature.
 - `@pytest.mark.parametrize` cases become one scenario with an examples table, steps shown for the first case (or
@@ -203,7 +208,8 @@ E           [mockkit story] Then failed: the total is $31,544.60
    (the test stopped here)
 ```
 
-Icons: ✅ passed, ❌ an expectation failed, 💥 the step itself broke (an exception, or a request no stub matches).
+Icons: ✅ passed, ❌ an expectation failed or a problem was found after the test (an HTTP call no stub answered, a
+broken contract, a stub never used), 💥 the step itself broke (an exception, or an AWS call no stub matches).
 A stub mismatch shows the line that differed:
 
 ```text

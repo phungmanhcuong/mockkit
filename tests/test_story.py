@@ -700,3 +700,129 @@ def test_stop(story):
 """,
     )
     assert "(the test stopped here)" in r.stdout.str()
+
+
+# -- round-4 review (Gemini Neon High): written before the fixes ---------------------------------------------------
+def test_r4_value_read_outside_a_then_marks_the_when(project):
+    r = run(
+        project,
+        """
+def test_outside(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    left = story.when("the customer reserves kettles", service.reserve, "kettle", "fifty").value
+""",
+    )
+    assert re.search(r"💥 When the customer reserves kettles  — TypeError", r.stdout.str())
+
+
+def test_r4_value_read_in_a_later_then_keeps_the_earlier_then(project):
+    r = run(
+        project,
+        """
+def test_later(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    result = story.when("the customer reserves kettles", service.reserve, "kettle", "fifty")
+    with story.then("the stock is unchanged"):
+        assert service.stock("kettle") == 12
+    with story.then("2 are left"):
+        assert result.value == 2
+""",
+    )
+    out = r.stdout.str()
+    assert "💥 When the customer reserves kettles" in out and "✅ Then the stock is unchanged" in out
+
+
+def test_r4_when_with_action_keyword_is_an_error(project):
+    r = run(
+        project,
+        """
+def test_kw(story):
+    story.when("the clerk acts", action=service.stock)
+""",
+    )
+    r.stdout.fnmatch_lines(["*TypeError*positional*"])
+
+
+def test_r4_forgotten_await_in_a_when_block_is_an_error(project):
+    r = run(
+        project,
+        """
+async def act():
+    return 1
+
+def test_block(story):
+    with story.when("the clerk acts") as result:
+        result.value = act()
+""",
+    )
+    r.stdout.fnmatch_lines(["*TypeError*coroutine*await*"])
+
+
+def test_r4_unmatched_http_named_on_a_when_that_broke(project):
+    r = run(
+        project,
+        """
+import requests
+
+def test_http(story, mockkit):
+    story.given("the carrier is up", stub={"http": [{"method": "GET", "path": "/quote", "json": {"cents": 1500}}]})
+    label = lambda: requests.get(mockkit.url + "/labels").raise_for_status()
+    quote = story.when("the customer asks for a label", label)
+    with story.then("there is a label"):
+        assert quote.value
+""",
+    )
+    assert re.search(
+        r"💥 When the customer asks for a label  — HTTPError: 501.*; no stub matched HTTP GET /labels", r.stdout.str()
+    )
+
+
+DOC4 = """
+@pytest.mark.feature("Orders | Returns")
+@pytest.mark.parametrize("n", [pytest.param(1, marks=pytest.mark.skip(reason="later")), 2])
+def test_backticks(story, n):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    with story.then("a `code` check"):
+        assert n == 3, "got `n`"
+
+@pytest.mark.xfail
+def test_no_reason(story):
+    story.given("nothing")
+    assert False
+"""
+
+
+def test_r4_document_escapes_and_captions(project):
+    run(project, DOC4, "--mockkit-stories=docs/stories.md")
+    doc = (project.path / "docs" / "stories.md").read_text()
+    assert "| Orders \\| Returns |" in doc
+    assert "<br>`` got `n` ``" in doc  # a code span that holds a backtick
+    assert "Steps shown for the failing example (2)" in doc
+    assert "*Skipped: expected to fail*" in doc
+
+
+def test_r4_xdist_with_k_is_marked_partial(project):
+    run(
+        project,
+        "\ndef test_one(story):\n    pass\n\ndef test_two(story):\n    pass\n",
+        "--mockkit-stories=docs/stories.md",
+        "-n",
+        "2",
+        "-k",
+        "one",
+    )
+    assert "Partial run" in (project.path / "docs" / "stories.md").read_text()
+
+
+def test_r4_story_requested_dynamically_is_recorded(project):
+    run(
+        project,
+        """
+def test_dyn(request):
+    st = request.getfixturevalue("story")
+    st.given("12 kettles are in stock", stub="stock/kettles_12")
+    st.when("the clerk looks up kettles", service.stock, "kettle")
+""",
+        "--mockkit-stories=docs/stories.md",
+    )
+    assert "**Given** 12 kettles are in stock" in (project.path / "docs" / "stories.md").read_text()

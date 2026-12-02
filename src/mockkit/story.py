@@ -74,8 +74,8 @@ class Step:
 class Result(Generic[T]):
     """What `when` produced: a value or an error. An error must be looked at by a `then`, or the test fails with it."""
 
-    def __init__(self, step: Step) -> None:
-        self._step = step
+    def __init__(self, step: Step, story: Story | None = None) -> None:
+        self._step, self._story = step, story
         self._value: T | None = None
         self._error: Exception | None = None
         self._checked = False
@@ -86,6 +86,8 @@ class Result(Generic[T]):
         __tracebackhide__ = True
         if self._error is not None:
             self._checked = True
+            if self._story is not None:
+                self._story._broke(self)  # the failure belongs to the When that raised it
             raise self._error
         return self._value  # type: ignore[return-value]
 
@@ -130,7 +132,7 @@ class Story:
         try:
             for i, s in enumerate(stubs if isinstance(stubs, list) else ([] if stubs is None else [stubs])):
                 before = len(self.kit.aws.entries), len(self.kit.http.entries)
-                step.stubs.append(self._load(s, f"inline stub {len(self.steps)}.{i + 1}"))
+                step.stubs.append(self._load(s, f"<inline stub {len(self.steps)}.{i + 1}>"))
                 step.entries += self.kit.aws.entries[before[0] :] + self.kit.http.entries[before[1] :]
         except Exception as e:
             self._fail(step, e)
@@ -155,9 +157,11 @@ class Story:
 
     def when(self, text: str, action: Callable[..., Any] | None = None, /, *args: Any, **kwargs: Any) -> Any:
         """The action under test. With a callable: runs it now and returns a Result. Without: a `with` block."""
+        if action is None and (args or kwargs):
+            raise TypeError("story.when(text, action, *args): pass the action as the second positional argument")
         self.check_results()  # an earlier action's error nobody looked at fails here, before a new action
         step = self._start("When", text)
-        result: Result[Any] = Result(step)
+        result: Result[Any] = Result(step, self)
         self._results.append(result)
         if action is None:
             return _WhenBlock(self, result)
@@ -197,13 +201,12 @@ class Story:
                 raise
             owner = next((r for r in self._results if r._error is e), None)
             if owner is not None:  # `result.value` re-raised the action's error: the When broke, not this Then
-                owner._checked = True
                 self.steps.remove(step)
-                self._fail(owner._step, e)
+                self._broke(owner)
                 raise
             self._fail(step, e)
             unchecked = next((r for r in self._results if r._error is not None and not r._checked), None)
-            if unchecked is not None and isinstance(e, AssertionError) and e.__cause__ is None:
+            if unchecked is not None and isinstance(e, Exception) and e.__cause__ is None:
                 unchecked._checked = True  # shown here as the cause; not raised again at the end
                 e.__cause__ = unchecked._error
             raise
@@ -214,8 +217,16 @@ class Story:
         self.steps.append(step)
         return step
 
-    def attribute_late_problems(self) -> None:
-        """Problems the teardown checks will report, tied to the step during which they happened."""
+    def _broke(self, r: Result[Any]) -> None:
+        """An action's error surfaced through `result.value`: mark its When (once); later steps that ran stay shown."""
+        r._checked = True
+        if r._step.status == "passed" and r._error is not None:
+            self._fail(r._step, r._error)
+        r._step.late = r._step is not self.steps[-1]
+
+    def attribute_late_problems(self, unused: bool = True) -> None:
+        """Problems the teardown checks will report, tied to the step during which they happened. On a step that
+        already failed, they are added to its detail (a 501 from an unmatched HTTP call explains an HTTPError)."""
         http = self.kit.http
 
         def step_at(index: int, which: int) -> Step | None:
@@ -229,14 +240,14 @@ class Story:
         late += [
             (step_at(i, 1), f"no stub matched HTTP {r['method']} {r['path']}") for i, r in enumerate(http.unmatched)
         ]
-        for s in self.steps:
+        for s in self.steps if unused else []:
             late += [(s, f"stub {e['_src']} was never used") for e in s.entries if e["_used"] == 0]
         for step, problem in late:
             if step is None:
                 continue
             if step.status == "passed":
                 step.status, step.detail, step.late = "failed", problem, True
-            elif step.late:
+            elif problem not in step.detail:
                 step.detail += f"; {problem}"
 
     def check_results(self) -> None:
@@ -283,6 +294,11 @@ class _WhenBlock:
         return self.result
 
     def __exit__(self, kind: type[BaseException] | None, e: BaseException | None, tb: Any) -> bool:
+        if e is None and inspect.iscoroutine(self.result._value):
+            self.result._value.close()
+            err = TypeError("result.value is a coroutine: did you forget `await`?")
+            self.story._fail(self.result._step, err)
+            raise err
         if e is None or isinstance(e, _PASS_THROUGH):
             return False
         if isinstance(e, AssertionError) or not isinstance(e, Exception):

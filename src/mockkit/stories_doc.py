@@ -53,8 +53,8 @@ def base_record(item: pytest.Item) -> dict[str, Any]:
 class Collector:
     """Merges the setup/call/teardown reports of each scenario and writes the document at the end of the session."""
 
-    def __init__(self, out: Path, root: Path) -> None:
-        self.out, self.root = out, root
+    def __init__(self, out: Path, root: Path, filtered: bool = False) -> None:
+        self.out, self.root, self.filtered = out, root, filtered  # filtered: -k or -m given (xdist workers deselect)
         self.records: dict[str, dict[str, Any]] = {}
         self.deselected = 0
         self.stopped = ""
@@ -77,7 +77,8 @@ class Collector:
             rec["status"] = "skipped"
             longrepr = report.longrepr
             if hasattr(report, "wasxfail"):
-                rec["reason"] = "expected to fail: " + str(report.wasxfail).removeprefix("reason: ")
+                why = str(report.wasxfail).removeprefix("reason: ")
+                rec["reason"] = "expected to fail" + (f": {why}" if why else "")
             else:
                 rec["reason"] = str(longrepr[2]).removeprefix("Skipped: ") if isinstance(longrepr, tuple) else ""
 
@@ -93,13 +94,20 @@ class Collector:
             return  # keep the committed document
         self.stopped = str(session.shouldfail or session.shouldstop or "")  # -x / --maxfail set shouldfail
         self.out.parent.mkdir(parents=True, exist_ok=True)
-        text = render(list(self.records.values()), self.out, self.root, self.deselected, self.stopped)
+        selected = self.deselected or ("some" if self.filtered else 0)
+        text = render(list(self.records.values()), self.out, self.root, selected, self.stopped)
         self.out.write_text(text, encoding="utf-8")
 
 
 def _link(path: str, out: Path, root: Path) -> str:
     rel = Path(os.path.relpath(root / path, out.parent)).as_posix()
     return f"[`{path}`]({rel})"
+
+
+def code(text: str) -> str:
+    """An inline code span that survives backticks in the text."""
+    text = cell(text)
+    return f"`` {text} ``" if "`" in text else f"`{text}`"
 
 
 def _worst(statuses: list[str]) -> str:
@@ -117,7 +125,7 @@ def cell(text: str) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
-def render(records: list[dict[str, Any]], out: Path, root: Path, deselected: int = 0, stopped: str = "") -> str:
+def render(records: list[dict[str, Any]], out: Path, root: Path, deselected: int | str = 0, stopped: str = "") -> str:
     scenarios: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for r in records:
         scenarios.setdefault((r["feature"], r["file"], r["group"]), []).append(r)
@@ -135,14 +143,16 @@ def render(records: list[dict[str, Any]], out: Path, root: Path, deselected: int
         cases = [r for k in keys for r in scenarios[k]]
         row = [len(keys), len(cases), *(sum(r["status"] == s for r in cases) for s in ICON)]
         totals = [a + b for a, b in zip(totals, row, strict=True)]
-        lines.append(f"| {f} | " + " | ".join(map(str, row)) + " |")
+        lines.append(f"| {cell(f)} | " + " | ".join(map(str, row)) + " |")
     lines.append("| **Total** | " + " | ".join(map(str, totals)) + " |")
     for f in features:
         lines += ["", f"## {f}"]
         about = sorted({r["about"] for k, rs in scenarios.items() if k[0] == f for r in rs if r["about"]})
         if about:
             lines += ["", *about]
-        keys = sorted((k for k in scenarios if k[0] == f), key=lambda k: (k[1], min(r["line"] for r in scenarios[k])))
+        keys = sorted(
+            (k for k in scenarios if k[0] == f), key=lambda k: (k[1], min(r["line"] for r in scenarios[k]), k[2])
+        )
         for k in keys:
             cases = sorted(scenarios[k], key=lambda r: (r["case_order"], r["case"], r["nodeid"]))
             lines += _scenario(cases, out, root)
@@ -160,16 +170,17 @@ def _scenario(cases: list[dict[str, Any]], out: Path, root: Path) -> list[str]:
             lines.append(f"- **{s['keyword']}** {cell(s['text'])}")
         else:
             lines.append(f"- ❌ **{s['keyword']}** {cell(s['text'])}")
-            lines.append(f"  <br>`{s['detail'] or first['error']}`")
+            lines.append(f"  <br>{code(s['detail'] or first['error'])}")
             if not s.get("late"):
                 lines.append("  <br>*The test stopped here.*")
     if first["status"] == "failed" and first["error"] and all(s["status"] == "passed" for s in first["steps"]):
-        lines.append(f"- ❌ `{first['error']}`")
+        lines.append(f"- ❌ {code(first['error'])}")
     if len(cases) > 1 or cases[0]["params"]:
+        which = "failing " if first["status"] == "failed" else ""
         names = list(dict.fromkeys(n for c in cases for n in c["params"]))
         lines += [
             "",
-            f"*Steps shown for the {'failing' if first['status'] == 'failed' else 'first'} example.*",
+            f"*Steps shown for the {which}example ({cell(first['case'])}).*",
             "",
             "| Example | " + " | ".join(names) + " | Result |",
             "|---|" + "---|" * len(names) + "---|",
@@ -177,7 +188,7 @@ def _scenario(cases: list[dict[str, Any]], out: Path, root: Path) -> list[str]:
         for c in cases:
             values = " | ".join(cell(c["params"].get(n, "")) for n in names)
             lines.append(f"| {cell(c['case'])} | {values} | {ICON[c['status']]} |")
-    stubs = sorted({p for c in cases for s in c["steps"] for p in s["stubs"] if not p.startswith("inline")})
+    stubs = sorted({p for c in cases for s in c["steps"] for p in s["stubs"] if not p.startswith("<inline")})
     lines += [
         "",
         "<details><summary>Details</summary>",

@@ -37,7 +37,12 @@ def pytest_configure(config: pytest.Config) -> None:
     if out and not hasattr(config, "workerinput"):  # pytest-xdist workers send records; the controller writes
         from .stories_doc import Collector
 
-        config.pluginmanager.register(Collector(Path(out).resolve(), Path(config.rootpath)), "mockkit-stories")
+        config.pluginmanager.register(
+            Collector(
+                Path(out).resolve(), Path(config.rootpath), bool(config.option.keyword or config.option.markexpr)
+            ),
+            "mockkit-stories",
+        )
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -46,10 +51,12 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
     rep = outcome.get_result()
     if rep.when in ("setup", "call") and not rep.passed:  # failed, skipped or xfailed: not a clean run
         item.stash[_FAILED] = True
-    if "story" not in getattr(item, "fixturenames", ()):
-        return
     story = item.stash.get(_STORY, None)
+    if story is None and "story" not in getattr(item, "fixturenames", ()):  # also `request.getfixturevalue("story")`
+        return
     if rep.failed and story is not None:
+        if rep.when == "call":
+            story.attribute_late_problems(unused=False)  # e.g. the unmatched HTTP call behind an HTTPError
         rep.sections.append(("Story", story.transcript()))
     if item.config.getoption("mockkit_stories"):
         from .stories_doc import KEY, base_record

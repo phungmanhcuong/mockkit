@@ -156,7 +156,7 @@ Stock: how many items the warehouse holds, and what a customer may reserve.
 - **When** the clerk looks up kettles
 - **Then** the clerk sees 0 kettles
 
-*Steps shown for the first example.*
+*Steps shown for the example (sold out).*
 
 | Example | qty | Result |
 |---|---|---|
