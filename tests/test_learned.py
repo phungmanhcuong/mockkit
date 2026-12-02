@@ -201,24 +201,34 @@ def _contract_kit(write):
     from mockkit import Kit
 
     write("carrier.yaml", QUOTES_SPEC)
-    return Kit(write("m.json", {"openapi": "carrier.yaml", "http": [
-        {"method": "POST", "path": "/v1/quotes", "json": {"price_cents": 1500}}]}))
+    return Kit(
+        write(
+            "m.json",
+            {
+                "openapi": "carrier.yaml",
+                "http": [{"method": "POST", "path": "/v1/quotes", "json": {"price_cents": 1500}}],
+            },
+        )
+    )
 
 
-@pytest.mark.parametrize("query, body, needle", [
-    ("?currency=SGD", {"sku": "kettle", "qty": "2"}, "body at qty: '2' is not of type 'integer'"),
-    ("?currency=SGD", {"sku": "kettle"}, "body at (root): 'qty' is a required property"),
-    ("?currency=SGD", {"sku": "kettle", "qty": 1, "colour": "red"}, "Additional properties are not allowed"),
-    ("", {"sku": "kettle", "qty": 1}, "query parameter 'currency' is required"),
-    ("?currency=GBP", {"sku": "kettle", "qty": 1}, "query currency: 'GBP' is not one of"),
-])
+@pytest.mark.parametrize(
+    "query, body, needle",
+    [
+        ("?currency=SGD", {"sku": "kettle", "qty": "2"}, "body at qty: '2' is not of type 'integer'"),
+        ("?currency=SGD", {"sku": "kettle"}, "body at (root): 'qty' is a required property"),
+        ("?currency=SGD", {"sku": "kettle", "qty": 1, "colour": "red"}, "Additional properties are not allowed"),
+        ("", {"sku": "kettle", "qty": 1}, "query parameter 'currency' is required"),
+        ("?currency=GBP", {"sku": "kettle", "qty": 1}, "query currency: 'GBP' is not one of"),
+    ],
+)
 def test_requests_that_break_the_contract_fail_the_test(write, query, body, needle):
     from mockkit import MockError
 
     kit = _contract_kit(write)
     with pytest.raises(MockError) as e, kit:
         r = requests.post(f"{kit.url}/v1/quotes{query}", json=body, timeout=5)
-        assert r.status_code == 200          # the stub still answers; the violation is reported at teardown
+        assert r.status_code == 200  # the stub still answers; the violation is reported at teardown
     assert needle in str(e.value)
 
 
@@ -231,12 +241,16 @@ def test_a_valid_request_passes(write):
 # D. Connection-level faults (WireMock: CONNECTION_RESET_BY_PEER, EMPTY_RESPONSE); mockkit had status and delay only
 @pytest.mark.parametrize("fault", ["connection_reset", "empty_response"])
 def test_fault_reaches_the_client_as_a_connection_error(fault):
-    m = HttpMock([{"method": "GET", "path": "/x", "times": 1, "fault": fault},
-                  {"method": "GET", "path": "/x", "json": {"ok": True}}])
+    m = HttpMock(
+        [
+            {"method": "GET", "path": "/x", "times": 1, "fault": fault},
+            {"method": "GET", "path": "/x", "json": {"ok": True}},
+        ]
+    )
     with m:
         with pytest.raises(requests.exceptions.ConnectionError):
             requests.get(m.url + "/x", timeout=5)
-        assert requests.get(m.url + "/x", timeout=5).json() == {"ok": True}   # the server keeps serving
+        assert requests.get(m.url + "/x", timeout=5).json() == {"ok": True}  # the server keeps serving
         m.raise_handler_errors()
 
 
@@ -245,3 +259,48 @@ def test_unknown_fault_is_rejected():
 
     with pytest.raises(MockError, match="fault"):
         HttpMock([{"method": "GET", "path": "/x", "fault": "explode"}])
+
+
+# F. Exact JSON body match (responses: json_params_matcher strict_match=True); mockkit matched subsets only
+def test_json_exact_rejects_extra_fields():
+    m = HttpMock([{"method": "POST", "path": "/x", "match": {"json_exact": {"a": 1}}, "json": {"ok": True}}])
+    with m:
+        assert requests.post(m.url + "/x", json={"a": 1}, timeout=5).status_code == 200
+        assert requests.post(m.url + "/x", json={"a": 1, "x": 2}, timeout=5).status_code == 501
+        assert requests.post(m.url + "/x", json={"a": True}, timeout=5).status_code == 501  # true is not 1
+
+
+# H. Response templating from the request, opt-in (WireMock response-template); one stub per id before
+def test_template_echoes_path_query_and_body_values():
+    m = HttpMock(
+        [
+            {
+                "method": "POST",
+                "path": "/users/{user-id}/orders",
+                "template": True,
+                "status": 201,
+                "json": {
+                    "user": "{{path.user-id}}",
+                    "lang": "{{query.lang}}",
+                    "qty": "{{json.order.qty}}",
+                    "note": "order for {{path.user-id}}",
+                    "literal": "{{not a placeholder",
+                },
+            }
+        ]
+    )
+    with m:
+        r = requests.post(m.url + "/users/u-7/orders?lang=vi", json={"order": {"qty": 3}}, timeout=5)
+    assert r.json() == {
+        "user": "u-7",
+        "lang": "vi",
+        "qty": 3,
+        "note": "order for u-7",
+        "literal": "{{not a placeholder",
+    }
+
+
+def test_without_template_braces_stay_literal():
+    m = HttpMock([{"method": "GET", "path": "/users/{id}", "json": {"id": "{{path.id}}"}}])
+    with m:
+        assert requests.get(m.url + "/users/7", timeout=5).json() == {"id": "{{path.id}}"}

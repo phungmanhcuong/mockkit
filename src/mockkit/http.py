@@ -29,6 +29,38 @@ def path_regex(template: str) -> re.Pattern:
     return re.compile("".join("[^/]+" if p.startswith("{") else re.escape(p) for p in parts))
 
 
+PLACEHOLDER = re.compile(r"\{\{(path|query|json)\.([^{}\s]+)\}\}")
+
+
+def render(value: Any, entry: dict, req: dict) -> Any:
+    """Opt-in templating (`"template": true`): {{path.x}}, {{query.x}}, {{json.a.b}} from the request.
+    A string that is only one placeholder takes the value's own type (a number stays a number)."""
+    names = re.findall(r"\{([^/{}]+)\}", entry["path"])
+    found = re.fullmatch(entry["_rx"].pattern.replace("[^/]+", "([^/]+)"), req["path"])
+    source = {
+        "path": dict(zip(names, found.groups() if found else (), strict=False)),
+        "query": req["query"],
+        "json": req["json"],
+    }
+
+    def lookup(kind: str, key: str) -> Any:
+        node: Any = source[kind]
+        for part in key.split(".") if kind == "json" else [key]:
+            node = node.get(part) if isinstance(node, dict) else None
+        return node
+
+    if isinstance(value, dict):
+        return {k: render(v, entry, req) for k, v in value.items()}
+    if isinstance(value, list):
+        return [render(v, entry, req) for v in value]
+    if isinstance(value, str):
+        whole = PLACEHOLDER.fullmatch(value)
+        if whole:
+            return lookup(*whole.groups())
+        return PLACEHOLDER.sub(lambda m: str(lookup(m.group(1), m.group(2))), value)
+    return value
+
+
 class _QuietFaults(logging.Filter):
     """Werkzeug logs a traceback when it writes to a connection a `connection_reset` fault closed on purpose."""
 
@@ -168,13 +200,15 @@ class HttpMock:
         }
         has_type = any(k.lower() == "content-type" for k in headers)
         if "json" in hit:
-            data = json.dumps(hit["json"]).encode()
+            body_out = render(hit["json"], hit, req) if hit.get("template") else hit["json"]
+            data = json.dumps(body_out).encode()
             if not has_type:
                 headers["Content-Type"] = "application/json"
         elif "body_b64" in hit:
             data = base64.b64decode(hit["body_b64"])
         else:
-            data = str(hit.get("text", "")).encode()
+            text = str(hit.get("text", ""))
+            data = (render(text, hit, req) if hit.get("template") else text).encode()
             if not has_type:
                 headers["Content-Type"] = "text/plain; charset=utf-8"
         return Response(data, status=int(hit.get("status", 200)), headers=headers)
@@ -205,4 +239,8 @@ class HttpMock:
             and matches(heads, req["headers"])
             and ("json" not in m or matches(m["json"], req["json"]))
             and ("body_contains" not in m or m["body_contains"] in req["body"])
+            and (
+                "json_exact" not in m
+                or json.dumps(m["json_exact"], sort_keys=True) == json.dumps(req["json"], sort_keys=True)
+            )
         )

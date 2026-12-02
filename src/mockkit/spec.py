@@ -31,6 +31,7 @@ AWS_KEYS = {
 FAULTS = {"connection_reset", "empty_response"}
 HTTP_KEYS = {
     "fault",
+    "template",
     "method",
     "path",
     "match",
