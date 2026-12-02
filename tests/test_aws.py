@@ -3,6 +3,7 @@ from datetime import datetime
 
 import boto3
 import pytest
+from botocore.config import Config
 from botocore.exceptions import ClientError, ParamValidationError
 
 from mockkit import AwsMock, Kit, MockError
@@ -89,8 +90,8 @@ def test_times_gives_a_sequence_then_reports_used_up():
         {"service": "dynamodb", "operation": "PutItem", "times": 1, "response": {}},
     ]
     with AwsMock(stubs):
-        c = ddb()
-        c.meta.config.retries = {"max_attempts": 0}
+        # retries off; otherwise botocore retries the throttle, as it does against AWS (test_learned.py)
+        c = boto3.client("dynamodb", region_name="ap-southeast-1", config=Config(retries={"total_max_attempts": 1}))
         with pytest.raises(c.exceptions.ProvisionedThroughputExceededException):
             c.put_item(TableName="t", Item={"pk": {"S": "1"}})
         c.put_item(TableName="t", Item={"pk": {"S": "1"}})

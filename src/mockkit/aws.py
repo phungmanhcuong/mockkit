@@ -28,6 +28,7 @@ from boto3.dynamodb.types import TypeSerializer
 from botocore.awsrequest import AWSResponse
 from botocore.client import BaseClient
 from botocore.exceptions import UnknownServiceError
+from botocore.hooks import first_non_none_response
 from botocore.model import OperationModel, ServiceModel, Shape
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
@@ -282,7 +283,7 @@ def _attach(client: BaseClient) -> None:
         # so the stash sees the typed request botocore will send
         sid = client.meta.service_model.service_id.hyphenize()
         ev.register_last(f"before-parameter-build.{sid}", _stash, unique_id="mockkit-p")
-        ev.register_first("before-call.*.*", _respond, unique_id="mockkit-c")
+        ev.register_first("before-call.*.*", functools.partial(_respond, client=client), unique_id="mockkit-c")
         ev.register_last("after-call.*.*", _keep, unique_id="mockkit-r")
         _STATE["clients"].add(client)
 
@@ -292,16 +293,45 @@ def _stash(params: dict, context: dict, **_: Any) -> None:
         context["mockkit_params"] = snapshot(params)
 
 
-def _respond(model: OperationModel, context: dict, **_: Any) -> Any:
-    """One handler for all active mocks: the innermost mock that has a matching stub answers."""
+def _respond(model: OperationModel, params: dict, context: dict, client: BaseClient | None = None, **_: Any) -> Any:
+    """One handler for all active mocks: the innermost mock that has a matching stub answers.
+    A stubbed error then goes through botocore's own retry decision (the `needs-retry` event its retry modes
+    listen to), so a throttle followed by a success behaves as it does against AWS; the backoff sleep is skipped."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
     if not active:
         return None
-    service, op = model.service_model.service_name, model.name
+    if active[-1].record:
+        context["mockkit_record"] = active[-1]
+        return None
     # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
-    params = to_json(model.input_shape, context.get("mockkit_params", {}))
-    call = {"service": service, "operation": op, "params": params}
+    request = to_json(model.input_shape, context.get("mockkit_params", {}))
+    attempts = 1
+    while True:
+        response = _answer(active, model, request, context)
+        if response is None:  # an outer record-mode mock takes the call
+            return None
+        if response[0].status_code < 300 or client is None:
+            return response
+        retry = first_non_none_response(
+            client.meta.events.emit(
+                f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
+                response=response,
+                endpoint=getattr(client, "_endpoint", None),
+                operation=model,
+                attempts=attempts,
+                caught_exception=None,
+                request_dict=params,
+            )
+        )
+        if retry is None or retry is False:
+            return response
+        attempts += 1
+
+
+def _answer(active: list[AwsMock], model: OperationModel, request: dict, context: dict) -> Any:
+    service, op = model.service_model.service_name, model.name
+    call = {"service": service, "operation": op, "params": request}
     for m in active:
         with m._lock:
             m.calls.append(call)
@@ -315,12 +345,12 @@ def _respond(model: OperationModel, context: dict, **_: Any) -> Any:
         if m.record:
             context["mockkit_record"] = m
             return None
-        hit = m._find(model, params, near)
+        hit = m._find(model, request, near)
         if hit is not None:
-            return m._build(hit, model, params)
+            return m._build(hit, model, request)
     others = sorted({f"{e['service']}.{e['operation']}" for m in active for e in m.entries} - {f"{service}.{op}"})
     raise MockError(
-        f"no stub for {service}.{op}\n  params: {params}\n"
+        f"no stub for {service}.{op}\n  params: {request}\n"
         + ("stubs for this operation:\n" + "\n".join(near) if near else "no stub for this operation")
         + (f"\nother stubs: {', '.join(others)}" if others else "")
     )

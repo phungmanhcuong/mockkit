@@ -33,3 +33,95 @@ def test_http_server_start_and_stop_are_fast():
     requests.get(m.url + "/x", timeout=5)
     m.stop()
     assert time.perf_counter() - t < 0.15
+
+
+# C. Stubbed errors go through botocore's own retry decision (real botocore retries a throttle; mockkit raised it)
+import boto3  # noqa: E402
+import pytest  # noqa: E402
+from botocore.config import Config  # noqa: E402
+
+from mockkit import AwsMock  # noqa: E402
+
+THROTTLE_THEN_OK = [
+    {
+        "service": "dynamodb",
+        "operation": "ListTables",
+        "times": 1,
+        "error": {"code": "ThrottlingException", "message": "Rate exceeded", "status": 400},
+    },
+    {"service": "dynamodb", "operation": "ListTables", "response": {"TableNames": ["tbl"]}},
+]
+
+
+@pytest.mark.parametrize("mode", ["standard", "legacy", "adaptive"])
+def test_throttle_is_retried_like_real_botocore(mode):
+    c = boto3.client("dynamodb", region_name="ap-southeast-1", config=Config(retries={"mode": mode, "max_attempts": 3}))
+    with AwsMock(THROTTLE_THEN_OK) as m:
+        assert c.list_tables()["TableNames"] == ["tbl"]
+    assert len(m.calls) == 2
+
+
+CONFIGS = [
+    Config(),
+    Config(retries={"max_attempts": 1}),
+    Config(retries={"mode": "legacy", "max_attempts": 1}),
+    Config(retries={"mode": "standard", "max_attempts": 1}),
+    Config(retries={"mode": "standard", "max_attempts": 3}),
+    Config(retries={"mode": "adaptive", "max_attempts": 2}),
+    Config(retries={"total_max_attempts": 1}),
+]
+THROTTLE_WIRE = {"__type": "com.amazonaws.dynamodb.v20120810#ThrottlingException", "message": "Rate exceeded"}
+
+
+def _outcome(call):
+    try:
+        return call()["TableNames"]
+    except Exception as e:  # noqa: BLE001 - the exception type is the outcome
+        return type(e).__name__
+
+
+@pytest.mark.parametrize("config", CONFIGS, ids=lambda c: str(c.retries))
+@pytest.mark.parametrize("errors", [1, 50], ids=["throttle-once", "always-throttled"])
+def test_retries_match_real_botocore_over_http(config, errors, monkeypatch):
+    """Same client config, same error sequence: real botocore over HTTP (a local server speaking DynamoDB's wire
+    format) and mockkit must end with the same result after the same number of attempts."""
+    monkeypatch.delenv("AWS_RETRY_MODE", raising=False)
+    monkeypatch.delenv("AWS_MAX_ATTEMPTS", raising=False)
+    monkeypatch.setattr("botocore.endpoint.time.sleep", lambda s: None)  # backoff length does not change the outcome
+    wire = HttpMock(
+        [
+            {"method": "POST", "path": "/", "times": errors, "status": 400, "json": THROTTLE_WIRE},
+            {"method": "POST", "path": "/", "json": {"TableNames": ["tbl"]}},
+        ]
+    ).start()
+    real_client = boto3.client("dynamodb", region_name="ap-southeast-1", endpoint_url=wire.url, config=config)
+    real = (_outcome(real_client.list_tables), len(wire.calls))
+    wire.stop()
+    stubs = [{**THROTTLE_THEN_OK[0], "times": errors}, THROTTLE_THEN_OK[1]]
+    client = boto3.client("dynamodb", region_name="ap-southeast-1", config=config)
+    with AwsMock(stubs) as m:
+        mocked = (_outcome(client.list_tables), len(m.calls))
+    assert mocked == real
+
+
+def test_non_retryable_error_is_raised_at_once():
+    stub = {
+        "service": "dynamodb",
+        "operation": "PutItem",
+        "error": {"code": "ConditionalCheckFailedException", "message": "The conditional request failed"},
+    }
+    c = boto3.client("dynamodb", region_name="ap-southeast-1")
+    with AwsMock([stub]) as m, pytest.raises(c.exceptions.ConditionalCheckFailedException):
+        c.put_item(TableName="tbl", Item={"pk": {"S": "a"}})
+    assert len(m.calls) == 1
+
+
+def test_retries_do_not_sleep():
+    c = boto3.client(
+        "dynamodb", region_name="ap-southeast-1", config=Config(retries={"mode": "standard", "max_attempts": 5})
+    )
+    stubs = [{**THROTTLE_THEN_OK[0], "times": 4}, THROTTLE_THEN_OK[1]]
+    t = time.perf_counter()
+    with AwsMock(stubs):
+        c.list_tables()
+    assert time.perf_counter() - t < 0.5  # real backoff for 4 retries would take seconds
