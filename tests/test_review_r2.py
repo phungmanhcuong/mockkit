@@ -27,7 +27,7 @@ def test_d02_file_objects_in_requests_do_not_break_matching():
             f.write(b"x")
             f.seek(0)
             s3.put_object(Bucket="bkt", Key="k", Body=f)
-    assert m.calls[0]["params"]["Body"] == "<stream>"
+    assert m.calls[0]["params"]["Body"] == "eA=="  # read for matching (base64 of b"x"), then rewound
 
 
 @pytest.mark.parametrize("data", [b"\x89PNG\x00\xff", b'"ok"', b"plain text", b'{"a": 1}'])

@@ -71,10 +71,14 @@ def load(path: str | Path) -> dict:
         doc = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise MockError(f"mock file {p}: {e}") from None
+    if not isinstance(doc, dict):
+        raise MockError(f"{p}: the top level must be an object with `aws` and/or `http` lists")
     bad = set(doc) - TOP_KEYS
     if bad:
         raise MockError(f"{p}: unknown top-level key(s) {sorted(bad)}; allowed {sorted(TOP_KEYS)}")
     for section in ("aws", "http"):
+        if not isinstance(doc.get(section, []), list) or not all(isinstance(x, dict) for x in doc.get(section, [])):
+            raise MockError(f"{p}: `{section}` must be a list of objects")
         for i, entry in enumerate(doc.get(section, [])):
             prepare(entry, section, f"{p.name}#{section}[{i}]", p.parent)
     return doc
@@ -91,15 +95,21 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     need = ("service", "operation") if section == "aws" else ("path",)
     if any(k not in e for k in need):
         raise MockError(f"{src}: needs {need}")
-    inline = [k for k in ("response", "json", "text", "body_b64") if k in e]
-    if "response_file" in e and inline:
-        raise MockError(f"{src}: `response_file` and {inline} both give the response; keep one")
+    inline = [k for k in ("response", "json", "text", "body_b64", "response_file") if k in e]
+    if len(inline) > 1:
+        raise MockError(f"{src}: {inline} all give the response; keep one")
+    if "merge" in e and not isinstance(e["merge"], dict):
+        raise MockError(f"{src}: `merge` must be an object")
     times = e.get("times")
     if times is not None and (isinstance(times, bool) or not isinstance(times, int) or times < 1):
         raise MockError(f"{src}: `times` must be a positive integer (an upper bound), got {times!r}")
     if "response_file" in e:
         rf = "response" if section == "aws" else "json"
-        e[rf] = merge_patch(json.loads((base / e["response_file"]).read_text(encoding="utf-8")), e.get("merge", {}))
+        try:
+            loaded = json.loads((base / e["response_file"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            raise MockError(f"{src}: response_file: {err}") from None
+        e[rf] = merge_patch(loaded, e.get("merge", {}))
     elif "merge" in e:
         raise MockError(f"{src}: `merge` needs `response_file`")
     e["_src"], e["_dir"], e["_used"] = src, base, 0

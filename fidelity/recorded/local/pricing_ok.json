@@ -9,10 +9,7 @@
       },
       "operation": "Invoke",
       "response": {
-        "Payload": {
-          "tax_cents": 100,
-          "total_cents": 1250
-        },
+        "Payload": "{\"total_cents\": 1250, \"tax_cents\": 100}",
         "StatusCode": 200
       },
       "service": "lambda",

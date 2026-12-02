@@ -97,7 +97,7 @@ def test_f7_s3_head_errors_use_status_codes():
 
 def test_f8_response_file_and_inline_response_conflict(write):
     write("r.json", {"TableNames": []})
-    with pytest.raises(MockError, match="both give the response"):
+    with pytest.raises(MockError, match="all give the response"):
         Kit(
             write(
                 "m.json",

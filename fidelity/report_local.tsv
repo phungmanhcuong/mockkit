@@ -4,6 +4,6 @@ local	order_missing	1	ok	equal	stub-only=[] real-only=[]
 local	order_conflict	1	raised	equal	stub-only=[] real-only=[]
 local	conflict_all_old	1	ok	equal	
 local	orders_two_pages	3	ok	equal	stub-only=[] real-only=['Items[].status', 'Items[].status.S', 'Items[].total', 'Items[].total.N']
-local	pricing_ok	1	ok	equal	stub-only=[] real-only=[]
+local	pricing_ok	1	ok	equal	stub-only=['Payload.tax_cents', 'Payload.total_cents'] real-only=[]
 local	pricing_error	1	ok	equal	stub-only=['FunctionError'] real-only=['Payload.requestId']
 local	search_orders	0	ok	equal	stub-only=[] real-only=[]

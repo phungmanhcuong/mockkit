@@ -40,7 +40,10 @@ def main(argv: list[str] | None = None) -> int:
             out.write_text(json.dumps({"openapi": rel, "http": stubs}, indent=1, ensure_ascii=False) + "\n")
             print(f"{out}: {len(stubs)} stubs")
         elif a.cmd == "check":
+            from .aws import AwsMock
+
             doc: dict = load(a.file)
+            AwsMock(doc.get("aws", []))  # AWS stubs: botocore model checks (raises MockError -> exit 2)
             spec_path = a.spec or (doc.get("openapi") and str(Path(a.file).parent / str(doc["openapi"])))
             problems = openapi.check(openapi.load_spec(spec_path), doc.get("http", [])) if spec_path else []
             print("\n".join(problems) or f"{a.file}: ok")

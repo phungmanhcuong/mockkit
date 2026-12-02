@@ -123,3 +123,106 @@ def test_gzip_request_bodies_and_presigned_sigv4():
         assert r.json()["errors"] is False
         cred = "AKIDEXAMPLE/20261202/ap-southeast-1/s3/aws4_request"
         assert requests.get(f"{m.url}/obj", params={"X-Amz-Credential": cred}, timeout=5).text == "ok"
+
+
+# -- round-4 core findings ------------------------------------------------------------------------------------
+import io  # noqa: E402
+
+import boto3  # noqa: E402
+
+from mockkit import AwsMock, Kit  # noqa: E402
+from mockkit.aws import stream_to_json  # noqa: E402
+from mockkit.cli import main  # noqa: E402
+
+
+def test_core_d5_seekable_body_matched_by_content_and_rewound():
+    s3 = boto3.client("s3", region_name="ap-southeast-1")
+    stub = {"service": "s3", "operation": "PutObject", "match": {"Body": {"a": 1}}, "response": {}}
+    with AwsMock([stub]):
+        body = io.BytesIO(b'{"a": 1}')
+        s3.put_object(Bucket="bkt", Key="k", Body=body)
+        assert body.tell() == 0 or body.read() == b""  # botocore consumed it after our rewind
+        with pytest.raises(MockError, match="used up|no stub|match.Body"):
+            s3.put_object(Bucket="bkt", Key="k", Body=io.BytesIO(b'{"a": 2}'))
+
+
+def test_core_d8_json_bodies_inline_only_when_bytes_round_trip():
+    assert stream_to_json(b'{"a": 1, "b": 2}') == {"a": 1, "b": 2}
+    assert stream_to_json(b'{"b": 2, "a": 1}') == '{"b": 2, "a": 1}'  # order kept as text
+    assert stream_to_json(b'{"a":1}') == '{"a":1}'  # spacing kept as text
+
+
+def test_core_d7_unmodeled_real_codes_load_typos_still_fail(write):
+    ok = {
+        "service": "s3",
+        "operation": "GetObject",
+        "error": {"code": "InvalidRange", "status": 416, "unmodeled": True},
+    }
+    AwsMock([ok])
+    with pytest.raises(MockError, match="not an error of s3"):
+        AwsMock([{**ok, "error": {"code": "InvalidRange", "status": 416}}])
+    with pytest.raises(MockError, match="not an error"):
+        AwsMock([{**ok, "error": {"code": "200", "status": 416}}])
+
+
+def test_core_d9_d13_d14_malformed_files(write):
+    bad = [
+        {"aws": None},
+        [],
+        {
+            "aws": [
+                {
+                    "service": "dynamodb",
+                    "operation": "ListTables",
+                    "error": {"code": "ThrottlingException", "status_code": 503},
+                }
+            ]
+        },
+        {"http": [{"path": "/", "json": {}, "text": "x"}]},
+        {"http": [{"path": "/", "response_file": "missing.json"}]},
+    ]
+    for i, doc in enumerate(bad):
+        with pytest.raises(MockError):
+            Kit(write(f"bad{i}.json", doc))
+
+
+def test_core_d11_iso_timestamp_with_z_matches():
+    stub = {
+        "service": "cloudwatch",
+        "operation": "GetMetricStatistics",
+        "match": {"StartTime": "2026-12-02T00:00:00Z"},
+        "response": {"Datapoints": []},
+    }
+    from datetime import datetime, timezone
+
+    with AwsMock([stub]):
+        boto3.client("cloudwatch", region_name="ap-southeast-1").get_metric_statistics(
+            Namespace="n",
+            MetricName="m",
+            Period=60,
+            Statistics=["Sum"],
+            StartTime=datetime(2026, 12, 2, tzinfo=timezone.utc),
+            EndTime=datetime(2026, 12, 3, tzinfo=timezone.utc),
+        )
+
+
+def test_core_d4_recorded_secure_string_replays(write):
+    from mockkit import HttpMock
+
+    srv = HttpMock([{"method": "POST", "path": "/", "json": {"Version": 1, "Tier": "Standard"}}])
+    f = write("ssm.json", {})
+    with srv:
+        ssm = boto3.client("ssm", region_name="ap-southeast-1", endpoint_url=srv.url)
+        with Kit(f, record=True):
+            ssm.put_parameter(Name="p", Value="hunter2", Type="SecureString")
+    assert "hunter2" not in f.read_text()
+    with Kit(f):
+        boto3.client("ssm", region_name="ap-southeast-1").put_parameter(Name="p", Value="hunter2", Type="SecureString")
+
+
+def test_cli_check_validates_aws_stubs(write, capsys):
+    good = write(
+        "g.json", {"aws": [{"service": "dynamodb", "operation": "ListTables", "response": {"TableNames": ["tbl"]}}]}
+    )
+    bad = write("b.json", {"aws": [{"service": "dynamodb", "operation": "ListTables", "response": {"TableNmes": []}}]})
+    assert main(["check", str(good)]) == 0 and main(["check", str(bad)]) == 2

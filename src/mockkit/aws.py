@@ -61,11 +61,16 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
         return value
     t = shape.type_name
     if t == "structure" and isinstance(value, dict):
-        out = {}
+        out: dict = {}
         for k, v in value.items():
             m = shape.members.get(k)
             if k == streaming and m is not None:
-                if isinstance(v, dict) and set(v) == {"$b64"}:
+                if isinstance(v, (bytes, bytearray)):
+                    data = bytes(v)
+                elif v is None:
+                    out[k] = None
+                    continue
+                elif isinstance(v, dict) and set(v) == {"$b64"}:
                     data = base64.b64decode(v["$b64"], validate=True)
                 else:
                     data = v.encode() if isinstance(v, str) else json.dumps(v).encode()
@@ -95,13 +100,8 @@ def to_json(shape: Shape | None, value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, (bytes, bytearray)):
-        try:
-            doc = json.loads(value)
-            if isinstance(doc, (dict, list)):
-                return doc
-        except ValueError:
-            pass
-        return base64.b64encode(value).decode()
+        doc = _exact_json(bytes(value))
+        return doc if doc is not None else base64.b64encode(value).decode()
     if isinstance(value, Decimal):
         return int(value) if value == value.to_integral_value() else float(value)
     if isinstance(value, dict):
@@ -114,14 +114,23 @@ def to_json(shape: Shape | None, value: Any) -> Any:
     return value
 
 
-def stream_to_json(data: bytes) -> Any:
-    """A JSON object/array inline, other UTF-8 text as is, binary as {"$b64": ...} (round-trips through to_wire)."""
+def _exact_json(data: bytes) -> Any:
+    """Bytes as an inline JSON object/array only when writing it back gives the same bytes (sorted keys, default
+    separators); otherwise None, and the caller keeps the exact bytes as text or base64."""
     try:
         doc = json.loads(data)
-        if isinstance(doc, (dict, list)):
-            return doc
     except ValueError:
-        pass
+        return None
+    if isinstance(doc, (dict, list)) and json.dumps(doc, sort_keys=True).encode() == data:
+        return doc
+    return None
+
+
+def stream_to_json(data: bytes) -> Any:
+    """Exact-round-trip JSON inline, other UTF-8 text as is, binary as {"$b64": ...} (round-trips via to_wire)."""
+    doc = _exact_json(data)
+    if doc is not None:
+        return doc
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -135,8 +144,14 @@ def snapshot(v: Any) -> Any:
         return {k: snapshot(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
         return [snapshot(x) for x in v]
-    if hasattr(v, "read"):
-        return "<stream>"
+    if hasattr(v, "read"):  # read a seekable body for matching, then rewind it for botocore
+        try:
+            pos = v.tell()
+            data = v.read()
+            v.seek(pos)
+            return data if isinstance(data, bytes) else str(data).encode()
+        except (OSError, AttributeError, ValueError):
+            return "<stream>"
     return copy.copy(v)
 
 
@@ -219,6 +234,8 @@ def check_entry(e: dict) -> None:
         close = difflib.get_close_matches(e["operation"], sm.operation_names, n=3)
         raise MockError(f"{e['_src']}: {e['service']} has no operation {e['operation']!r}; did you mean {close}?")
     model = sm.operation_model(e["operation"])
+    if not isinstance(e.get("match", {}), dict):
+        raise MockError(f"{e['_src']}: `match` must be an object")
     members = set(model.input_shape.members) if model.input_shape else set()
     bad = set(e.get("match", {})) - members
     if bad:
@@ -227,6 +244,8 @@ def check_entry(e: dict) -> None:
     if len(kinds) > 1:
         raise MockError(f"{e['_src']}: use one of response / error / from_document, not {kinds}")
     if "error" in e:
+        if not isinstance(e["error"], dict) or set(e["error"]) - {"code", "message", "status", "extra", "unmodeled"}:
+            raise MockError(f"{e['_src']}: `error` takes code, message, status, extra, unmodeled")
         if int(e["error"].get("status", 400)) < 300:
             raise MockError(f"{e['_src']}: error status must be >= 300 (botocore raises only for those)")
         known = (
@@ -235,7 +254,8 @@ def check_entry(e: dict) -> None:
             | GENERIC_ERRORS
         )
         code = str(e["error"].get("code"))
-        if code not in known and not re.fullmatch(r"[1-5][0-9][0-9]", code):  # S3 HEAD errors: code "404"
+        # S3 HEAD errors carry the status as the code ("404"); recordings mark codes the model lacks as unmodeled
+        if code not in known and not re.fullmatch(r"[3-5][0-9][0-9]", code) and not e["error"].get("unmodeled"):
             close = difflib.get_close_matches(str(e["error"].get("code")), sorted(known), n=3)
             raise MockError(
                 f"{e['_src']}: error code {e['error'].get('code')!r} is not an error of {e['service']}; "
@@ -268,7 +288,8 @@ def _attach(client: BaseClient) -> None:
 
 
 def _stash(params: dict, context: dict, **_: Any) -> None:
-    context["mockkit_params"] = snapshot(params)
+    if _ACTIVE:  # handlers stay attached after a mock ends; they do nothing then
+        context["mockkit_params"] = snapshot(params)
 
 
 def _respond(model: OperationModel, context: dict, **_: Any) -> Any:
@@ -333,9 +354,14 @@ class AwsMock:
             if "_src" in e:
                 e["_used"] = 0
             check_entry(prepare(e, "aws", f"inline#aws[{n + i}]"))
-            if e.get("plain") and "match" in e:  # normalise once: plain -> typed -> JSON form
+            if "match" in e:  # normalise once to the JSON form requests are compared in (plain -> typed too)
                 model = service_model(e["service"]).operation_model(e["operation"])
-                e["_match"] = to_json(model.input_shape, to_wire(model.input_shape, e["match"], plain=True))
+                try:
+                    e["_match"] = to_json(
+                        model.input_shape, to_wire(model.input_shape, e["match"], bool(e.get("plain")))
+                    )
+                except (ValueError, TypeError):  # e.g. a blob given as text: compare as written
+                    e["_match"] = e["match"]
             with self._lock:
                 self.entries.append(e)
 
@@ -362,12 +388,8 @@ class AwsMock:
             if not _ACTIVE and _STATE["patch"] is not None:
                 _STATE["patch"].stop()
                 _STATE["patch"] = None
-                for c in list(_STATE["clients"]):
-                    sid = c.meta.service_model.service_id.hyphenize()
-                    c.meta.events.unregister(f"before-parameter-build.{sid}", unique_id="mockkit-p")
-                    c.meta.events.unregister("before-call.*.*", unique_id="mockkit-c")
-                    c.meta.events.unregister("after-call.*.*", unique_id="mockkit-r")
-                _STATE["clients"] = weakref.WeakSet()
+                # handlers are not unregistered: changing a client's event emitter while another thread calls
+                # it is unsafe, and with no active mock the handlers return at once
 
     def unused(self) -> list[str]:
         return unused(self.entries)
@@ -431,6 +453,9 @@ class AwsMock:
                 "message": err.get("Message", ""),
                 "status": http_response.status_code,
             }
+            known = {s.name for s in model.service_model.error_shapes} | GENERIC_ERRORS
+            if err.get("Code") not in known and not re.fullmatch(r"[3-5][0-9][0-9]", str(err.get("Code"))):
+                entry["error"]["unmodeled"] = True  # real, but not in the botocore model: keep it loadable
             if body:
                 entry["error"]["extra"] = to_json(shape, body)
         else:
@@ -475,8 +500,8 @@ def scrub(v: Any, key: str = "", in_match: bool = False) -> Any:
         return {"$exists": True} if in_match else "REDACTED"
     if isinstance(v, dict):
         if v.get("Type") == "SecureString" and "Value" in v:  # SSM parameters
-            v = {**v, "Value": "REDACTED"}
-        return {k: scrub(x, k, in_match or k == "match") for k, x in v.items()}
+            v = {**v, "Value": {"$exists": True} if in_match else "REDACTED"}
+        return {k: scrub(x, k, in_match) for k, x in v.items()}
     if isinstance(v, list):
         return [scrub(x, key, in_match) for x in v]
     if isinstance(v, str):
@@ -492,5 +517,5 @@ def write_recording(path: Path, recorded: list[dict]) -> None:
     """Replace the `aws` section of a mock file with recorded calls (http and other keys are kept).
     Stable output (sorted keys, 2-space indent) so a re-record shows real changes in the diff."""
     doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    doc["aws"] = scrub(recorded)
+    doc["aws"] = [{k: scrub(v, in_match=(k == "match")) for k, v in entry.items()} for entry in recorded]
     path.write_text(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
