@@ -1,0 +1,10 @@
+mockkit
+Copyright 2026 phungmanhcuong
+
+This project is not affiliated with, endorsed by, or sponsored by Amazon Web Services, Inc. or its affiliates,
+OpenAI, or the OpenSearch Project. "AWS", "Amazon DynamoDB", "AWS Lambda", "Amazon Textract" and
+"Amazon OpenSearch Service" are trademarks of Amazon.com, Inc. or its affiliates.
+
+fidelity/recorded/aws/ holds responses returned by real AWS services for the example app (account ids masked).
+fidelity/recorded/local/ holds responses from DynamoDB Local, the AWS Lambda Runtime Interface Emulator and an
+OpenSearch container. examples/docs/ holds fixture documents from aws-textract-simulator (Apache-2.0).

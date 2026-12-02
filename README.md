@@ -1,5 +1,7 @@
 # mockkit
 
+[![tests](https://github.com/phungmanhcuong/mockkit/actions/workflows/tests.yml/badge.svg)](https://github.com/phungmanhcuong/mockkit/actions/workflows/tests.yml)
+
 Mock any boto3 call (DynamoDB, Lambda, Textract, OpenSearch control plane, any service) and any HTTP API
 (third-party APIs, the OpenSearch data plane) from **JSON files**, in unit tests. Python 3.10+, pytest plugin.
 
@@ -14,7 +16,8 @@ Mock any boto3 call (DynamoDB, Lambda, Textract, OpenSearch control plane, any s
 ## Install
 
 ```bash
-uv add --dev "mockkit[textract] @ git+<this repo>"     # or a path dependency; `textract` extra is optional
+uv add --dev "mockkit @ git+https://github.com/phungmanhcuong/mockkit"
+# with Textract stubs (from_document): "mockkit[textract] @ git+https://github.com/phungmanhcuong/mockkit"
 ```
 
 ## Start here: worked examples
@@ -97,3 +100,16 @@ they are cached. Commit the cache file. With `CI` set, a cache miss fails instea
   transactions) use moto or DynamoDB Local, and keep JSON stubs for single responses, errors and services moto lacks
   (Textract AnalyzeDocument, the OpenSearch data plane).
 - The local Lambda emulator (RIE) does not set `FunctionError`; real Lambda does. Write stubs from real recordings.
+
+## Fidelity
+
+`fidelity/record.py` runs the example app against real engines, records every AWS call with mockkit, replays the
+recording offline and compares: on real AWS (DynamoDB, Lambda, Textract) and on DynamoDB Local, the Lambda Runtime
+Interface Emulator and OpenSearch 3.10, every replay gave the same result as the live call (`fidelity/report_*.tsv`).
+One measured difference worth knowing: the Lambda emulator does not set `FunctionError` when the handler raises; real
+Lambda does.
+
+## License
+
+Apache-2.0. Not affiliated with AWS, OpenAI or the OpenSearch Project (see NOTICE).
+

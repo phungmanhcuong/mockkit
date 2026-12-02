@@ -1,0 +1,24 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: uv sync --all-extras --locked
+      - name: Lint and types
+        run: uv run ruff check . && uv run mypy src
+      - name: "Test (no AWS, no network, no OpenAI key needed)"
+        run: uv run coverage run -m pytest -q && uv run coverage report
