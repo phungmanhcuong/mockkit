@@ -1,0 +1,92 @@
+# mockkit
+
+Mock any boto3 call (DynamoDB, Lambda, Textract, OpenSearch control plane, any service) and any HTTP API
+(third-party APIs, the OpenSearch data plane) from **JSON files**, in unit tests. Python 3.10+, pytest plugin.
+
+- Stubs are checked against the real botocore models when they load: a typo in a key, a wrong type, an unknown
+  operation or error code fails at once, with a "did you mean".
+- HTTP stubs are served by a real local server (pytest-httpserver), so `requests`, `httpx`, `urllib3` and
+  `opensearch-py` all work unchanged.
+- Responses can be generated from an OpenAPI document, and every HTTP stub can be checked against that contract.
+- Realistic fake records can come from an OpenAI model. They are cached to a JSON file, so tests never call the model.
+- Textract responses can be built from a real `.docx`/PDF by [aws-textract-simulator](https://github.com/phungmanhcuong/aws-textract-simulator).
+
+## Install
+
+```bash
+uv add --dev "mockkit[textract] @ git+<this repo>"     # or a path dependency; `textract` extra is optional
+```
+
+## One test, one JSON file
+
+```python
+@pytest.mark.mockkit("mocks/order_conflict.json")       # path relative to the test file
+def test_duplicate_create_is_conflict():
+    with pytest.raises(orders.Conflict):
+        orders.create_order("o-1", "acme", Decimal("12.5"))
+```
+
+```json
+{"aws": [{"service": "dynamodb", "operation": "PutItem", "plain": true,
+          "match": {"Item": {"pk": "ORDER#o-1"}, "ConditionExpression": "attribute_not_exists(pk)"},
+          "error": {"code": "ConditionalCheckFailedException", "message": "The conditional request failed"}}]}
+```
+
+At teardown, an unused stub or an HTTP call that matched no stub fails the test (`strict=False` turns this off).
+
+### AWS entries (`"aws": [...]`)
+
+| key | meaning |
+|---|---|
+| `service`, `operation` | boto3 service name and API operation, e.g. `dynamodb` / `GetItem`, `lambda` / `Invoke` |
+| `match` | partial match on the request parameters (dicts: subset; lists: item by item). Match what your code's correctness depends on |
+| `response` | the parsed response, as JSON. Timestamps as ISO strings, blobs as base64 (or inline JSON), Lambda `Payload` as JSON or text |
+| `error` | `{"code", "message", "status"(400), "extra"}`. `extra` holds modeled fields such as `Item` for ConditionalCheckFailed with ALL_OLD |
+| `plain` | DynamoDB items/keys in plain JSON (`{"pk": "a"}`); converted to `{"S": "a"}` for you |
+| `times` | serve this stub at most N times; entries are tried in order, so `times: 1` makes sequences (page 1, page 2, retry then success) |
+| `response_file` + `merge` | load a big response from a file and change a few fields (RFC 7386 merge patch: `null` deletes) |
+| `from_document` (+ `features`) | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`/`GetDocumentTextDetection` (pages + `NextToken`) built from the document |
+
+### HTTP entries (`"http": [...]`)
+
+`method`, `path` (`/users/{id}` templates), `match` (`query`, `headers`, `json` subset, `body_contains`,
+`sigv4_service` = `es` or `aoss`), `status`, `json` / `text` / `body_b64`, `headers`, `delay` (seconds, for
+client timeouts), `times`, `response_file` + `merge`. Point your code at `mockkit.url` (fixture) through config or env.
+
+### Record from real AWS
+
+```bash
+pytest tests/test_x.py --mockkit-record      # real calls; the test's first mock file gets an `aws` section
+```
+
+Recordings are stable JSON (sorted keys), 12-digit account ids become `123456789012`, and each recorded call replays
+once, in order. Review the diff before you commit it, and record only from a sandbox account. For HTTP record/replay, use
+pytest-recording (VCR.py).
+
+## OpenAPI
+
+```bash
+mockkit openapi api.yaml -o mocks/api.json      # one stub per operation: the spec's example, else seeded values
+mockkit check mocks/api.json                    # every HTTP stub vs the contract: path, method, status, schema, formats
+```
+
+A mock file with `"openapi": "path/to/spec"` is checked every time it loads, so contract drift fails the tests.
+
+## Fake data from OpenAI (optional)
+
+```bash
+export OPENAI_API_KEY=...                       # read from the environment only, never written
+mockkit fake api.yaml --pointer '#/components/schemas/Item' --count 5 --cache tests/fake/items.json --hint "warehouse items"
+```
+
+Structured Outputs (strict) with `gpt-6-luna` and reasoning effort `none` by default (`MOCKKIT_OPENAI_MODEL`,
+`MOCKKIT_OPENAI_REASONING`). The records are validated against the original schema (formats included) before
+they are cached. Commit the cache file. With `CI` set, a cache miss fails instead of calling the model.
+
+## Limits
+
+- A before-call stub is never retried by botocore, so testing botocore's own retry policy needs HTTP-level stubs.
+- Stubs answer what you wrote; they do not run DynamoDB logic. For multi-step state (conditions, GSIs,
+  transactions) use moto or DynamoDB Local, and keep JSON stubs for single responses, errors and services moto lacks
+  (Textract AnalyzeDocument, the OpenSearch data plane).
+- The local Lambda emulator (RIE) does not set `FunctionError`; real Lambda does. Write stubs from real recordings.
