@@ -166,3 +166,63 @@ def test_async_client_error_is_raised_as_modeled_exception():
 
     with AwsMock([stub]):
         assert asyncio.run(main()) == "conflict"
+
+
+# J. Requests are checked against the OpenAPI contract too (Prism validates requests; mockkit checked responses only)
+QUOTES_SPEC = """
+openapi: 3.0.3
+info: {title: carrier, version: "1"}
+paths:
+  /v1/quotes:
+    post:
+      parameters:
+        - {name: currency, in: query, required: true, schema: {type: string, enum: [SGD, USD]}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sku, qty]
+              additionalProperties: false
+              properties:
+                sku: {type: string}
+                qty: {type: integer, minimum: 1}
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              schema: {type: object, required: [price_cents], properties: {price_cents: {type: integer}}}
+"""
+
+
+def _contract_kit(write):
+    from mockkit import Kit
+
+    write("carrier.yaml", QUOTES_SPEC)
+    return Kit(write("m.json", {"openapi": "carrier.yaml", "http": [
+        {"method": "POST", "path": "/v1/quotes", "json": {"price_cents": 1500}}]}))
+
+
+@pytest.mark.parametrize("query, body, needle", [
+    ("?currency=SGD", {"sku": "kettle", "qty": "2"}, "body at qty: '2' is not of type 'integer'"),
+    ("?currency=SGD", {"sku": "kettle"}, "body at (root): 'qty' is a required property"),
+    ("?currency=SGD", {"sku": "kettle", "qty": 1, "colour": "red"}, "Additional properties are not allowed"),
+    ("", {"sku": "kettle", "qty": 1}, "query parameter 'currency' is required"),
+    ("?currency=GBP", {"sku": "kettle", "qty": 1}, "query currency: 'GBP' is not one of"),
+])
+def test_requests_that_break_the_contract_fail_the_test(write, query, body, needle):
+    from mockkit import MockError
+
+    kit = _contract_kit(write)
+    with pytest.raises(MockError) as e, kit:
+        r = requests.post(f"{kit.url}/v1/quotes{query}", json=body, timeout=5)
+        assert r.status_code == 200          # the stub still answers; the violation is reported at teardown
+    assert needle in str(e.value)
+
+
+def test_a_valid_request_passes(write):
+    kit = _contract_kit(write)
+    with kit:
+        assert requests.post(f"{kit.url}/v1/quotes?currency=SGD", json={"sku": "kettle", "qty": 2}, timeout=5).ok

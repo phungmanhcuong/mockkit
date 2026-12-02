@@ -32,9 +32,13 @@ class Kit:
         if doc.get("openapi"):
             from . import openapi
 
-            problems = openapi.check(openapi.load_spec(p.parent / doc["openapi"]), doc.get("http", []))
+            spec = openapi.load_spec(p.parent / doc["openapi"])
+            problems = openapi.check(spec, doc.get("http", []))
             if problems:
                 raise MockError("mock file breaks its contract:\n" + "\n".join(problems))
+            added = len(doc.get("http", []))
+            for e in self.http.entries[len(self.http.entries) - added :]:
+                e["_spec"] = spec  # requests answered by these stubs are checked against the contract too
         return doc
 
     @property
@@ -69,5 +73,6 @@ class Kit:
     def verify(self) -> None:
         problems = [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
         problems += [f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}" for r in self.http.unmatched]
+        problems += [f"request {v}" for v in self.http.contract_violations]
         if problems:
             raise MockError("\n".join(problems))

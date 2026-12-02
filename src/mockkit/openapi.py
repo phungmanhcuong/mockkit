@@ -300,6 +300,57 @@ def check(spec: dict, http_entries: list[dict]) -> list[str]:
     return problems
 
 
+def _coerce(value: Any, schema: dict) -> Any:
+    """Query values arrive as strings; convert them to the schema's scalar type before validating."""
+    t = schema.get("type")
+    try:
+        if t == "integer":
+            return int(value)
+        if t == "number":
+            return float(value)
+        if t == "boolean" and str(value).lower() in ("true", "false"):
+            return str(value).lower() == "true"
+    except (TypeError, ValueError):
+        pass
+    return value
+
+
+def check_request(spec: dict, method: str, path: str, query: dict, body: Any) -> list[str]:
+    """Contract check of what the client sent: required query parameters and their schemas, and the JSON body."""
+    ops = [(path_regex(p), p, item) for p, item in spec.get("paths", {}).items() if method.lower() in item]
+    ops.sort(key=lambda o: o[1].count("{"))
+    hit = next(((p, item) for rx, p, item in ops if rx.fullmatch(path)), None)
+    if hit is None:
+        return []  # the stub's own check reports undocumented paths
+    p, item = hit
+    op = item[method.lower()]
+    problems = []
+    fmt = jsonschema.Draft202012Validator.FORMAT_CHECKER
+    for param in [_deref(spec, x) for x in item.get("parameters", []) + op.get("parameters", [])]:
+        if param.get("in") != "query":
+            continue
+        name = param["name"]
+        if name not in query:
+            if param.get("required"):
+                problems.append(f"query parameter {name!r} is required")
+            continue
+        schema = to_jsonschema(spec, param.get("schema", {}))
+        for err in jsonschema.Draft202012Validator(schema, format_checker=fmt).iter_errors(
+            _coerce(query[name], schema)
+        ):
+            problems.append(f"query {name}: {err.message}")
+    rb = _deref(spec, op.get("requestBody", {}))
+    media = json_media(rb.get("content", {}))
+    if rb.get("required") and body is None:
+        problems.append("request body is required")
+    elif media is not None and body is not None:
+        schema = to_jsonschema(spec, media.get("schema", {}))
+        for err in jsonschema.Draft202012Validator(schema, format_checker=fmt).iter_errors(body):
+            loc = "/".join(map(str, err.absolute_path)) or "(root)"
+            problems.append(f"body at {loc}: {err.message}")
+    return problems
+
+
 def schema_at(spec: dict, pointer: str) -> dict:
     """`#/components/schemas/Item` -> a self-contained JSON Schema."""
     return dict(to_jsonschema(spec, _ref(spec, pointer)))

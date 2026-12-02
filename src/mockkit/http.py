@@ -39,6 +39,7 @@ class HttpMock:
         self.entries: list[dict] = []
         self.calls: list[dict] = []
         self.unmatched: list[dict] = []
+        self.contract_violations: list[str] = []
         self._lock = threading.Lock()
         self._server: HTTPServer | None = None
         self.add(entries or [])
@@ -134,6 +135,12 @@ class HttpMock:
                 status=501,
                 content_type="application/json",
             )
+        if hit.get("_spec") is not None:
+            from .openapi import check_request
+
+            for problem in check_request(hit["_spec"], r.method, r.path, query, body):
+                with self._lock:
+                    self.contract_violations.append(f"{r.method} {r.path} breaks the contract: {problem}")
         if hit.get("delay"):
             time.sleep(float(hit["delay"]))
         # recorded/hand-written headers: drop the ones that describe the old body; Content-Type case-insensitive
