@@ -1,0 +1,23 @@
+{
+  "description": "HTTP: a 404 for an unknown parcel, and a slow answer that makes the client time out.",
+  "http": [
+    {
+      "method": "GET",
+      "path": "/v1/parcels/{id}",
+      "match": {},
+      "times": 1,
+      "status": 404,
+      "json": {
+        "error": "not found"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/parcels/{id}",
+      "delay": 1.0,
+      "json": {
+        "status": "in transit"
+      }
+    }
+  ]
+}

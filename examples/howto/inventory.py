@@ -108,3 +108,80 @@ def search_products(text: str) -> list[str]:
     client = OpenSearch(hosts=[os.environ["SEARCH_URL"]], use_ssl=False)
     r = client.search(index="products", body={"query": {"match": {"name": text}}, "size": 5})
     return [h["_source"]["name"] for h in r["hits"]["hits"]]
+
+
+# -- more cases used by test_cookbook.py ------------------------------------------------------------------------
+def restock(sku: str, qty: int, version: int) -> dict:
+    """Optimistic locking: write only if nobody changed the item; on conflict return what is stored now."""
+    t = _table()
+    try:
+        t.put_item(
+            Item={"pk": f"SKU#{sku}", "qty": qty, "version": version + 1},
+            ConditionExpression="version = :v",
+            ExpressionAttributeValues={":v": version},
+            ReturnValuesOnConditionCheckFailure="ALL_OLD",
+        )
+        return {"saved": True}
+    except t.meta.client.exceptions.ConditionalCheckFailedException as e:
+        current = e.response.get("Item", {})
+        return {"saved": False, "current_version": int(current["version"]["N"])}
+
+
+def notify_low_stock(sku: str) -> int:
+    """Fire-and-forget Lambda call (InvocationType=Event)."""
+    r = boto3.client("lambda", region_name=REGION).invoke(
+        FunctionName=os.environ["NOTIFY_FUNCTION"], InvocationType="Event", Payload=json.dumps({"sku": sku}).encode()
+    )
+    return int(r["StatusCode"])
+
+
+def scan_document_async(bucket: str, key: str) -> list[str]:
+    """Multi-page documents: start a Textract job, then read every result page (NextToken)."""
+    tx = boto3.client("textract", region_name=REGION)
+    job = tx.start_document_analysis(
+        DocumentLocation={"S3Object": {"Bucket": bucket, "Name": key}}, FeatureTypes=["TABLES"]
+    )["JobId"]
+    lines, kwargs = [], {"JobId": job}
+    while True:
+        page = tx.get_document_analysis(**kwargs)
+        if page["JobStatus"] != "SUCCEEDED":
+            raise RuntimeError(page["JobStatus"])
+        lines += [b["Text"] for b in page["Blocks"] if b["BlockType"] == "LINE"]
+        if "NextToken" not in page:
+            return lines
+        kwargs["NextToken"] = page["NextToken"]
+
+
+def track_parcel(tracking_id: str) -> str | None:
+    """Carrier tracking: 404 means unknown; slow answers time out."""
+    r = requests.get(f"{os.environ['SHIPPING_URL']}/v1/parcels/{tracking_id}", timeout=0.5)
+    if r.status_code == 404:
+        return None
+    r.raise_for_status()
+    return str(r.json()["status"])
+
+
+def index_products(products: list[dict]) -> int:
+    """Bulk-index into OpenSearch with gzip-compressed requests; returns how many were indexed."""
+    from opensearchpy import helpers
+
+    client = OpenSearch(hosts=[os.environ["SEARCH_URL"]], use_ssl=False, http_compress=True)
+    ok, _ = helpers.bulk(client, ({"_index": "products", "_id": p["sku"], "_source": p} for p in products))
+    return int(ok)
+
+
+def search_products_signed(text: str) -> list[str]:
+    """OpenSearch Serverless: requests are signed with SigV4 for the `aoss` service."""
+    from botocore.credentials import Credentials
+    from opensearchpy import AWSV4SignerAuth, RequestsHttpConnection
+
+    host, port = os.environ["SEARCH_URL"].split("//")[1].split(":")
+    auth = AWSV4SignerAuth(Credentials("AKIDEXAMPLE", "secret"), REGION, "aoss")
+    client = OpenSearch(
+        hosts=[{"host": host, "port": int(port)}],
+        http_auth=auth,
+        use_ssl=False,
+        connection_class=RequestsHttpConnection,
+    )
+    r = client.search(index="products", body={"query": {"match": {"name": text}}})
+    return [h["_source"]["name"] for h in r["hits"]["hits"]]

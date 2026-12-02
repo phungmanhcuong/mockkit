@@ -14,6 +14,7 @@ def env(monkeypatch, mockkit):
     """Names and URLs the service reads. `mockkit.url` is the local HTTP server that serves the `http` stubs."""
     monkeypatch.setenv("INVENTORY_TABLE", "inventory")
     monkeypatch.setenv("TAX_FUNCTION", "tax-calculator")
+    monkeypatch.setenv("NOTIFY_FUNCTION", "notify")
     monkeypatch.setenv("SHIPPING_URL", mockkit.url)
     monkeypatch.setenv("SHIPPING_KEY", "test-key")
     monkeypatch.setenv("SEARCH_URL", mockkit.url)

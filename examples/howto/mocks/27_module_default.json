@@ -1,0 +1,16 @@
+{
+  "description": "A default answer every test in a module gets; a test's own file wins over it.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "response": {
+        "Item": {
+          "pk": "SKU#any",
+          "qty": 1
+        }
+      }
+    }
+  ]
+}

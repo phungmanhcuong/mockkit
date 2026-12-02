@@ -1,0 +1,14 @@
+{
+  "description": "DynamoDB throttles the read. Stubbed errors are raised once, without botocore retries.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "error": {
+        "code": "ProvisionedThroughputExceededException",
+        "message": "Rate exceeded",
+        "status": 400
+      }
+    }
+  ]
+}

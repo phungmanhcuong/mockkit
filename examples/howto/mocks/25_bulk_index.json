@@ -1,0 +1,36 @@
+{
+  "description": "OpenSearch _bulk: the request body is gzip-compressed NDJSON; match on a piece of it.",
+  "http": [
+    {
+      "method": "POST",
+      "path": "/_bulk",
+      "match": {
+        "body_contains": "\"_id\":\"kettle\""
+      },
+      "json": {
+        "took": 5,
+        "errors": false,
+        "items": [
+          {
+            "index": {
+              "_index": "products",
+              "_id": "kettle",
+              "_version": 1,
+              "result": "created",
+              "status": 201
+            }
+          },
+          {
+            "index": {
+              "_index": "products",
+              "_id": "mug",
+              "_version": 1,
+              "result": "created",
+              "status": 201
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

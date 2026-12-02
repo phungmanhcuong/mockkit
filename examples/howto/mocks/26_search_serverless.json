@@ -1,0 +1,30 @@
+{
+  "description": "OpenSearch Serverless: the stub answers only requests signed for the `aoss` service.",
+  "http": [
+    {
+      "method": "POST",
+      "path": "/products/_search",
+      "match": {
+        "sigv4_service": "aoss"
+      },
+      "response_file": "../shared/search_base.json",
+      "merge": {
+        "hits": {
+          "total": {
+            "value": 1
+          },
+          "hits": [
+            {
+              "_index": "products",
+              "_id": "1",
+              "_score": 1.0,
+              "_source": {
+                "name": "Kettle 1.7 L"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

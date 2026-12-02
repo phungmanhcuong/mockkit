@@ -1,0 +1,17 @@
+{
+  "description": "Async Lambda invoke: 202 and an empty payload.",
+  "aws": [
+    {
+      "service": "lambda",
+      "operation": "Invoke",
+      "match": {
+        "FunctionName": "notify",
+        "InvocationType": "Event"
+      },
+      "response": {
+        "StatusCode": 202,
+        "Payload": ""
+      }
+    }
+  ]
+}

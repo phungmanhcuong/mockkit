@@ -1,0 +1,25 @@
+{
+  "description": "Optimistic locking lost: the error carries the stored item (ReturnValuesOnConditionCheckFailure=ALL_OLD).",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "PutItem",
+      "plain": true,
+      "match": {
+        "ConditionExpression": "version = :v",
+        "ReturnValuesOnConditionCheckFailure": "ALL_OLD"
+      },
+      "error": {
+        "code": "ConditionalCheckFailedException",
+        "message": "The conditional request failed",
+        "extra": {
+          "Item": {
+            "pk": "SKU#kettle",
+            "qty": 9,
+            "version": 8
+          }
+        }
+      }
+    }
+  ]
+}

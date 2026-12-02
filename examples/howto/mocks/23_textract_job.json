@@ -1,0 +1,31 @@
+{
+  "description": "Async Textract: Start returns a JobId; Get returns the simulated pages with NextToken.",
+  "aws": [
+    {
+      "service": "textract",
+      "operation": "StartDocumentAnalysis",
+      "match": {
+        "DocumentLocation": {
+          "S3Object": {
+            "Bucket": "scans",
+            "Name": "fy2025.pdf"
+          }
+        }
+      },
+      "response": {
+        "JobId": "job-1"
+      }
+    },
+    {
+      "service": "textract",
+      "operation": "GetDocumentAnalysis",
+      "match": {
+        "JobId": "job-1"
+      },
+      "from_document": "../../docs/financial_report.docx",
+      "features": [
+        "TABLES"
+      ]
+    }
+  ]
+}
