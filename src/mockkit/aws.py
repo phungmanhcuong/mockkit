@@ -51,6 +51,10 @@ def _decimals(v: Any) -> Any:
 
 def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str | None = None) -> Any:
     """JSON value -> what botocore's parser would return: datetimes, bytes, StreamingBody, typed AttributeValues."""
+    if isinstance(value, dict) and set(value) == {"$exists"}:
+        return value  # match operator at any level, handled by spec.matches
+    if isinstance(value, dict) and set(value) == {"$regex"}:
+        return {"S": value} if plain and shape is not None and shape.name == "AttributeValue" else value
     if plain and shape is not None and shape.name == "AttributeValue":
         return _SER.serialize(_decimals(value))  # None -> {"NULL": true}
     if shape is None or value is None:
@@ -62,7 +66,7 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
             m = shape.members.get(k)
             if k == streaming and m is not None:
                 if isinstance(v, dict) and set(v) == {"$b64"}:
-                    data = base64.b64decode(v["$b64"])
+                    data = base64.b64decode(v["$b64"], validate=True)
                 else:
                     data = v.encode() if isinstance(v, str) else json.dumps(v).encode()
                 out[k] = StreamingBody(io.BytesIO(data), len(data))
@@ -73,10 +77,12 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
         return [to_wire(shape.member, v, plain) for v in value]
     if t == "map" and isinstance(value, dict):
         return {k: to_wire(shape.value, v, plain) for k, v in value.items()}
+    if t == "timestamp" and isinstance(value, bool):
+        return str(value)  # botocore's validator would take True as epoch 1; a string makes it fail as it should
     if t == "timestamp" and isinstance(value, (str, int, float)):
         return parse_timestamp(value)
     if t == "blob" and isinstance(value, str):
-        return base64.b64decode(value)
+        return base64.b64decode(value, validate=True)
     if t == "blob" and isinstance(value, (dict, list)):  # JSON written inline, e.g. a Lambda Payload
         return json.dumps(value).encode()
     return value
@@ -136,6 +142,8 @@ def snapshot(v: Any) -> Any:
 
 def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
     """First place where a stub's `match` differs from the request."""
+    if isinstance(expected, dict) and set(expected) == {"$regex"}:
+        return f"{path}: {actual!r} does not match $regex {expected['$regex']!r}"
     if isinstance(expected, dict):
         if not isinstance(actual, dict):
             return f"{path}: expected an object, request has {actual!r}"
@@ -171,6 +179,10 @@ GENERIC_ERRORS = {
     "IncompleteSignature",
     "InvalidSignatureException",
     "MissingAuthenticationToken",
+    "InvalidClientTokenId",
+    "SignatureDoesNotMatch",
+    "SlowDown",
+    "PreconditionFailed",
 }
 
 
@@ -186,6 +198,8 @@ def service_model(name: str) -> ServiceModel:
 def wire_response(e: dict, model: OperationModel, body: dict) -> dict:
     """Stub JSON -> parsed response, checked against the botocore output shape."""
     if model.output_shape is None:
+        if body:
+            raise MockError(f"{e['_src']}: {model.name} returns no body; remove `response`")
         return {}
     streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
     parsed = to_wire(model.output_shape, body, bool(e.get("plain")), streaming)
@@ -220,7 +234,8 @@ def check_entry(e: dict) -> None:
             | {s.error_code for s in sm.error_shapes if getattr(s, "error_code", None)}
             | GENERIC_ERRORS
         )
-        if e["error"].get("code") not in known:
+        code = str(e["error"].get("code"))
+        if code not in known and not re.fullmatch(r"[1-5][0-9][0-9]", code):  # S3 HEAD errors: code "404"
             close = difflib.get_close_matches(str(e["error"].get("code")), sorted(known), n=3)
             raise MockError(
                 f"{e['_src']}: error code {e['error'].get('code')!r} is not an error of {e['service']}; "
@@ -258,28 +273,31 @@ def _stash(params: dict, context: dict, **_: Any) -> None:
 
 def _respond(model: OperationModel, context: dict, **_: Any) -> Any:
     """One handler for all active mocks: the innermost mock that has a matching stub answers."""
-    if not _ACTIVE:
+    with _STATE["lock"]:
+        active = list(_ACTIVE)
+    if not active:
         return None
     service, op = model.service_model.service_name, model.name
     # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
     params = to_json(model.input_shape, context.get("mockkit_params", {}))
     call = {"service": service, "operation": op, "params": params}
-    for m in _ACTIVE:
-        m.calls.append(call)
-    if len(_ACTIVE[-1].calls) > _ACTIVE[-1].max_calls:
+    for m in active:
+        with m._lock:
+            m.calls.append(call)
+    if len(active[-1].calls) > active[-1].max_calls:
         raise MockError(
-            f"more than {_ACTIVE[-1].max_calls} AWS calls in one test: a pagination or retry loop "
+            f"more than {active[-1].max_calls} AWS calls in one test: a pagination or retry loop "
             f"that never ends? (raise AwsMock.max_calls if this is intended)"
         )
     near: list[str] = []
-    for m in reversed(_ACTIVE):
+    for m in reversed(active):
         if m.record:
             context["mockkit_record"] = m
             return None
         hit = m._find(model, params, near)
         if hit is not None:
             return m._build(hit, model, params)
-    others = sorted({f"{e['service']}.{e['operation']}" for m in _ACTIVE for e in m.entries} - {f"{service}.{op}"})
+    others = sorted({f"{e['service']}.{e['operation']}" for m in active for e in m.entries} - {f"{service}.{op}"})
     raise MockError(
         f"no stub for {service}.{op}\n  params: {params}\n"
         + ("stubs for this operation:\n" + "\n".join(near) if near else "no stub for this operation")
@@ -392,6 +410,10 @@ class AwsMock:
 
     def _keep(self, http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> None:
         params = to_json(model.input_shape, context.get("mockkit_params", {}))
+        if model.input_shape is not None:  # botocore auto-fills idempotency tokens with a fresh UUID per call
+            for name, member in model.input_shape.members.items():
+                if member.metadata.get("idempotencyToken"):
+                    params.pop(name, None)
         # a recording replays once per call, in order (like a VCR cassette), so page 1 cannot answer page 2
         entry: dict = {
             "service": model.service_model.service_name,
@@ -423,7 +445,15 @@ class AwsMock:
 
 ARN_ACCOUNT = re.compile(r"(arn:aws[a-z-]*:[^:\s\"]*:[^:\s\"]*:)[0-9]{12}(?=:)")
 ACCOUNT_KEYS = {"Account", "AccountId", "OwnerId", "AwsAccountId", "account_id"}
+ACCESS_KEY = re.compile(r"\b(AKIA|ASIA)[A-Z0-9]{16}\b")
+QUEUE_URL = re.compile(r"(https://sqs\.[a-z0-9-]+\.amazonaws\.com/)[0-9]{12}/")
 SECRET_KEYS = {
+    "MasterUserPassword",
+    "TemporaryPassword",
+    "NewPassword",
+    "PrivateKey",
+    "WebIdentityToken",
+    "SAMLAssertion",
     "SecretAccessKey",
     "SessionToken",
     "SecretString",
@@ -438,19 +468,23 @@ SECRET_KEYS = {
 }
 
 
-def scrub(v: Any, key: str = "") -> Any:
+def scrub(v: Any, key: str = "", in_match: bool = False) -> Any:
     """Recordings go to git: secret fields -> "REDACTED", account ids in ARNs and account fields -> 123456789012.
     Other 12-digit numbers are left alone."""
-    if key in SECRET_KEYS:
-        return "REDACTED"
+    if key in SECRET_KEYS:  # in a request match, keep "was sent" without the value
+        return {"$exists": True} if in_match else "REDACTED"
     if isinstance(v, dict):
-        return {k: scrub(x, k) for k, x in v.items()}
+        if v.get("Type") == "SecureString" and "Value" in v:  # SSM parameters
+            v = {**v, "Value": "REDACTED"}
+        return {k: scrub(x, k, in_match or k == "match") for k, x in v.items()}
     if isinstance(v, list):
-        return [scrub(x, key) for x in v]
+        return [scrub(x, key, in_match) for x in v]
     if isinstance(v, str):
         if key in ACCOUNT_KEYS and re.fullmatch(r"[0-9]{12}", v):
             return "123456789012"
-        return ARN_ACCOUNT.sub(r"\g<1>123456789012", v)
+        v = ARN_ACCOUNT.sub(r"\g<1>123456789012", v)
+        v = QUEUE_URL.sub(r"\g<1>123456789012/", v)
+        return ACCESS_KEY.sub(r"\g<1>EXAMPLEEXAMPLE00", v)
     return v
 
 

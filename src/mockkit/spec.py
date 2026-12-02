@@ -85,6 +85,12 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     need = ("service", "operation") if section == "aws" else ("path",)
     if any(k not in e for k in need):
         raise MockError(f"{src}: needs {need}")
+    inline = [k for k in ("response", "json", "text", "body_b64") if k in e]
+    if "response_file" in e and inline:
+        raise MockError(f"{src}: `response_file` and {inline} both give the response; keep one")
+    times = e.get("times")
+    if times is not None and (isinstance(times, bool) or not isinstance(times, int) or times < 1):
+        raise MockError(f"{src}: `times` must be a positive integer (an upper bound), got {times!r}")
     if "response_file" in e:
         rf = "response" if section == "aws" else "json"
         e[rf] = merge_patch(json.loads((base / e["response_file"]).read_text(encoding="utf-8")), e.get("merge", {}))

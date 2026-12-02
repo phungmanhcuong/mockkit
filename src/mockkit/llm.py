@@ -165,7 +165,9 @@ def call_openai(schema: dict, count: int, hint: str, model: str) -> tuple[list, 
         with urllib.request.urlopen(req, timeout=180) as r:
             resp = json.loads(r.read())
     except urllib.error.HTTPError as e:
-        raise MockError(f"OpenAI {e.code}: {e.read()[:500].decode('utf-8', 'replace')}") from None
+        with e:  # close the error response (Python 3.14 warns about the leak)
+            detail = e.read()[:500].decode("utf-8", "replace")
+        raise MockError(f"OpenAI {e.code}: {detail}") from None
     if resp.get("status") != "completed":
         raise MockError(f"OpenAI response {resp.get('status')}: {resp.get('incomplete_details')}")
     parts = [c for item in resp.get("output", []) if item.get("type") == "message" for c in item.get("content", [])]
