@@ -10,7 +10,7 @@
       {
         "_id": "o-1",
         "_index": "orders",
-        "_score": 0.04789114,
+        "_score": 0.082873434,
         "_source": {
           "customer": "acme"
         }
@@ -18,18 +18,18 @@
       {
         "_id": "o-2",
         "_index": "orders",
-        "_score": 0.04789114,
+        "_score": 0.082873434,
         "_source": {
           "customer": "acme"
         }
       }
     ],
-    "max_score": 0.04789114,
+    "max_score": 0.082873434,
     "total": {
       "relation": "eq",
       "value": 2
     }
   },
   "timed_out": false,
-  "took": 2
+  "took": 3
 }

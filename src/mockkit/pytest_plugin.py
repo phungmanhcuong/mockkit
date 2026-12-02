@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import os
+from collections.abc import Generator, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -22,15 +24,38 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "mockkit(*files, strict=True): mock files (paths relative to the test file)")
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Generator[None, Any, None]:
+    outcome: Any = yield
+    rep = outcome.get_result()
+    if rep.when == "call":
+        item.stash[_FAILED] = rep.failed
+
+
+_FAILED = pytest.StashKey[bool]()
+
+
 @pytest.fixture
 def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
+    """Files from the closest marker first (function, class, module), so a test's own stubs win."""
     files: list[str] = []
-    strict = True
-    for m in reversed(list(request.node.iter_markers("mockkit"))):  # module/class markers first
+    strict = None
+    for m in request.node.iter_markers("mockkit"):
         files += m.args
-        strict = m.kwargs.get("strict", strict)
-    kit = Kit(
-        *files, base=Path(request.node.path).parent, record=request.config.getoption("mockkit_record"), strict=strict
-    )
-    with kit:
+        if strict is None and "strict" in m.kwargs:
+            strict = bool(m.kwargs["strict"])
+    record = request.config.getoption("mockkit_record")
+    if (
+        record
+        and os.environ.get("CI", "").lower() in ("1", "true", "yes")
+        and not os.environ.get("MOCKKIT_ALLOW_RECORD")
+    ):
+        pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
+    kit = Kit(*files, base=Path(request.node.path).parent, record=record, strict=strict is not False)
+    kit.__enter__()
+    try:
         yield kit
+    finally:
+        # a failed test: report that failure, not "unused stub" noise, and never write a recording
+        failed = request.node.stash.get(_FAILED, False)
+        kit.__exit__(AssertionError if failed else None, None, None)

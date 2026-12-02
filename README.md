@@ -20,7 +20,7 @@ uv add --dev "mockkit[textract] @ git+<this repo>"     # or a path dependency; `
 ## One test, one JSON file
 
 ```python
-@pytest.mark.mockkit("mocks/order_conflict.json")       # path relative to the test file
+@pytest.mark.mockkit("mocks/order_conflict.json")  # path relative to the test file
 def test_duplicate_create_is_conflict():
     with pytest.raises(orders.Conflict):
         orders.create_order("o-1", "acme", Decimal("12.5"))

@@ -3,9 +3,9 @@ that every hand-written or generated JSON response fits the documented schema.""
 
 from __future__ import annotations
 
-import copy
 import json
 import random
+import re
 import uuid
 from pathlib import Path
 from typing import Any
@@ -19,7 +19,7 @@ METHODS = ("get", "put", "post", "delete", "patch", "head", "options")
 
 
 def load_spec(path: str | Path) -> dict:
-    text = Path(path).read_text()
+    text = Path(path).read_text(encoding="utf-8")
     if str(path).endswith((".yaml", ".yml")):
         import yaml
 
@@ -42,32 +42,49 @@ def _deref(spec: dict, node: Any) -> Any:
     return node
 
 
-def to_jsonschema(spec: dict, schema: Any, depth: int = 0) -> Any:
-    """Inline $refs and turn 3.0 `nullable` into a type list, so plain jsonschema (2020-12) can validate."""
-    if depth > 30:
-        return {}
+SKIP = ("nullable", "example", "examples", "xml", "externalDocs", "discriminator")
+
+
+def to_jsonschema(spec: dict, schema: Any, refs: frozenset = frozenset()) -> Any:
+    """Inline $refs (a cycle becomes {}), keep keywords next to a $ref (3.1), and turn 3.0 `nullable` into a
+    type list, so plain jsonschema (2020-12) can validate."""
     if isinstance(schema, list):
-        return [to_jsonschema(spec, s, depth + 1) for s in schema]
+        return [to_jsonschema(spec, s, refs) for s in schema]
     if not isinstance(schema, dict):
         return schema
     if "$ref" in schema:
-        return to_jsonschema(spec, _ref(spec, schema["$ref"]), depth + 1)
-    out = {
-        k: to_jsonschema(spec, v, depth + 1)
-        for k, v in schema.items()
-        if k not in ("nullable", "example", "examples", "xml", "externalDocs", "discriminator")
-    }
+        ref = schema["$ref"]
+        if ref in refs:
+            return {}
+        target = to_jsonschema(spec, _ref(spec, ref), refs | {ref})
+        siblings = {k: v for k, v in schema.items() if k != "$ref"}
+        if not siblings:
+            return target
+        return {"allOf": [target, to_jsonschema(spec, siblings, refs)]}
+    out: dict = {}
+    for k, v in schema.items():
+        if k in SKIP:
+            continue
+        if k == "properties":  # property names are data, not keywords
+            out[k] = {name: to_jsonschema(spec, sub, refs) for name, sub in v.items()}
+        elif k in ("enum", "const", "default"):  # literal values, not schemas
+            out[k] = v
+        else:
+            out[k] = to_jsonschema(spec, v, refs)
     if schema.get("nullable"):
+        if "enum" in out and None not in out["enum"]:
+            out["enum"] = [*out["enum"], None]
         t = out.get("type")
         if isinstance(t, str):
             out["type"] = [t, "null"]
-        elif "enum" in out:
-            out["enum"] = [*out["enum"], None]
-        else:
+        elif "enum" not in out:
             out = {"anyOf": [out, {"type": "null"}]}
-    if "properties" in out:  # properties named like keywords stay as they are
-        out["properties"] = {k: to_jsonschema(spec, v, depth + 1) for k, v in schema["properties"].items()}
     return out
+
+
+def _num(s: dict, key: str) -> float | None:
+    v = s.get(key)
+    return None if isinstance(v, bool) or not isinstance(v, (int, float)) else v
 
 
 class Gen:
@@ -104,22 +121,36 @@ class Gen:
             props = s.get("properties", {})
             return {k: self(v, depth + 1) for k, v in props.items() if not v.get("writeOnly")}
         if t == "array":
-            n = max(s.get("minItems", 1), min(s.get("maxItems", 2), 2))
+            lo_n, hi_n = s.get("minItems", 0), s.get("maxItems", 2)
+            n = min(max(lo_n, 1), hi_n)
             return [self(s.get("items", {}), depth + 1) for _ in range(n)]
-        if t == "integer":
-            lo = s.get("minimum", 0) + (1 if s.get("exclusiveMinimum") is True else 0)
-            if isinstance(s.get("exclusiveMinimum"), (int, float)) and s["exclusiveMinimum"] is not True:
-                lo = int(s["exclusiveMinimum"]) + 1
-            hi = s.get("maximum", lo + 100)
-            return self.r.randint(int(lo), int(hi))
-        if t == "number":
-            lo, hi = s.get("minimum", 0), s.get("maximum", 1000)
-            return round(self.r.uniform(lo, hi), 2)
+        if t in ("integer", "number"):
+            return self._number(s, t == "integer")
         if t == "boolean":
             return self.r.random() < 0.5
         if t == "null":
             return None
         return self._string(s)
+
+    def _number(self, s: dict, integer: bool) -> float | int:
+        lo, hi = _num(s, "minimum"), _num(s, "maximum")
+        xlo, xhi = _num(s, "exclusiveMinimum"), _num(s, "exclusiveMaximum")  # 3.1 / 2020-12 numeric form
+        step = 1 if integer else 0.01
+        if xlo is not None:
+            lo = xlo + step
+        elif lo is not None and s.get("exclusiveMinimum") is True:  # 3.0 boolean form
+            lo += step
+        if xhi is not None:
+            hi = xhi - step
+        elif hi is not None and s.get("exclusiveMaximum") is True:
+            hi -= step
+        lo = lo if lo is not None else (hi - 100 if hi is not None else 0)
+        hi = hi if hi is not None else lo + 100
+        if integer:
+            import math
+
+            return self.r.randint(math.ceil(lo), math.floor(hi))
+        return round(self.r.uniform(lo, hi), 2) if hi - lo >= 0.02 else lo
 
     def _string(self, s: dict) -> str:
         f = s.get("format")
@@ -133,9 +164,23 @@ class Gen:
             return f"user{self.r.randint(1, 999)}@example.com"
         if f in ("uri", "url"):
             return f"https://example.com/{self.r.randint(1, 999)}"
-        lo, hi = s.get("minLength", 1), s.get("maxLength", 12)
-        word = "".join(self.r.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(max(lo, min(hi, 8))))
-        return word[:hi]
+        lo = s.get("minLength", 1)
+        hi = s.get("maxLength", max(lo, 12))
+        return "".join(self.r.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(max(lo, min(hi, 8))))
+
+
+def json_media(content: dict) -> dict | None:
+    """The JSON media type of a content map: application/json (with or without parameters) or */*+json."""
+    for mt, media in (content or {}).items():
+        base = mt.split(";")[0].strip().lower()
+        if base == "application/json" or base.endswith("+json"):
+            return dict(media or {})
+    return None
+
+
+def _responses(op: dict) -> dict:
+    """Response keys as upper-case strings: YAML reads an unquoted 200 as an int, and ranges are 2XX."""
+    return {str(k).upper(): v for k, v in op.get("responses", {}).items()}
 
 
 def _example(spec: dict, media: dict) -> tuple[bool, Any]:
@@ -160,12 +205,13 @@ def entries(spec: dict, seed: int = 0) -> list[dict]:
             op = item.get(method)
             if not op:
                 continue
-            codes = sorted(c for c in op.get("responses", {}) if str(c).startswith("2"))
+            responses = _responses(op)
+            codes = sorted(c for c in responses if re.fullmatch(r"2[0-9][0-9]", c))
             if not codes:
                 continue
             code = codes[0]
-            resp = _deref(spec, op["responses"][code])
-            media = resp.get("content", {}).get("application/json")
+            resp = _deref(spec, responses[code])
+            media = json_media(resp.get("content", {}))
             e: dict = {
                 "method": method.upper(),
                 "path": path,
@@ -185,23 +231,28 @@ def entries(spec: dict, seed: int = 0) -> list[dict]:
 def check(spec: dict, http_entries: list[dict]) -> list[str]:
     """Contract check: each entry must hit a documented path+method+status, and its JSON must fit the schema."""
     ops = [(path_regex(p), p, m, item[m]) for p, item in spec.get("paths", {}).items() for m in METHODS if m in item]
+    ops.sort(key=lambda o: o[1].count("{"))  # concrete paths win over templates (/users/me before /users/{id})
     problems = []
     for i, e in enumerate(http_entries):
         name = e.get("_src", f"http[{i}]")
         method = e.get("method", "GET").lower()
-        hits = [(p, op) for rx, p, m, op in ops if m == method and rx.match(e["path"])]
+        hits = [(p, op) for rx, p, m, op in ops if m == method and rx.fullmatch(e["path"])]
         if not hits:
             problems.append(f"{name}: {method.upper()} {e['path']} is not in the contract")
             continue
         p, op = hits[0]
         status = str(e.get("status", 200))
-        responses = op.get("responses", {})
-        resp = responses.get(status) or responses.get(status[0] + "XX") or responses.get("default")
+        responses = _responses(op)
+        resp = responses.get(status) or responses.get(status[0] + "XX") or responses.get("DEFAULT")
         if resp is None:
             problems.append(f"{name}: status {status} is not documented for {method.upper()} {p}")
             continue
-        media = _deref(spec, resp).get("content", {}).get("application/json")
-        if media is None or "json" not in e:
+        media = json_media(_deref(spec, resp).get("content", {}))
+        if media is None:
+            if "json" in e:
+                problems.append(f"{name}: {method.upper()} {p} {status} documents no JSON body, the stub sends one")
+            continue
+        if "json" not in e:
             continue
         schema = to_jsonschema(spec, media.get("schema", {}))
         v = jsonschema.Draft202012Validator(schema, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
@@ -213,4 +264,4 @@ def check(spec: dict, http_entries: list[dict]) -> list[str]:
 
 def schema_at(spec: dict, pointer: str) -> dict:
     """`#/components/schemas/Item` -> a self-contained JSON Schema."""
-    return copy.deepcopy(to_jsonschema(spec, _ref(spec, pointer)))
+    return dict(to_jsonschema(spec, _ref(spec, pointer)))

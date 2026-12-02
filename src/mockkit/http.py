@@ -13,16 +13,15 @@ from typing import Any
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
-from .spec import available, matches, prepare, unused
+from .spec import MockError, available, matches, prepare, unused
 
 SIGV4_SCOPE = re.compile(r"Credential=[^/]+/[0-9]{8}/([^/]+)/([^/]+)/aws4_request")
 
 
 def path_regex(template: str) -> re.Pattern:
-    """`/users/{id}` -> regex with a named group per placeholder; a concrete path matches only itself."""
+    """`/users/{user-id}` -> regex for fullmatch. A concrete path matches only itself."""
     parts = re.split(r"(\{[^/{}]+\})", template)
-    rx = "".join(f"(?P<{p[1:-1]}>[^/]+)" if p.startswith("{") else re.escape(p) for p in parts)
-    return re.compile(rx + "$")
+    return re.compile("".join("[^/]+" if p.startswith("{") else re.escape(p) for p in parts))
 
 
 class HttpMock:
@@ -39,7 +38,8 @@ class HttpMock:
         for i, e in enumerate(entries):
             prepare(e, "http", f"inline#http[{n + i}]")
             e["_rx"] = path_regex(e["path"])
-            self.entries.append(e)
+            with self._lock:
+                self.entries.append(e)
 
     @property
     def url(self) -> str:
@@ -49,10 +49,18 @@ class HttpMock:
         return self._server.url_for("").rstrip("/")
 
     def start(self) -> HttpMock:
-        self._server = HTTPServer(host="127.0.0.1", port=0, threaded=True)
-        self._server.expect_request(re.compile(".*")).respond_with_handler(self._handle)
-        self._server.start()
+        if self._server is not None:  # `.url` may have started it already
+            return self
+        server = HTTPServer(host="127.0.0.1", port=0, threaded=True)
+        server.expect_request(re.compile(".*")).respond_with_handler(self._handle)
+        server.start()
+        self._server = server
         return self
+
+    def raise_handler_errors(self) -> None:
+        """An exception inside a stub handler reaches the client only as a 500; surface it in the test."""
+        if self._server is not None and self._server.handler_errors:
+            raise MockError(f"HTTP stub handler failed: {self._server.handler_errors[0]!r}")
 
     def stop(self) -> None:
         if self._server is not None:
@@ -67,7 +75,8 @@ class HttpMock:
         self.stop()
 
     def unused(self) -> list[str]:
-        return unused(self.entries)
+        with self._lock:
+            return unused(self.entries)
 
     def _handle(self, r: Request) -> Response:
         raw = r.get_data()
@@ -90,7 +99,7 @@ class HttpMock:
             for e in self.entries:
                 if (
                     e.get("method", "GET").upper() == r.method
-                    and e["_rx"].match(r.path)
+                    and e["_rx"].fullmatch(r.path)
                     and available(e)
                     and self._match(e, req)
                 ):
@@ -99,6 +108,7 @@ class HttpMock:
                     break
             if hit is None:
                 self.unmatched.append(req)
+            listing = [f"{e['_src']}: {e.get('method', 'GET')} {e['path']}" for e in self.entries]
         if hit is None:
             return Response(
                 json.dumps(
@@ -106,7 +116,7 @@ class HttpMock:
                         "mockkit": "no stub matched",
                         "method": r.method,
                         "path": r.path,
-                        "stubs": [f"{e['_src']}: {e.get('method', 'GET')} {e['path']}" for e in self.entries],
+                        "stubs": listing,
                     }
                 ),
                 status=501,
@@ -114,15 +124,23 @@ class HttpMock:
             )
         if hit.get("delay"):
             time.sleep(float(hit["delay"]))
-        headers = dict(hit.get("headers", {}))
+        # recorded/hand-written headers: drop the ones that describe the old body; Content-Type case-insensitive
+        headers = {
+            k: v
+            for k, v in hit.get("headers", {}).items()
+            if k.lower() not in ("content-length", "transfer-encoding", "content-encoding", "connection")
+        }
+        has_type = any(k.lower() == "content-type" for k in headers)
         if "json" in hit:
             data = json.dumps(hit["json"]).encode()
-            headers.setdefault("Content-Type", "application/json")
+            if not has_type:
+                headers["Content-Type"] = "application/json"
         elif "body_b64" in hit:
             data = base64.b64decode(hit["body_b64"])
         else:
             data = str(hit.get("text", "")).encode()
-            headers.setdefault("Content-Type", "text/plain; charset=utf-8")
+            if not has_type:
+                headers["Content-Type"] = "text/plain; charset=utf-8"
         return Response(data, status=int(hit.get("status", 200)), headers=headers)
 
     @staticmethod

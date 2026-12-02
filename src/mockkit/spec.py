@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +62,7 @@ def load(path: str | Path) -> dict:
     """Read one mock file. Every entry gets `_src` (file#section[i]) and `_dir` (for relative paths)."""
     p = Path(path)
     try:
-        doc = json.loads(p.read_text())
+        doc = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise MockError(f"mock file {p}: {e}") from None
     bad = set(doc) - TOP_KEYS
@@ -86,7 +87,7 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         raise MockError(f"{src}: needs {need}")
     if "response_file" in e:
         rf = "response" if section == "aws" else "json"
-        e[rf] = merge_patch(json.loads((base / e["response_file"]).read_text()), e.get("merge", {}))
+        e[rf] = merge_patch(json.loads((base / e["response_file"]).read_text(encoding="utf-8")), e.get("merge", {}))
     elif "merge" in e:
         raise MockError(f"{src}: `merge` needs `response_file`")
     e["_src"], e["_dir"], e["_used"] = src, base, 0
@@ -94,11 +95,24 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
 
 
 def matches(expected: Any, actual: Any) -> bool:
-    """Partial match: every key in `expected` must be in `actual` with a matching value; lists match item by item."""
+    """Partial match: every key in `expected` must be in `actual` with a matching value; lists match item by item.
+    Operators: {"$regex": "..."} (re.search on a string), {"$exists": true|false} (key present or absent)."""
+    if isinstance(expected, dict) and set(expected) == {"$regex"}:
+        return isinstance(actual, str) and re.search(expected["$regex"], actual) is not None
     if isinstance(expected, dict):
-        return isinstance(actual, dict) and all(k in actual and matches(v, actual[k]) for k, v in expected.items())
+        if not isinstance(actual, dict):
+            return False
+        for k, v in expected.items():
+            if isinstance(v, dict) and set(v) == {"$exists"}:
+                if (k in actual) != bool(v["$exists"]):
+                    return False
+            elif k not in actual or not matches(v, actual[k]):
+                return False
+        return True
     if isinstance(expected, list):
         return isinstance(actual, list) and len(expected) == len(actual) and all(map(matches, expected, actual))
+    if isinstance(expected, bool) != isinstance(actual, bool):  # True == 1 in Python; not in JSON
+        return False
     return bool(expected == actual)
 
 

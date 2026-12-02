@@ -42,16 +42,25 @@ class Kit:
         return self.http.url
 
     def __enter__(self) -> Kit:
+        if self.record and len(self.files) > 1:
+            raise MockError("record mode writes one file; load exactly one mock file per recorded test")
         self.aws.__enter__()
-        if self.http.entries:
-            self.http.start()
+        try:
+            if self.http.entries:
+                self.http.start()
+        except BaseException:
+            self.aws.__exit__(None, None, None)
+            raise
         return self
 
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
         self.aws.__exit__(exc_type, *rest)
-        self.http.stop()
+        try:
+            self.http.raise_handler_errors()
+        finally:
+            self.http.stop()
         if self.record:
-            if self.files:
+            if self.files and exc_type is None:  # a failed run must not overwrite a committed file
                 write_recording(self.files[0], self.aws.recorded)
             return
         if exc_type is None and self.strict:

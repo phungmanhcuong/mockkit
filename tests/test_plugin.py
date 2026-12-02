@@ -31,3 +31,32 @@ def test_marker_fixture_and_strict_teardown(pytester):
     r = pytester.runpytest("-p", "no:cacheprovider")
     r.assert_outcomes(passed=3, errors=1)
     r.stdout.fnmatch_lines(["*unused stub extra.json#http[[]0[]]*"])
+
+
+def test_closest_marker_wins_and_failed_test_is_not_buried(pytester):
+    pytester.makefile(".json", mod=json.dumps({"http": [{"method": "GET", "path": "/x", "json": {"from": "module"}}]}))
+    pytester.makefile(".json", fn=json.dumps({"http": [{"method": "GET", "path": "/x", "json": {"from": "function"}}]}))
+    pytester.makepyfile("""
+        import pytest, requests
+
+        pytestmark = pytest.mark.mockkit("mod.json", strict=False)
+
+        @pytest.mark.mockkit("fn.json")
+        def test_function_stub_wins(mockkit):
+            assert requests.get(mockkit.url + "/x", timeout=5).json() == {"from": "function"}
+
+        def test_fails_for_its_own_reason(mockkit):
+            assert 1 == 2
+    """)
+    r = pytester.runpytest("-p", "no:cacheprovider")
+    r.assert_outcomes(passed=1, failed=1)
+    r.stdout.no_fnmatch_line("*unused stub*")
+
+
+def test_record_is_refused_in_ci(pytester, monkeypatch):
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.delenv("MOCKKIT_ALLOW_RECORD", raising=False)
+    pytester.makepyfile("def test_x(mockkit):\n    pass\n")
+    r = pytester.runpytest("-p", "no:cacheprovider", "--mockkit-record")
+    r.assert_outcomes(errors=1)
+    r.stdout.fnmatch_lines(["*refused when CI is set*"])

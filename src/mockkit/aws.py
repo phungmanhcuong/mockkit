@@ -13,7 +13,6 @@ import copy
 import difflib
 import functools
 import io
-import itertools
 import json
 import re
 import threading
@@ -38,7 +37,6 @@ from .spec import MockError, available, matches, prepare, unused
 
 _SER = TypeSerializer()
 _SESSION = botocore.session.get_session()
-_IDS = itertools.count()
 
 
 def _decimals(v: Any) -> Any:
@@ -53,17 +51,20 @@ def _decimals(v: Any) -> Any:
 
 def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str | None = None) -> Any:
     """JSON value -> what botocore's parser would return: datetimes, bytes, StreamingBody, typed AttributeValues."""
+    if plain and shape is not None and shape.name == "AttributeValue":
+        return _SER.serialize(_decimals(value))  # None -> {"NULL": true}
     if shape is None or value is None:
         return value
-    if plain and shape.name == "AttributeValue":
-        return _SER.serialize(_decimals(value))
     t = shape.type_name
     if t == "structure" and isinstance(value, dict):
         out = {}
         for k, v in value.items():
             m = shape.members.get(k)
             if k == streaming and m is not None:
-                data = v.encode() if isinstance(v, str) else json.dumps(v).encode()
+                if isinstance(v, dict) and set(v) == {"$b64"}:
+                    data = base64.b64decode(v["$b64"])
+                else:
+                    data = v.encode() if isinstance(v, str) else json.dumps(v).encode()
                 out[k] = StreamingBody(io.BytesIO(data), len(data))
             else:
                 out[k] = to_wire(m, v, plain)
@@ -84,11 +85,7 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
 def to_json(shape: Shape | None, value: Any) -> Any:
     """Inverse of to_wire for recording: datetimes -> ISO, bytes -> base64, streams -> JSON or text."""
     if isinstance(value, StreamingBody):
-        data = value.read()
-        try:
-            return json.loads(data)
-        except ValueError:
-            return data.decode("utf-8", "replace")
+        return stream_to_json(value.read())
     if isinstance(value, datetime):
         return value.isoformat()
     if isinstance(value, (bytes, bytearray)):
@@ -111,12 +108,42 @@ def to_json(shape: Shape | None, value: Any) -> Any:
     return value
 
 
+def stream_to_json(data: bytes) -> Any:
+    """A JSON object/array inline, other UTF-8 text as is, binary as {"$b64": ...} (round-trips through to_wire)."""
+    try:
+        doc = json.loads(data)
+        if isinstance(doc, (dict, list)):
+            return doc
+    except ValueError:
+        pass
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return {"$b64": base64.b64encode(data).decode()}
+
+
+def snapshot(v: Any) -> Any:
+    """Copy request params for matching; streams (open files, upload bodies) become "<stream>" instead of
+    breaking deepcopy, and are left untouched for botocore."""
+    if isinstance(v, dict):
+        return {k: snapshot(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [snapshot(x) for x in v]
+    if hasattr(v, "read"):
+        return "<stream>"
+    return copy.copy(v)
+
+
 def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
     """First place where a stub's `match` differs from the request."""
     if isinstance(expected, dict):
         if not isinstance(actual, dict):
             return f"{path}: expected an object, request has {actual!r}"
         for k, v in expected.items():
+            if isinstance(v, dict) and set(v) == {"$exists"}:
+                if (k in actual) != bool(v["$exists"]):
+                    return f"{path}.{k}: stub wants $exists={v['$exists']}"
+                continue
             if k not in actual:
                 return f"{path}.{k}: not in the request"
             if not matches(v, actual[k]):
@@ -182,7 +209,12 @@ def check_entry(e: dict) -> None:
     bad = set(e.get("match", {})) - members
     if bad:
         raise MockError(f"{e['_src']}: match key(s) {sorted(bad)} are not parameters of {model.name}")
+    kinds = [k for k in ("response", "error", "from_document") if k in e]
+    if len(kinds) > 1:
+        raise MockError(f"{e['_src']}: use one of response / error / from_document, not {kinds}")
     if "error" in e:
+        if int(e["error"].get("status", 400)) < 300:
+            raise MockError(f"{e['_src']}: error status must be >= 300 (botocore raises only for those)")
         known = (
             {s.name for s in sm.error_shapes}
             | {s.error_code for s in sm.error_shapes if getattr(s, "error_code", None)}
@@ -202,101 +234,141 @@ def _meta(status: int) -> dict:
     return {"RequestId": "mockkit", "HTTPStatusCode": status, "HTTPHeaders": {}, "RetryAttempts": 0}
 
 
-class AwsMock:
-    """Serve AWS calls from stub entries. `record=True` lets calls through and keeps what came back."""
+_ACTIVE: list[AwsMock] = []  # innermost last
+_STATE: dict[str, Any] = {"patch": None, "clients": weakref.WeakSet(), "lock": threading.RLock()}
 
-    max_calls = 1000
 
-    def __init__(self, entries: list[dict] | None = None, record: bool = False):
-        self.entries: list[dict] = []
-        self.add(entries or [])
-        self.record = record
-        self.calls: list[dict] = []
-        self.recorded: list[dict] = []
-        self._uid = f"mockkit-{next(_IDS)}"
-        self._lock = threading.Lock()
-        self._clients: weakref.WeakSet = weakref.WeakSet()
-        self._patch: Any = None
-
-    def add(self, entries: list[dict]) -> None:
-        n = len(self.entries)
-        for i, e in enumerate(entries):
-            check_entry(prepare(e, "aws", f"inline#aws[{n + i}]"))
-            self.entries.append(e)
-
-    # -- lifecycle -------------------------------------------------------------------------------------------
-    def __enter__(self) -> AwsMock:
-        original = BaseClient._make_api_call
-        me = self
-
-        def wrapper(client: BaseClient, operation_name: str, api_params: dict) -> Any:
-            me._attach(client)
-            return original(client, operation_name, api_params)
-
-        self._patch = mock.patch.object(BaseClient, "_make_api_call", wrapper)
-        self._patch.start()
-        return self
-
-    def __exit__(self, *exc: Any) -> None:
-        self._patch.stop()
-        for c in list(self._clients):
-            sid = c.meta.service_model.service_id.hyphenize()
-            c.meta.events.unregister(f"before-parameter-build.{sid}", unique_id=self._uid + "p")
-            c.meta.events.unregister("before-call.*.*", unique_id=self._uid + "c")
-            c.meta.events.unregister("after-call.*.*", unique_id=self._uid + "r")
-
-    def _attach(self, client: BaseClient) -> None:
-        if client in self._clients:
+def _attach(client: BaseClient) -> None:
+    with _STATE["lock"]:
+        if client in _STATE["clients"]:
             return
         ev = client.meta.events
         # same node as boto3's DynamoDB resource transforms ("before-parameter-build.dynamodb"), registered last,
         # so the stash sees the typed request botocore will send
         sid = client.meta.service_model.service_id.hyphenize()
-        ev.register_last(f"before-parameter-build.{sid}", self._stash, unique_id=self._uid + "p")
-        ev.register_first("before-call.*.*", self._respond, unique_id=self._uid + "c")
-        if self.record:
-            ev.register_last("after-call.*.*", self._keep, unique_id=self._uid + "r")
-        self._clients.add(client)
+        ev.register_last(f"before-parameter-build.{sid}", _stash, unique_id="mockkit-p")
+        ev.register_first("before-call.*.*", _respond, unique_id="mockkit-c")
+        ev.register_last("after-call.*.*", _keep, unique_id="mockkit-r")
+        _STATE["clients"].add(client)
+
+
+def _stash(params: dict, context: dict, **_: Any) -> None:
+    context["mockkit_params"] = snapshot(params)
+
+
+def _respond(model: OperationModel, context: dict, **_: Any) -> Any:
+    """One handler for all active mocks: the innermost mock that has a matching stub answers."""
+    if not _ACTIVE:
+        return None
+    service, op = model.service_model.service_name, model.name
+    # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
+    params = to_json(model.input_shape, context.get("mockkit_params", {}))
+    call = {"service": service, "operation": op, "params": params}
+    for m in _ACTIVE:
+        m.calls.append(call)
+    if len(_ACTIVE[-1].calls) > _ACTIVE[-1].max_calls:
+        raise MockError(
+            f"more than {_ACTIVE[-1].max_calls} AWS calls in one test: a pagination or retry loop "
+            f"that never ends? (raise AwsMock.max_calls if this is intended)"
+        )
+    near: list[str] = []
+    for m in reversed(_ACTIVE):
+        if m.record:
+            context["mockkit_record"] = m
+            return None
+        hit = m._find(model, params, near)
+        if hit is not None:
+            return m._build(hit, model, params)
+    others = sorted({f"{e['service']}.{e['operation']}" for m in _ACTIVE for e in m.entries} - {f"{service}.{op}"})
+    raise MockError(
+        f"no stub for {service}.{op}\n  params: {params}\n"
+        + ("stubs for this operation:\n" + "\n".join(near) if near else "no stub for this operation")
+        + (f"\nother stubs: {', '.join(others)}" if others else "")
+    )
+
+
+def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> None:
+    rec = context.get("mockkit_record")
+    if rec is not None:
+        rec._keep(http_response, parsed, model, context)
+
+
+class AwsMock:
+    """Serve AWS calls from stub entries. `record=True` lets calls through and keeps what came back.
+    Mocks nest: the innermost active one with a matching stub answers."""
+
+    max_calls = 1000
+
+    def __init__(self, entries: list[dict] | None = None, record: bool = False):
+        self.entries: list[dict] = []
+        self.record = record
+        self.calls: list[dict] = []
+        self.recorded: list[dict] = []
+        self._lock = threading.Lock()
+        self.add(entries or [])
+
+    def add(self, entries: list[dict]) -> None:
+        """Entries are copied, so one stub list can be reused by many tests without sharing use counts."""
+        n = len(self.entries)
+        for i, e in enumerate(entries):
+            e = copy.deepcopy(e)
+            if "_src" in e:
+                e["_used"] = 0
+            check_entry(prepare(e, "aws", f"inline#aws[{n + i}]"))
+            if e.get("plain") and "match" in e:  # normalise once: plain -> typed -> JSON form
+                model = service_model(e["service"]).operation_model(e["operation"])
+                e["_match"] = to_json(model.input_shape, to_wire(model.input_shape, e["match"], plain=True))
+            with self._lock:
+                self.entries.append(e)
+
+    # -- lifecycle -------------------------------------------------------------------------------------------
+    def __enter__(self) -> AwsMock:
+        with _STATE["lock"]:
+            if _STATE["patch"] is None:
+                original = BaseClient._make_api_call
+
+                def wrapper(client: BaseClient, operation_name: str, api_params: dict) -> Any:
+                    _attach(client)
+                    return original(client, operation_name, api_params)
+
+                patcher = mock.patch.object(BaseClient, "_make_api_call", wrapper)
+                patcher.start()
+                _STATE["patch"] = patcher
+            _ACTIVE.append(self)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        with _STATE["lock"]:
+            if self in _ACTIVE:
+                _ACTIVE.remove(self)
+            if not _ACTIVE and _STATE["patch"] is not None:
+                _STATE["patch"].stop()
+                _STATE["patch"] = None
+                for c in list(_STATE["clients"]):
+                    sid = c.meta.service_model.service_id.hyphenize()
+                    c.meta.events.unregister(f"before-parameter-build.{sid}", unique_id="mockkit-p")
+                    c.meta.events.unregister("before-call.*.*", unique_id="mockkit-c")
+                    c.meta.events.unregister("after-call.*.*", unique_id="mockkit-r")
+                _STATE["clients"] = weakref.WeakSet()
 
     def unused(self) -> list[str]:
         return unused(self.entries)
 
-    # -- handlers --------------------------------------------------------------------------------------------
-    def _stash(self, params: dict, context: dict, **_: Any) -> None:
-        context["mockkit_params"] = copy.deepcopy(params)
-
-    def _respond(self, model: OperationModel, context: dict, **_: Any) -> Any:
+    def _find(self, model: OperationModel, params: dict, near: list[str]) -> dict | None:
         service, op = model.service_model.service_name, model.name
-        # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
-        params = to_json(model.input_shape, context.get("mockkit_params", {}))
-        self.calls.append({"service": service, "operation": op, "params": params})
-        if len(self.calls) > self.max_calls:
-            raise MockError(
-                f"more than {self.max_calls} AWS calls in one test: a pagination or retry loop "
-                f"that never ends? (raise AwsMock.max_calls if this is intended)"
-            )
-        if self.record:
-            return None
-        near = []
         with self._lock:
             for e in self.entries:
-                if e["service"] == service and e["operation"] == op:
-                    expected = e.get("match", {})
-                    if e.get("plain"):
-                        expected = to_json(model.input_shape, to_wire(model.input_shape, expected, plain=True))
-                    if not available(e):
-                        near.append(f"  {e['_src']}: used up (times={e['times']})")
-                    elif matches(expected, params):
-                        e["_used"] += 1
-                        return self._build(e, model, params)
-                    else:
-                        near.append(f"  {e['_src']}: {mismatch(expected, params)}")
-        others = sorted({f"{e['service']}.{e['operation']}" for e in self.entries} - {f"{service}.{op}"})
-        raise MockError(
-            f"no stub for {service}.{op}\n  params: {params}\n"
-            + ("stubs for this operation:\n" + "\n".join(near) if near else "no stub for this operation")
-            + (f"\nother stubs: {', '.join(others)}" if others else "")
-        )
+                if e["service"] != service or e["operation"] != op:
+                    continue
+                expected = e.get("_match", e.get("match", {}))
+                if not available(e):
+                    near.append(f"  {e['_src']}: used up (times={e['times']})")
+                elif matches(expected, params):
+                    e["_used"] += 1
+                    return e
+                else:
+                    near.append(f"  {e['_src']}: {mismatch(expected, params)}")
+        return None
 
     def _build(self, e: dict, model: OperationModel, params: dict) -> tuple:
         plain = bool(e.get("plain"))
@@ -345,17 +417,46 @@ class AwsMock:
                 parsed[streaming] = StreamingBody(io.BytesIO(data), len(data))
                 body[streaming] = StreamingBody(io.BytesIO(data), len(data))
             entry["response"] = to_json(model.output_shape, body)
-        self.recorded.append(entry)
+        with self._lock:
+            self.recorded.append(entry)
 
 
-ACCOUNT_ID = re.compile(r"(?<![0-9])[0-9]{12}(?![0-9])")
+ARN_ACCOUNT = re.compile(r"(arn:aws[a-z-]*:[^:\s\"]*:[^:\s\"]*:)[0-9]{12}(?=:)")
+ACCOUNT_KEYS = {"Account", "AccountId", "OwnerId", "AwsAccountId", "account_id"}
+SECRET_KEYS = {
+    "SecretAccessKey",
+    "SessionToken",
+    "SecretString",
+    "SecretBinary",
+    "Plaintext",
+    "Password",
+    "ClientSecret",
+    "AccessToken",
+    "IdToken",
+    "RefreshToken",
+    "AuthorizationToken",
+}
+
+
+def scrub(v: Any, key: str = "") -> Any:
+    """Recordings go to git: secret fields -> "REDACTED", account ids in ARNs and account fields -> 123456789012.
+    Other 12-digit numbers are left alone."""
+    if key in SECRET_KEYS:
+        return "REDACTED"
+    if isinstance(v, dict):
+        return {k: scrub(x, k) for k, x in v.items()}
+    if isinstance(v, list):
+        return [scrub(x, key) for x in v]
+    if isinstance(v, str):
+        if key in ACCOUNT_KEYS and re.fullmatch(r"[0-9]{12}", v):
+            return "123456789012"
+        return ARN_ACCOUNT.sub(r"\g<1>123456789012", v)
+    return v
 
 
 def write_recording(path: Path, recorded: list[dict]) -> None:
     """Replace the `aws` section of a mock file with recorded calls (http and other keys are kept).
-    Stable output (sorted keys, 2-space indent) so a re-record shows real changes in the diff; 12-digit
-    account ids are replaced with 123456789012."""
-    doc = json.loads(path.read_text()) if path.exists() else {}
-    doc["aws"] = recorded
-    text = json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    path.write_text(ACCOUNT_ID.sub("123456789012", text))
+    Stable output (sorted keys, 2-space indent) so a re-record shows real changes in the diff."""
+    doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    doc["aws"] = scrub(recorded)
+    path.write_text(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")

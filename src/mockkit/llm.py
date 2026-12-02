@@ -46,18 +46,34 @@ DEFAULT_MODEL = "gpt-6-luna"  # cheapest active model on 2 Dec 2026; gpt-5-mini/
 DEFAULT_EFFORT = "none"
 
 
+def merge_all_of(s: dict) -> dict:
+    """allOf parts and the schema's own properties/required merged into one object schema."""
+    if "allOf" not in s:
+        return s
+    parts = [merge_all_of(p) for p in s.pop("allOf")]
+    props: dict = {}
+    req: list = []
+    for part in [*parts, s]:
+        props.update(part.get("properties", {}))
+        req += [r for r in part.get("required", []) if r not in req]
+    return {**s, "type": "object", "properties": props, "required": req}
+
+
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def strict_schema(s: Any) -> Any:
     """JSON Schema -> the Structured Outputs strict subset: every object closed, every property required
     (optional ones become nullable), oneOf -> anyOf, allOf merged, unknown keywords dropped."""
     if not isinstance(s, dict):
         return s
-    s = copy.deepcopy(s)
-    if "allOf" in s:
-        merged: dict = {"type": "object", "properties": {}, "required": []}
-        for part in s.pop("allOf"):
-            merged["properties"].update(part.get("properties", {}))
-            merged["required"] += part.get("required", [])
-        s = {**merged, **s}
+    s = merge_all_of(copy.deepcopy(s))
+    t = s.get("type")
+    if isinstance(t, list):  # ["object", "null"] -> anyOf, so the object part can be made strict
+        rest = [x for x in t if x != "null"]
+        if "null" in t and rest:
+            return {"anyOf": [strict_schema({**s, "type": rest[0]}), {"type": "null"}]}
     if "oneOf" in s:
         s["anyOf"] = s.pop("oneOf")
     out = {k: v for k, v in s.items() if k in KEEP}
@@ -80,18 +96,36 @@ def strict_schema(s: Any) -> Any:
     return out
 
 
+def _allows_null(schema: Any) -> bool:
+    if not isinstance(schema, dict):
+        return True
+    t = schema.get("type")
+    return (
+        t == "null"
+        or (isinstance(t, list) and "null" in t)
+        or any(_allows_null(x) for x in schema.get("anyOf", []) + schema.get("oneOf", []) if x.get("type") == "null")
+        or None in schema.get("enum", [0])
+    )
+
+
 def _drop_nulls(record: Any, schema: Any) -> Any:
     """Optional properties came back as null (strict mode needs them all); drop them unless null is allowed."""
     if isinstance(record, dict) and isinstance(schema, dict):
+        schema = merge_all_of(dict(schema))
         props, req = schema.get("properties", {}), set(schema.get("required", []))
-        return {k: _drop_nulls(v, props.get(k)) for k, v in record.items() if v is not None or k in req}
+        return {
+            k: _drop_nulls(v, props.get(k))
+            for k, v in record.items()
+            if v is not None or k in req or _allows_null(props.get(k))
+        }
     if isinstance(record, list) and isinstance(schema, dict):
         return [_drop_nulls(v, schema.get("items")) for v in record]
     return record
 
 
-def _key(schema: dict, count: int, hint: str, model: str) -> str:
-    blob = json.dumps({"schema": schema, "count": count, "hint": hint, "model": model}, sort_keys=True)
+def _key(schema: dict, count: int, hint: str) -> str:
+    """The model is metadata, not part of the key: changing the default model must not empty every cache."""
+    blob = json.dumps({"schema": schema, "count": count, "hint": hint}, sort_keys=True)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
@@ -117,7 +151,9 @@ def call_openai(schema: dict, count: int, hint: str, model: str) -> tuple[list, 
         "max_output_tokens": int(os.environ.get("MOCKKIT_MAX_OUTPUT_TOKENS", "16000")),
         "text": {"format": {"type": "json_schema", "name": "records", "schema": wrapper, "strict": True}},
     }
-    payload["reasoning"] = {"effort": os.environ.get("MOCKKIT_OPENAI_REASONING", DEFAULT_EFFORT)}
+    effort = os.environ.get("MOCKKIT_OPENAI_REASONING") or (DEFAULT_EFFORT if model == DEFAULT_MODEL else None)
+    if effort:  # only for reasoning models; others reject the parameter
+        payload["reasoning"] = {"effort": effort}
     base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     req = urllib.request.Request(
         f"{base}/responses",
@@ -151,11 +187,11 @@ def fake(
     """Return `count` records for `schema`: from the cache file, else from the model (then cached)."""
     model = model or os.environ.get("MOCKKIT_OPENAI_MODEL", DEFAULT_MODEL)
     path = Path(cache)
-    store = json.loads(path.read_text()) if path.exists() else {}
-    k = _key(schema, count, hint, model)
+    store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    k = _key(schema, count, hint)
     if k in store and not refresh:
         return store[k]["records"]
-    if os.environ.get("CI") and not os.environ.get("MOCKKIT_ALLOW_LLM"):
+    if _flag("CI") and not _flag("MOCKKIT_ALLOW_LLM"):
         raise MockError(f"fake data {k} is not in {path}; generate it locally and commit the file")
     records, usage = call_openai(schema, count, hint, model)
     records = [_drop_nulls(r, schema) for r in records]
@@ -163,6 +199,10 @@ def fake(
     errors = [f"record {i}: {e.message}" for i, r in enumerate(records) for e in v.iter_errors(r)]
     if errors or len(records) != count:
         raise MockError(f"model output rejected ({len(records)} of {count} records): {errors[:5]}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}  # re-read: keep parallel writes
     store[k] = {"model": model, "hint": hint, "usage": usage, "records": records}
-    path.write_text(json.dumps(store, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(store, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)  # atomic: a reader never sees half a file
     return records
