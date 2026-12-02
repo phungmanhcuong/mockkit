@@ -125,3 +125,44 @@ def test_retries_do_not_sleep():
     with AwsMock(stubs):
         c.list_tables()
     assert time.perf_counter() - t < 0.5  # real backoff for 4 retries would take seconds
+
+
+# Q. Async clients (aiobotocore / aioboto3): before-call is emitted the same way, the patch point differs
+def test_async_client_gets_the_stub():
+    import asyncio
+
+    from aiobotocore.session import get_session
+
+    async def main():
+        async with get_session().create_client(
+            "dynamodb", region_name="ap-southeast-1", endpoint_url="http://127.0.0.1:9"
+        ) as c:  # unmocked: refused, not AWS
+            return (await c.list_tables())["TableNames"]
+
+    with AwsMock([{"service": "dynamodb", "operation": "ListTables", "response": {"TableNames": ["tbl"]}}]) as m:
+        assert asyncio.run(main()) == ["tbl"]
+    assert len(m.calls) == 1
+
+
+def test_async_client_error_is_raised_as_modeled_exception():
+    import asyncio
+
+    from aiobotocore.session import get_session
+
+    stub = {
+        "service": "dynamodb",
+        "operation": "PutItem",
+        "error": {"code": "ConditionalCheckFailedException", "message": "The conditional request failed"},
+    }
+
+    async def main():
+        async with get_session().create_client(
+            "dynamodb", region_name="ap-southeast-1", endpoint_url="http://127.0.0.1:9"
+        ) as c:
+            try:
+                await c.put_item(TableName="tbl", Item={"pk": {"S": "a"}})
+            except c.exceptions.ConditionalCheckFailedException:
+                return "conflict"
+
+    with AwsMock([stub]):
+        assert asyncio.run(main()) == "conflict"

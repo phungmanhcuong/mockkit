@@ -22,7 +22,16 @@ mockkit = "mockkit.cli:main"
 mockkit = "mockkit.pytest_plugin"
 
 [dependency-groups]
-dev = ["pytest>=9", "pytest-cov>=6", "requests>=2.32", "httpx>=0.28", "opensearch-py>=3", "ruff>=0.8", "mypy>=1.13"]
+dev = [
+    "pytest>=9",
+    "pytest-cov>=6",
+    "requests>=2.32",
+    "httpx>=0.28",
+    "opensearch-py>=3",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "aiobotocore>=3.10.0",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -12,6 +12,7 @@ import base64
 import copy
 import difflib
 import functools
+import inspect
 import io
 import json
 import re
@@ -274,6 +275,22 @@ _ACTIVE: list[AwsMock] = []  # innermost last
 _STATE: dict[str, Any] = {"patch": None, "clients": weakref.WeakSet(), "lock": threading.RLock()}
 
 
+def _async_patchers() -> list[Any]:
+    """aiobotocore (and aioboto3 on top of it) overrides _make_api_call with an async version that emits the same
+    events, so the same handlers work once its clients are attached too."""
+    try:
+        from aiobotocore.client import AioBaseClient
+    except ImportError:
+        return []
+    original = AioBaseClient._make_api_call
+
+    async def wrapper(client: Any, operation_name: str, api_params: dict) -> Any:
+        _attach(client)
+        return await original(client, operation_name, api_params)
+
+    return [mock.patch.object(AioBaseClient, "_make_api_call", wrapper)]
+
+
 def _attach(client: BaseClient) -> None:
     with _STATE["lock"]:
         if client in _STATE["clients"]:
@@ -313,17 +330,19 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
             return None
         if response[0].status_code < 300 or client is None:
             return response
-        retry = first_non_none_response(
-            client.meta.events.emit(
-                f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
-                response=response,
-                endpoint=getattr(client, "_endpoint", None),
-                operation=model,
-                attempts=attempts,
-                caught_exception=None,
-                request_dict=params,
-            )
+        emitted = client.meta.events.emit(
+            f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
+            response=response,
+            endpoint=getattr(client, "_endpoint", None),
+            operation=model,
+            attempts=attempts,
+            caught_exception=None,
+            request_dict=params,
         )
+        if inspect.isawaitable(emitted):  # aiobotocore: async retry handlers; the stubbed error is raised as is
+            emitted.close()  # type: ignore[attr-defined]
+            return response
+        retry = first_non_none_response(emitted)
         if retry is None or retry is False:
             return response
         attempts += 1
@@ -405,9 +424,11 @@ class AwsMock:
                     _attach(client)
                     return original(client, operation_name, api_params)
 
-                patcher = mock.patch.object(BaseClient, "_make_api_call", wrapper)
-                patcher.start()
-                _STATE["patch"] = patcher
+                patchers = [mock.patch.object(BaseClient, "_make_api_call", wrapper)]
+                patchers += _async_patchers()
+                for p in patchers:
+                    p.start()
+                _STATE["patch"] = patchers
             _ACTIVE.append(self)
         return self
 
@@ -416,7 +437,8 @@ class AwsMock:
             if self in _ACTIVE:
                 _ACTIVE.remove(self)
             if not _ACTIVE and _STATE["patch"] is not None:
-                _STATE["patch"].stop()
+                for p in _STATE["patch"]:
+                    p.stop()
                 _STATE["patch"] = None
                 # handlers are not unregistered: changing a client's event emitter while another thread calls
                 # it is unsafe, and with no active mock the handlers return at once
