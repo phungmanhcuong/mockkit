@@ -1,5 +1,5 @@
 {
- "description": "duplicate create -> ConditionalCheckFailedException",
+ "description": "duplicate create -> ConditionalCheckFailedException; match the guard itself, so dropping it fails the test",
  "aws": [
   {
    "service": "dynamodb",
@@ -8,7 +8,8 @@
    "match": {
     "Item": {
      "pk": "ORDER#o-1"
-    }
+    },
+    "ConditionExpression": "attribute_not_exists(pk)"
    },
    "error": {
     "code": "ConditionalCheckFailedException",
