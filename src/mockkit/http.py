@@ -25,6 +25,15 @@ def path_regex(template: str) -> re.Pattern:
     return re.compile("".join("[^/]+" if p.startswith("{") else re.escape(p) for p in parts))
 
 
+class _FastStopServer(HTTPServer):
+    """pytest-httpserver's server, polling for shutdown every 20 ms instead of socketserver's default 0.5 s:
+    stop() took 0.50 s per test before (measured). `thread_target` is its documented extension point."""
+
+    def thread_target(self) -> None:
+        assert self.server is not None
+        self.server.serve_forever(poll_interval=0.02)
+
+
 class HttpMock:
     def __init__(self, entries: list[dict] | None = None):
         self.entries: list[dict] = []
@@ -52,7 +61,7 @@ class HttpMock:
     def start(self) -> HttpMock:
         if self._server is not None:  # `.url` may have started it already
             return self
-        server = HTTPServer(host="127.0.0.1", port=0, threaded=True)
+        server = _FastStopServer(host="127.0.0.1", port=0, threaded=True)
         server.expect_request(re.compile(".*")).respond_with_handler(self._handle)
         server.start()
         self._server = server

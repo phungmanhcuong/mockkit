@@ -35,6 +35,14 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
 _FAILED = pytest.StashKey[bool]()
 
 
+@pytest.fixture(autouse=True)
+def _mockkit_marker_activates(request: pytest.FixtureRequest) -> None:
+    """A `mockkit` marker turns the mocks on even when the test does not take the `mockkit` fixture.
+    Without this, a forgotten fixture argument silently sends the calls to the real service."""
+    if request.node.get_closest_marker("mockkit") is not None and "mockkit" not in request.fixturenames:
+        request.getfixturevalue("mockkit")
+
+
 @pytest.fixture
 def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
     """Files from the closest marker first (function, class, module), so a test's own stubs win."""
