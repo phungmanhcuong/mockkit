@@ -1,0 +1,16 @@
+{
+  "description": "Stubs under a contract: the stub's response and the client's request are both checked against the OpenAPI document.",
+  "openapi": "../specs/carrier_labels.yaml",
+  "http": [
+    {
+      "method": "POST",
+      "path": "/v1/labels",
+      "status": 201,
+      "json": {
+        "order_id": "o-9",
+        "weight_g": 750,
+        "label_url": "https://labels.example/o-9.pdf"
+      }
+    }
+  ]
+}

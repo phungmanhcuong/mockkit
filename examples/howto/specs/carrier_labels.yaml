@@ -1,0 +1,28 @@
+openapi: 3.0.3
+info: {title: Carrier labels API, version: "1"}
+paths:
+  /v1/labels:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order_id, weight_g]
+              additionalProperties: false
+              properties:
+                order_id: {type: string}
+                weight_g: {type: integer, minimum: 1, maximum: 30000}
+      responses:
+        "201":
+          description: label created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [order_id, weight_g, label_url]
+                properties:
+                  order_id: {type: string}
+                  weight_g: {type: integer}
+                  label_url: {type: string, format: uri}

@@ -1,0 +1,16 @@
+{
+  "description": "One stub for any order: the response echoes values from the request (`template: true`).",
+  "http": [
+    {
+      "method": "POST",
+      "path": "/v1/labels",
+      "template": true,
+      "status": 201,
+      "json": {
+        "order_id": "{{json.order_id}}",
+        "weight_g": "{{json.weight_g}}",
+        "label_url": "https://labels.example/{{json.order_id}}.pdf"
+      }
+    }
+  ]
+}

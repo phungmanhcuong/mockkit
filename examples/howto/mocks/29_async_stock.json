@@ -1,0 +1,21 @@
+{
+  "description": "The same stub file works for an async (aiobotocore/aioboto3) client.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {
+        "Key": {
+          "pk": "SKU#kettle"
+        }
+      },
+      "response": {
+        "Item": {
+          "pk": "SKU#kettle",
+          "qty": 12
+        }
+      }
+    }
+  ]
+}

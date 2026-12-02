@@ -185,3 +185,34 @@ def search_products_signed(text: str) -> list[str]:
     )
     r = client.search(index="products", body={"query": {"match": {"name": text}}})
     return [h["_source"]["name"] for h in r["hits"]["hits"]]
+
+
+# -- cases for the features learned from similar projects (LOG-229) ---------------------------------------------
+async def get_stock_async(sku: str) -> int | None:
+    """The same read with an async client (aiobotocore; aioboto3 builds on it)."""
+    from aiobotocore.session import get_session
+
+    async with get_session().create_client("dynamodb", region_name=REGION) as ddb:
+        r = await ddb.get_item(TableName=os.environ["INVENTORY_TABLE"], Key={"pk": {"S": f"SKU#{sku}"}})
+    item = r.get("Item")
+    return int(item["qty"]["N"]) if item else None
+
+
+def parcel_status_or_unknown(tracking_id: str) -> str:
+    """Tracking page: a broken connection to the carrier shows "unknown" instead of an error page."""
+    try:
+        return track_parcel(tracking_id) or "not found"
+    except requests.exceptions.ConnectionError:
+        return "unknown"
+
+
+def create_label(order_id: str, weight_g: int) -> dict:
+    """Carrier API: POST /v1/labels with the order id and weight; returns the carrier's label record."""
+    r = requests.post(
+        f"{os.environ['SHIPPING_URL']}/v1/labels",
+        json={"order_id": order_id, "weight_g": weight_g},
+        headers={"X-Api-Key": os.environ["SHIPPING_KEY"]},
+        timeout=5,
+    )
+    r.raise_for_status()
+    return dict(r.json())

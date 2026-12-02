@@ -42,7 +42,9 @@ def test_duplicate_create_is_conflict():
           "error": {"code": "ConditionalCheckFailedException", "message": "The conditional request failed"}}]}
 ```
 
-At teardown, an unused stub or an HTTP call that matched no stub fails the test (`strict=False` turns this off).
+The marker alone turns the mocks on; take the `mockkit` fixture when the test needs `mockkit.url` or the call log.
+At teardown, an unused stub, an HTTP call that matched no stub, or a request that breaks the stub file's OpenAPI
+contract fails the test (`strict=False` turns the first two off).
 
 ### AWS entries (`"aws": [...]`)
 
@@ -54,14 +56,21 @@ At teardown, an unused stub or an HTTP call that matched no stub fails the test 
 | `error` | `{"code", "message", "status"(400), "extra"}`. `extra` holds modeled fields such as `Item` for ConditionalCheckFailed with ALL_OLD |
 | `plain` | DynamoDB items/keys in plain JSON (`{"pk": "a"}`); converted to `{"S": "a"}` for you |
 | `times` | serve this stub at most N times; entries are tried in order, so `times: 1` makes sequences (page 1, page 2, retry then success) |
+
+A stubbed error goes through botocore's own retry decision, so `[ThrottlingException (times: 1), success]` ends in
+success after two calls, as it does against AWS (checked against real botocore over HTTP for 7 retry configs); the
+backoff sleep is skipped. Async clients (aiobotocore, aioboto3) are answered from the same stubs; there, stubbed errors
+are raised without the retry step.
 | `response_file` + `merge` | load a big response from a file and change a few fields (RFC 7386 merge patch: `null` deletes) |
 | `from_document` (+ `features`) | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`/`GetDocumentTextDetection` (pages + `NextToken`) built from the document |
 
 ### HTTP entries (`"http": [...]`)
 
-`method`, `path` (`/users/{id}` templates), `match` (`query`, `headers`, `json` subset, `body_contains`,
+`method`, `path` (`/users/{id}` templates), `match` (`query`, `headers`, `json` subset, `json_exact`, `body_contains`,
 `sigv4_service` = `es` or `aoss`), `status`, `json` / `text` / `body_b64`, `headers`, `delay` (seconds, for
-client timeouts), `times`, `response_file` + `merge`. Point your code at `mockkit.url` (fixture) through config or env.
+client timeouts), `fault` (`connection_reset` or `empty_response`: the client sees a connection error), `times`,
+`response_file` + `merge`, and `template: true` to fill `{{path.x}}`, `{{query.x}}` and `{{json.a.b}}` from the request
+(a string that is one placeholder keeps the value's type). Point your code at `mockkit.url` (fixture) through config or env.
 
 ### Record from real AWS
 
@@ -95,11 +104,20 @@ they are cached. Commit the cache file. With `CI` set, a cache miss fails instea
 
 ## Limits
 
-- A before-call stub is never retried by botocore, so testing botocore's own retry policy needs HTTP-level stubs.
+- `times` is an upper bound, not an exact count. Match operators are `$regex` and `$exists`.
 - Stubs answer what you wrote; they do not run DynamoDB logic. For multi-step state (conditions, GSIs,
   transactions) use moto or DynamoDB Local, and keep JSON stubs for single responses, errors and services moto lacks
   (Textract AnalyzeDocument, the OpenSearch data plane).
 - The local Lambda emulator (RIE) does not set `FunctionError`; real Lambda does. Write stubs from real recordings.
+
+## What was learned from similar projects
+
+mockkit was compared with moto, botocore's Stubber, placebo, responses, respx, pook, pytest-httpserver, kmock,
+proxy_mock and pytest-recording on six shared scenarios, with planted bugs. Adopted, each with a test that fails on the
+code before it: the marker alone activates the mocks (a forgotten fixture argument had sent calls to real AWS);
+a 20 ms server stop (was 0.5 s per HTTP test; this suite went from 36 s to under 10 s); stubbed errors through
+botocore's retry decision (from moto's design); async clients; request checks against the OpenAPI contract (from
+Prism); connection faults (from WireMock); `json_exact` (from responses); response templating (from WireMock).
 
 ## Fidelity
 

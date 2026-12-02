@@ -1,0 +1,25 @@
+{
+  "description": "The first read is throttled; botocore retries it, as it would against AWS, and the second answer is the item.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "times": 1,
+      "error": {
+        "code": "ProvisionedThroughputExceededException",
+        "message": "Rate exceeded"
+      }
+    },
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "response": {
+        "Item": {
+          "pk": "SKU#kettle",
+          "qty": 12
+        }
+      }
+    }
+  ]
+}
