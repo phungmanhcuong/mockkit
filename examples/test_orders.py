@@ -1,4 +1,5 @@
 """Unit tests of examples/app/orders.py: every dependency answered from a JSON file in mocks/."""
+
 from decimal import Decimal
 
 import pytest
@@ -15,7 +16,7 @@ def env(monkeypatch, mockkit):
     monkeypatch.setenv("SEARCH_URL", mockkit.url)
     for k in ("AWS_PROFILE", "AWS_ENDPOINT_URL"):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")       # never real credentials in unit tests
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")  # never real credentials in unit tests
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
 
 

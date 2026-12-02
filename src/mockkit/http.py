@@ -1,5 +1,6 @@
 """HTTP stubs served by pytest-httpserver (a real Werkzeug server on 127.0.0.1), so any client library works
 unchanged: requests, httpx, urllib3, opensearch-py. mockkit adds only the JSON matching rules on top."""
+
 from __future__ import annotations
 
 import base64
@@ -75,24 +76,42 @@ class HttpMock:
         except ValueError:
             body = None
         query = {k: v[0] if len(v) == 1 else v for k, v in r.args.lists()}
-        req = {"method": r.method, "path": r.path, "query": query, "json": body,
-               "headers": {k.lower(): v for k, v in r.headers.items()}, "body": raw.decode("utf-8", "replace")}
+        req = {
+            "method": r.method,
+            "path": r.path,
+            "query": query,
+            "json": body,
+            "headers": {k.lower(): v for k, v in r.headers.items()},
+            "body": raw.decode("utf-8", "replace"),
+        }
         hit = None
         with self._lock:
             self.calls.append(req)
             for e in self.entries:
-                if (e.get("method", "GET").upper() == r.method and e["_rx"].match(r.path) and available(e)
-                        and self._match(e, req)):
+                if (
+                    e.get("method", "GET").upper() == r.method
+                    and e["_rx"].match(r.path)
+                    and available(e)
+                    and self._match(e, req)
+                ):
                     e["_used"] += 1
                     hit = e
                     break
             if hit is None:
                 self.unmatched.append(req)
         if hit is None:
-            return Response(json.dumps({
-                "mockkit": "no stub matched", "method": r.method, "path": r.path,
-                "stubs": [f"{e['_src']}: {e.get('method', 'GET')} {e['path']}" for e in self.entries]}),
-                status=501, content_type="application/json")
+            return Response(
+                json.dumps(
+                    {
+                        "mockkit": "no stub matched",
+                        "method": r.method,
+                        "path": r.path,
+                        "stubs": [f"{e['_src']}: {e.get('method', 'GET')} {e['path']}" for e in self.entries],
+                    }
+                ),
+                status=501,
+                content_type="application/json",
+            )
         if hit.get("delay"):
             time.sleep(float(hit["delay"]))
         headers = dict(hit.get("headers", {}))
@@ -114,6 +133,9 @@ class HttpMock:
             scope = SIGV4_SCOPE.search(req["headers"].get("authorization", ""))
             if not scope or scope.group(2) != m["sigv4_service"]:
                 return False
-        return (matches(m.get("query", {}), req["query"]) and matches(heads, req["headers"])
-                and ("json" not in m or matches(m["json"], req["json"]))
-                and ("body_contains" not in m or m["body_contains"] in req["body"]))
+        return (
+            matches(m.get("query", {}), req["query"])
+            and matches(heads, req["headers"])
+            and ("json" not in m or matches(m["json"], req["json"]))
+            and ("body_contains" not in m or m["body_contains"] in req["body"])
+        )

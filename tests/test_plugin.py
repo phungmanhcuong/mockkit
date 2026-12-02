@@ -1,10 +1,15 @@
 """The pytest plugin as users see it: marker, fixture, strict teardown."""
+
 import json
 
 
 def test_marker_fixture_and_strict_teardown(pytester):
-    pytester.makefile(".json", used=json.dumps({"aws": [
-        {"service": "dynamodb", "operation": "ListTables", "response": {"TableNames": ["tbl"]}}]}))
+    pytester.makefile(
+        ".json",
+        used=json.dumps(
+            {"aws": [{"service": "dynamodb", "operation": "ListTables", "response": {"TableNames": ["tbl"]}}]}
+        ),
+    )
     pytester.makefile(".json", extra=json.dumps({"http": [{"method": "GET", "path": "/x", "json": {}}]}))
     pytester.makepyfile("""
         import boto3, pytest

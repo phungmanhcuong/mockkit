@@ -15,17 +15,22 @@ def ddb():
 
 
 # -- load-time checks: a wrong stub fails before any call -----------------------------------------------------
-@pytest.mark.parametrize("entry, needle", [
-    ({"service": "dynamodbb", "operation": "GetItem"}, "did you mean ['dynamodb'"),
-    ({"service": "dynamodb", "operation": "GetItems"}, "did you mean ['GetItem'"),
-    ({"service": "dynamodb", "operation": "GetItem", "match": {"TableNmae": "t"}}, "TableNmae"),
-    ({"service": "dynamodb", "operation": "PutItem", "error": {"code": "ConditionalCheckFailed"}},
-     "ConditionalCheckFailedException"),
-    ({"service": "dynamodb", "operation": "GetItem", "response": {"Itme": {}}}, "Unknown parameter"),
-    ({"service": "dynamodb", "operation": "GetItem", "response": {"Item": {"pk": "x"}}}, "Invalid type"),
-    ({"service": "dynamodb", "operation": "GetItem", "respone": {}}, "unknown key(s) ['respone']"),
-    ({"service": "dynamodb"}, "needs ('service', 'operation')"),
-])
+@pytest.mark.parametrize(
+    "entry, needle",
+    [
+        ({"service": "dynamodbb", "operation": "GetItem"}, "did you mean ['dynamodb'"),
+        ({"service": "dynamodb", "operation": "GetItems"}, "did you mean ['GetItem'"),
+        ({"service": "dynamodb", "operation": "GetItem", "match": {"TableNmae": "t"}}, "TableNmae"),
+        (
+            {"service": "dynamodb", "operation": "PutItem", "error": {"code": "ConditionalCheckFailed"}},
+            "ConditionalCheckFailedException",
+        ),
+        ({"service": "dynamodb", "operation": "GetItem", "response": {"Itme": {}}}, "Unknown parameter"),
+        ({"service": "dynamodb", "operation": "GetItem", "response": {"Item": {"pk": "x"}}}, "Invalid type"),
+        ({"service": "dynamodb", "operation": "GetItem", "respone": {}}, "unknown key(s) ['respone']"),
+        ({"service": "dynamodb"}, "needs ('service', 'operation')"),
+    ],
+)
 def test_bad_stub_is_rejected_at_load(entry, needle):
     with pytest.raises(MockError) as e:
         AwsMock([entry])
@@ -33,10 +38,21 @@ def test_bad_stub_is_rejected_at_load(entry, needle):
 
 
 def test_plain_items_typed_items_and_resource_layer():
-    stubs = [{"service": "dynamodb", "operation": "GetItem", "plain": True,
-              "match": {"Key": {"pk": "a"}}, "response": {"Item": {"pk": "a", "n": 1.5, "tags": ["x"]}}},
-             {"service": "dynamodb", "operation": "GetItem",
-              "match": {"Key": {"pk": {"S": "b"}}}, "response": {"Item": {"pk": {"S": "b"}}}}]
+    stubs = [
+        {
+            "service": "dynamodb",
+            "operation": "GetItem",
+            "plain": True,
+            "match": {"Key": {"pk": "a"}},
+            "response": {"Item": {"pk": "a", "n": 1.5, "tags": ["x"]}},
+        },
+        {
+            "service": "dynamodb",
+            "operation": "GetItem",
+            "match": {"Key": {"pk": {"S": "b"}}},
+            "response": {"Item": {"pk": {"S": "b"}}},
+        },
+    ]
     with AwsMock(stubs) as m:
         assert ddb().get_item(TableName="t", Key={"pk": {"S": "a"}})["Item"]["n"] == {"N": "1.5"}
         table = boto3.resource("dynamodb", region_name="ap-southeast-1").Table("t")
@@ -47,12 +63,14 @@ def test_plain_items_typed_items_and_resource_layer():
 def test_request_still_validated_by_botocore():
     with AwsMock([{"service": "dynamodb", "operation": "GetItem", "response": {}}]):
         with pytest.raises(ParamValidationError):
-            ddb().get_item(TableName="t")            # Key missing
+            ddb().get_item(TableName="t")  # Key missing
 
 
 def test_unmatched_call_explains_the_first_difference():
-    stubs = [{"service": "dynamodb", "operation": "GetItem", "match": {"TableName": "orders"}, "response": {}},
-             {"service": "lambda", "operation": "Invoke", "response": {"StatusCode": 200}}]
+    stubs = [
+        {"service": "dynamodb", "operation": "GetItem", "match": {"TableName": "orders"}, "response": {}},
+        {"service": "lambda", "operation": "Invoke", "response": {"StatusCode": 200}},
+    ]
     with AwsMock(stubs), pytest.raises(MockError) as e:
         ddb().get_item(TableName="users", Key={"pk": {"S": "1"}})
     msg = str(e.value)
@@ -61,9 +79,15 @@ def test_unmatched_call_explains_the_first_difference():
 
 
 def test_times_gives_a_sequence_then_reports_used_up():
-    stubs = [{"service": "dynamodb", "operation": "PutItem", "times": 1,
-              "error": {"code": "ProvisionedThroughputExceededException", "message": "slow down"}},
-             {"service": "dynamodb", "operation": "PutItem", "times": 1, "response": {}}]
+    stubs = [
+        {
+            "service": "dynamodb",
+            "operation": "PutItem",
+            "times": 1,
+            "error": {"code": "ProvisionedThroughputExceededException", "message": "slow down"},
+        },
+        {"service": "dynamodb", "operation": "PutItem", "times": 1, "response": {}},
+    ]
     with AwsMock(stubs):
         c = ddb()
         c.meta.config.retries = {"max_attempts": 0}
@@ -75,9 +99,16 @@ def test_times_gives_a_sequence_then_reports_used_up():
 
 
 def test_conditional_check_failed_carries_old_item():
-    stub = {"service": "dynamodb", "operation": "PutItem", "plain": True,
-            "error": {"code": "ConditionalCheckFailedException", "message": "The conditional request failed",
-                      "extra": {"Item": {"pk": "a", "version": 3}}}}
+    stub = {
+        "service": "dynamodb",
+        "operation": "PutItem",
+        "plain": True,
+        "error": {
+            "code": "ConditionalCheckFailedException",
+            "message": "The conditional request failed",
+            "extra": {"Item": {"pk": "a", "version": 3}},
+        },
+    }
     with AwsMock([stub]), pytest.raises(ClientError) as e:
         ddb().put_item(TableName="t", Item={"pk": {"S": "a"}}, ReturnValuesOnConditionCheckFailure="ALL_OLD")
     assert e.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
@@ -86,20 +117,35 @@ def test_conditional_check_failed_carries_old_item():
 
 
 def test_timestamps_and_blobs_become_python_types():
-    stubs = [{"service": "dynamodb", "operation": "DescribeTable",
-              "response": {"Table": {"TableName": "tbl", "CreationDateTime": "2026-12-02T10:00:00Z"}}},
-             {"service": "dynamodb", "operation": "GetItem", "response": {"Item": {"b": {"B": "aGk="}}}}]
+    stubs = [
+        {
+            "service": "dynamodb",
+            "operation": "DescribeTable",
+            "response": {"Table": {"TableName": "tbl", "CreationDateTime": "2026-12-02T10:00:00Z"}},
+        },
+        {"service": "dynamodb", "operation": "GetItem", "response": {"Item": {"b": {"B": "aGk="}}}},
+    ]
     with AwsMock(stubs):
         assert isinstance(ddb().describe_table(TableName="t")["Table"]["CreationDateTime"], datetime)
         assert ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})["Item"]["b"]["B"] == b"hi"
 
 
 def test_lambda_invoke_payload_function_error_and_async():
-    stubs = [{"service": "lambda", "operation": "Invoke", "match": {"InvocationType": "Event"},
-              "response": {"StatusCode": 202, "Payload": ""}},
-             {"service": "lambda", "operation": "Invoke", "match": {"FunctionName": "bad"},
-              "response": {"StatusCode": 200, "FunctionError": "Unhandled", "Payload": {"errorMessage": "boom"}}},
-             {"service": "lambda", "operation": "Invoke", "response": {"StatusCode": 200, "Payload": "plain text"}}]
+    stubs = [
+        {
+            "service": "lambda",
+            "operation": "Invoke",
+            "match": {"InvocationType": "Event"},
+            "response": {"StatusCode": 202, "Payload": ""},
+        },
+        {
+            "service": "lambda",
+            "operation": "Invoke",
+            "match": {"FunctionName": "bad"},
+            "response": {"StatusCode": 200, "FunctionError": "Unhandled", "Payload": {"errorMessage": "boom"}},
+        },
+        {"service": "lambda", "operation": "Invoke", "response": {"StatusCode": 200, "Payload": "plain text"}},
+    ]
     lam = boto3.client("lambda", region_name="ap-southeast-1")
     with AwsMock(stubs):
         r = lam.invoke(FunctionName="f", InvocationType="Event")
@@ -116,27 +162,38 @@ def test_clients_created_before_the_mock_are_covered():
 
 
 def test_textract_sync_from_document(write):
-    f = write("m.json", {"aws": [{"service": "textract", "operation": "DetectDocumentText",
-                                  "from_document": "invoice.docx"}]})
-    (f.parent / "invoice.docx").write_bytes((__import__("pathlib").Path(__file__).parent / DOCS / "invoice.docx")
-                                            .resolve().read_bytes())
+    f = write(
+        "m.json", {"aws": [{"service": "textract", "operation": "DetectDocumentText", "from_document": "invoice.docx"}]}
+    )
+    (f.parent / "invoice.docx").write_bytes(
+        (__import__("pathlib").Path(__file__).parent / DOCS / "invoice.docx").resolve().read_bytes()
+    )
     tx = boto3.client("textract", region_name="ap-southeast-1")
     with Kit(f):
         r = tx.detect_document_text(Document={"Bytes": b"x"})
     assert {b["BlockType"] for b in r["Blocks"]} == {"PAGE", "LINE", "WORD"}
-    assert "Page" not in r["Blocks"][0]                     # sync responses have no Page field
+    assert "Page" not in r["Blocks"][0]  # sync responses have no Page field
 
 
 def test_textract_async_pages_follow_next_token(tmp_path):
     from pathlib import Path
+
     doc = (Path(__file__).parent / DOCS / "invoice.docx").resolve()
-    stubs = [{"service": "textract", "operation": "StartDocumentAnalysis", "response": {"JobId": "job-1"}},
-             {"service": "textract", "operation": "GetDocumentAnalysis", "match": {"JobId": "job-1"},
-              "from_document": str(doc), "features": ["TABLES"]}]
+    stubs = [
+        {"service": "textract", "operation": "StartDocumentAnalysis", "response": {"JobId": "job-1"}},
+        {
+            "service": "textract",
+            "operation": "GetDocumentAnalysis",
+            "match": {"JobId": "job-1"},
+            "from_document": str(doc),
+            "features": ["TABLES"],
+        },
+    ]
     tx = boto3.client("textract", region_name="ap-southeast-1")
     with AwsMock(stubs):
-        job = tx.start_document_analysis(DocumentLocation={"S3Object": {"Bucket": "bkt", "Name": "k"}},
-                                         FeatureTypes=["TABLES"])["JobId"]
+        job = tx.start_document_analysis(
+            DocumentLocation={"S3Object": {"Bucket": "bkt", "Name": "k"}}, FeatureTypes=["TABLES"]
+        )["JobId"]
         blocks, token, pages = [], None, 0
         while True:
             kw = {"NextToken": token} if token else {}
@@ -161,11 +218,26 @@ def test_from_document_rejects_other_operations():
 def test_record_mode_against_a_fake_endpoint_then_replay(write):
     """Record from a real wire endpoint (here a stub HTTP server speaking DynamoDB JSON), then replay offline."""
     from mockkit import HttpMock
-    srv = HttpMock([{"method": "POST", "path": "/", "match": {"headers": {"X-Amz-Target": "DynamoDB_20120810.GetItem"}},
-                     "json": {"Item": {"pk": {"S": "a"}, "owner": {"S": "arn:aws:iam::987654321098:root"}}}},
-                    {"method": "POST", "path": "/", "status": 400,
-                     "json": {"__type": "com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException",
-                              "message": "The conditional request failed"}}])
+
+    srv = HttpMock(
+        [
+            {
+                "method": "POST",
+                "path": "/",
+                "match": {"headers": {"X-Amz-Target": "DynamoDB_20120810.GetItem"}},
+                "json": {"Item": {"pk": {"S": "a"}, "owner": {"S": "arn:aws:iam::987654321098:root"}}},
+            },
+            {
+                "method": "POST",
+                "path": "/",
+                "status": 400,
+                "json": {
+                    "__type": "com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException",
+                    "message": "The conditional request failed",
+                },
+            },
+        ]
+    )
     f = write("rec.json", {"http": []})
     with srv:
         c = boto3.client("dynamodb", region_name="ap-southeast-1", endpoint_url=srv.url)
@@ -178,7 +250,7 @@ def test_record_mode_against_a_fake_endpoint_then_replay(write):
     assert saved["aws"][1]["error"]["code"] == "ConditionalCheckFailedException"
     assert "987654321098" not in f.read_text() and "123456789012" in f.read_text()
     c = ddb()
-    with Kit(f):                                             # replay: no server running now
+    with Kit(f):  # replay: no server running now
         assert c.get_item(TableName="t", Key={"pk": {"S": "a"}})["Item"]["pk"] == {"S": "a"}
         with pytest.raises(c.exceptions.ConditionalCheckFailedException):
             c.put_item(TableName="t", Item={"pk": {"S": "a"}}, ConditionExpression="attribute_not_exists(pk)")
@@ -186,8 +258,17 @@ def test_record_mode_against_a_fake_endpoint_then_replay(write):
 
 def test_record_mode_streams_lambda_payload(write):
     from mockkit import HttpMock
-    srv = HttpMock([{"method": "POST", "path": "/2015-03-31/functions/f/invocations",
-                     "json": {"ok": True}, "headers": {"X-Amz-Executed-Version": "$LATEST"}}])
+
+    srv = HttpMock(
+        [
+            {
+                "method": "POST",
+                "path": "/2015-03-31/functions/f/invocations",
+                "json": {"ok": True},
+                "headers": {"X-Amz-Executed-Version": "$LATEST"},
+            }
+        ]
+    )
     f = write("lam.json", {})
     with srv:
         lam = boto3.client("lambda", region_name="ap-southeast-1", endpoint_url=srv.url)

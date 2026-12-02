@@ -1,0 +1,39 @@
+{
+  "aws": [
+    {
+      "match": {
+        "Key": {
+          "pk": {
+            "S": "ORDER#o-1"
+          },
+          "sk": {
+            "S": "META"
+          }
+        },
+        "TableName": "mockkit-lab-orders"
+      },
+      "operation": "GetItem",
+      "response": {
+        "Item": {
+          "customer": {
+            "S": "acme"
+          },
+          "pk": {
+            "S": "ORDER#o-1"
+          },
+          "sk": {
+            "S": "META"
+          },
+          "status": {
+            "S": "NEW"
+          },
+          "total": {
+            "N": "12.5"
+          }
+        }
+      },
+      "service": "dynamodb",
+      "times": 1
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 """Mock files: load, check keys, resolve `response_file` + `merge`, partial matching."""
+
 from __future__ import annotations
 
 import copy
@@ -11,10 +12,35 @@ class MockError(AssertionError):
     """A stub is wrong, missing or unused. Subclasses AssertionError so pytest shows it as a test failure."""
 
 
-AWS_KEYS = {"service", "operation", "match", "response", "error", "times", "plain", "response_file", "merge",
-            "from_document", "features", "description"}
-HTTP_KEYS = {"method", "path", "match", "status", "json", "text", "body_b64", "headers", "delay", "times",
-             "response_file", "merge", "description"}
+AWS_KEYS = {
+    "service",
+    "operation",
+    "match",
+    "response",
+    "error",
+    "times",
+    "plain",
+    "response_file",
+    "merge",
+    "from_document",
+    "features",
+    "description",
+}
+HTTP_KEYS = {
+    "method",
+    "path",
+    "match",
+    "status",
+    "json",
+    "text",
+    "body_b64",
+    "headers",
+    "delay",
+    "times",
+    "response_file",
+    "merge",
+    "description",
+}
 TOP_KEYS = {"aws", "http", "openapi", "description", "$schema"}
 
 
@@ -42,8 +68,8 @@ def load(path: str | Path) -> dict:
     if bad:
         raise MockError(f"{p}: unknown top-level key(s) {sorted(bad)}; allowed {sorted(TOP_KEYS)}")
     for section in ("aws", "http"):
-        for i, e in enumerate(doc.get(section, [])):
-            prepare(e, section, f"{p.name}#{section}[{i}]", p.parent)
+        for i, entry in enumerate(doc.get(section, [])):
+            prepare(entry, section, f"{p.name}#{section}[{i}]", p.parent)
     return doc
 
 

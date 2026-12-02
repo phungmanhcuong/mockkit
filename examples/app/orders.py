@@ -1,5 +1,6 @@
 """A small service that touches every kind of dependency mockkit covers. Clients are created inside the
 functions (as real code often does), and endpoints come from environment variables."""
+
 from __future__ import annotations
 
 import json
@@ -61,9 +62,12 @@ def price(order: dict) -> dict:
 
 def charge(order_id: str, amount_cents: int) -> str:
     """Third-party payment API."""
-    r = requests.post(f"{os.environ['PAYMENTS_URL']}/v1/charges", timeout=5,
-                      json={"order_id": order_id, "amount": amount_cents, "currency": "usd"},
-                      headers={"Idempotency-Key": order_id})
+    r = requests.post(
+        f"{os.environ['PAYMENTS_URL']}/v1/charges",
+        timeout=5,
+        json={"order_id": order_id, "amount": amount_cents, "currency": "usd"},
+        headers={"Idempotency-Key": order_id},
+    )
     if r.status_code == 402:
         raise RuntimeError("card declined")
     r.raise_for_status()

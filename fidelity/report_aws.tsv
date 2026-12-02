@@ -1,0 +1,9 @@
+target	scenario	recorded_calls	live	replay_vs_live	shape_vs_handwritten_stub
+aws	order_found	1	ok	equal	stub-only=[] real-only=[]
+aws	order_missing	1	ok	equal	stub-only=[] real-only=[]
+aws	order_conflict	1	raised	equal	stub-only=[] real-only=['message']
+aws	conflict_all_old	1	ok	equal	
+aws	orders_two_pages	3	ok	equal	stub-only=[] real-only=['Items[].status', 'Items[].status.S', 'Items[].total', 'Items[].total.N']
+aws	pricing_ok	1	ok	equal	stub-only=[] real-only=[]
+aws	pricing_error	1	raised	equal	stub-only=[] real-only=['ExecutedVersion', 'Payload.requestId']
+aws	invoice_textract	1	ok	equal	

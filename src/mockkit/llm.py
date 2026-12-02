@@ -4,6 +4,7 @@ Tests read the cache only; the model is called when a record set is missing or `
 unless MOCKKIT_ALLOW_LLM=1. Every record is validated against the original schema before it is cached.
 The API key comes from OPENAI_API_KEY and is never written anywhere.
 """
+
 from __future__ import annotations
 
 import copy
@@ -21,10 +22,27 @@ from .spec import MockError
 
 # Structured Outputs strict subset (developers.openai.com/api/docs/guides/structured-outputs, Dec 2026):
 # minLength/maxLength are not listed, so they are dropped here and enforced by the jsonschema check after the call.
-KEEP = {"type", "properties", "required", "items", "enum", "const", "description", "anyOf", "minimum", "maximum",
-        "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minItems", "maxItems", "pattern", "format"}
+KEEP = {
+    "type",
+    "properties",
+    "required",
+    "items",
+    "enum",
+    "const",
+    "description",
+    "anyOf",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minItems",
+    "maxItems",
+    "pattern",
+    "format",
+}
 FORMATS = {"date-time", "time", "date", "duration", "email", "hostname", "ipv4", "ipv6", "uuid"}
-DEFAULT_MODEL = "gpt-6-luna"        # cheapest active model on 2 Dec 2026; gpt-5-mini/nano shut down 11 Dec 2026
+DEFAULT_MODEL = "gpt-6-luna"  # cheapest active model on 2 Dec 2026; gpt-5-mini/nano shut down 11 Dec 2026
 DEFAULT_EFFORT = "none"
 
 
@@ -52,8 +70,10 @@ def strict_schema(s: Any) -> Any:
     if out.get("type") == "object" or "properties" in out:
         props = out.get("properties", {})
         req = set(s.get("required", []))
-        out["properties"] = {k: strict_schema(v) if k in req else {"anyOf": [strict_schema(v), {"type": "null"}]}
-                             for k, v in props.items()}
+        out["properties"] = {
+            k: strict_schema(v) if k in req else {"anyOf": [strict_schema(v), {"type": "null"}]}
+            for k, v in props.items()
+        }
         out["required"] = list(props)
         out["additionalProperties"] = False
         out["type"] = "object"
@@ -79,18 +99,32 @@ def call_openai(schema: dict, count: int, hint: str, model: str) -> tuple[list, 
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         raise MockError("OPENAI_API_KEY is not set and the record set is not in the cache")
-    wrapper = {"type": "object", "properties": {"records": {"type": "array", "items": strict_schema(schema)}},
-               "required": ["records"], "additionalProperties": False}
-    prompt = (f"Generate exactly {count} realistic, varied test records that fit the schema. "
-              f"Use plausible but fictional values (no real people, emails at example.com). "
-              f"Include some edge cases (long text, unicode, boundary numbers) where the schema allows. {hint}")
-    payload: dict = {"model": model, "input": prompt, "store": False,
-                     "max_output_tokens": int(os.environ.get("MOCKKIT_MAX_OUTPUT_TOKENS", "16000")),
-                     "text": {"format": {"type": "json_schema", "name": "records", "schema": wrapper, "strict": True}}}
+    wrapper = {
+        "type": "object",
+        "properties": {"records": {"type": "array", "items": strict_schema(schema)}},
+        "required": ["records"],
+        "additionalProperties": False,
+    }
+    prompt = (
+        f"Generate exactly {count} realistic, varied test records that fit the schema. "
+        f"Use plausible but fictional values (no real people, emails at example.com). "
+        f"Include some edge cases (long text, unicode, boundary numbers) where the schema allows. {hint}"
+    )
+    payload: dict = {
+        "model": model,
+        "input": prompt,
+        "store": False,
+        "max_output_tokens": int(os.environ.get("MOCKKIT_MAX_OUTPUT_TOKENS", "16000")),
+        "text": {"format": {"type": "json_schema", "name": "records", "schema": wrapper, "strict": True}},
+    }
     payload["reasoning"] = {"effort": os.environ.get("MOCKKIT_OPENAI_REASONING", DEFAULT_EFFORT)}
     base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    req = urllib.request.Request(f"{base}/responses", data=json.dumps(payload).encode(), method="POST",
-                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    req = urllib.request.Request(
+        f"{base}/responses",
+        data=json.dumps(payload).encode(),
+        method="POST",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+    )
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
             resp = json.loads(r.read())
@@ -106,8 +140,14 @@ def call_openai(schema: dict, count: int, hint: str, model: str) -> tuple[list, 
     return json.loads(text)["records"], resp.get("usage", {})
 
 
-def fake(schema: dict, count: int = 5, cache: str | Path = "fake_data.json", hint: str = "",
-         model: str | None = None, refresh: bool = False) -> list:
+def fake(
+    schema: dict,
+    count: int = 5,
+    cache: str | Path = "fake_data.json",
+    hint: str = "",
+    model: str | None = None,
+    refresh: bool = False,
+) -> list:
     """Return `count` records for `schema`: from the cache file, else from the model (then cached)."""
     model = model or os.environ.get("MOCKKIT_OPENAI_MODEL", DEFAULT_MODEL)
     path = Path(cache)

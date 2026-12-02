@@ -1,0 +1,47 @@
+{
+  "aws": [
+    {
+      "error": {
+        "code": "ConditionalCheckFailedException",
+        "extra": {
+          "Item": {
+            "customer": {
+              "S": "acme"
+            },
+            "pk": {
+              "S": "ORDER#o-1"
+            },
+            "sk": {
+              "S": "META"
+            },
+            "status": {
+              "S": "NEW"
+            },
+            "total": {
+              "N": "12.5"
+            }
+          },
+          "message": "The conditional request failed"
+        },
+        "message": "The conditional request failed",
+        "status": 400
+      },
+      "match": {
+        "ConditionExpression": "attribute_not_exists(pk)",
+        "Item": {
+          "pk": {
+            "S": "ORDER#o-1"
+          },
+          "sk": {
+            "S": "META"
+          }
+        },
+        "ReturnValuesOnConditionCheckFailure": "ALL_OLD",
+        "TableName": "mockkit-lab-orders"
+      },
+      "operation": "PutItem",
+      "service": "dynamodb",
+      "times": 1
+    }
+  ]
+}

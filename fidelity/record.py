@@ -5,6 +5,7 @@ responses with the hand-written stubs in examples/mocks.
   uv run python fidelity/record.py local   # DynamoDB Local :8000, Lambda RIE :9001, OpenSearch :9200
   uv run python fidelity/record.py aws     # real AWS (needs credentials, ORDERS_TABLE + PRICING_FUNCTION exist)
 """
+
 from __future__ import annotations
 
 import json
@@ -42,6 +43,7 @@ def paths(v, p=""):
 def body(e):
     """Response (or error) of a stub in wire form; plain DynamoDB items are typed first, as mockkit does."""
     from mockkit.aws import service_model, to_json, to_wire
+
     model = service_model(e["service"]).operation_model(e["operation"])
     if "response" in e:
         r = e["response"]
@@ -87,21 +89,38 @@ def setup_table():
             ddb.get_waiter("table_not_exists").wait(TableName=name)
         except ddb.exceptions.ResourceNotFoundException:
             pass
-        ddb.create_table(TableName=name, BillingMode="PAY_PER_REQUEST",
-                         AttributeDefinitions=[{"AttributeName": a, "AttributeType": "S"} for a in ("pk", "sk", "customer")],
-                         KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
-                         GlobalSecondaryIndexes=[{"IndexName": "by_customer", "Projection": {"ProjectionType": "ALL"},
-                                                  "KeySchema": [{"AttributeName": "customer", "KeyType": "HASH"}]}])
+        ddb.create_table(
+            TableName=name,
+            BillingMode="PAY_PER_REQUEST",
+            AttributeDefinitions=[{"AttributeName": a, "AttributeType": "S"} for a in ("pk", "sk", "customer")],
+            KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
+            GlobalSecondaryIndexes=[
+                {
+                    "IndexName": "by_customer",
+                    "Projection": {"ProjectionType": "ALL"},
+                    "KeySchema": [{"AttributeName": "customer", "KeyType": "HASH"}],
+                }
+            ],
+        )
         ddb.get_waiter("table_exists").wait(TableName=name)
     t = orders.table()
     for i in (1, 2):
-        t.put_item(Item={"pk": f"ORDER#o-{i}", "sk": "META", "customer": "acme", "total": Decimal("12.5"), "status": "NEW"})
+        t.put_item(
+            Item={"pk": f"ORDER#o-{i}", "sk": "META", "customer": "acme", "total": Decimal("12.5"), "status": "NEW"}
+        )
 
 
 def query_pages():
     """Like orders_of(), with Limit=1 so the real engine returns LastEvaluatedKey."""
-    t, items, kw = orders.table(), [], {"IndexName": "by_customer", "Limit": 1,
-                                         "KeyConditionExpression": boto3.dynamodb.conditions.Key("customer").eq("acme")}
+    t, items, kw = (
+        orders.table(),
+        [],
+        {
+            "IndexName": "by_customer",
+            "Limit": 1,
+            "KeyConditionExpression": boto3.dynamodb.conditions.Key("customer").eq("acme"),
+        },
+    )
     while True:
         page = t.query(**kw)
         items += [i["pk"] for i in page["Items"]]
@@ -113,8 +132,12 @@ def query_pages():
 def conflict_all_old():
     c = boto3.client("dynamodb", region_name="ap-southeast-1")
     try:
-        c.put_item(TableName=os.environ["ORDERS_TABLE"], Item={"pk": {"S": "ORDER#o-1"}, "sk": {"S": "META"}},
-                   ConditionExpression="attribute_not_exists(pk)", ReturnValuesOnConditionCheckFailure="ALL_OLD")
+        c.put_item(
+            TableName=os.environ["ORDERS_TABLE"],
+            Item={"pk": {"S": "ORDER#o-1"}, "sk": {"S": "META"}},
+            ConditionExpression="attribute_not_exists(pk)",
+            ReturnValuesOnConditionCheckFailure="ALL_OLD",
+        )
     except c.exceptions.ConditionalCheckFailedException as e:
         return sorted(e.response.get("Item", {}))
     return None
@@ -134,10 +157,14 @@ def main():
         scenario("invoice_textract", lambda: len(orders.invoice_tables(doc)))
     if os.environ.get("SEARCH_URL"):
         import requests
+
         requests.put(f"{os.environ['SEARCH_URL']}/orders/_doc/o-1?refresh=true", json={"customer": "acme"}, timeout=10)
         requests.put(f"{os.environ['SEARCH_URL']}/orders/_doc/o-2?refresh=true", json={"customer": "acme"}, timeout=10)
-        real = requests.post(f"{os.environ['SEARCH_URL']}/orders/_search", timeout=10,
-                             json={"query": {"match": {"customer": "acme"}}, "size": 10}).json()
+        real = requests.post(
+            f"{os.environ['SEARCH_URL']}/orders/_search",
+            timeout=10,
+            json={"query": {"match": {"customer": "acme"}}, "size": 10},
+        ).json()
         (OUT / "search_real.json").write_text(json.dumps(real, indent=2, sort_keys=True) + "\n")
         stub = json.loads((MOCKS / "search_acme.json").read_text())["http"][0]["json"]
         live = orders.search_orders("acme")
@@ -145,9 +172,18 @@ def main():
             os.environ["SEARCH_URL"], keep = kit.url, os.environ["SEARCH_URL"]
             replay = orders.search_orders("acme")
             os.environ["SEARCH_URL"] = keep
-        rows.append((TARGET, "search_orders", 0, "ok", "equal" if sorted(live[1]) == sorted(replay[1]) and live[0] == replay[0]
-                     else f"DIFF {live} vs {replay}",
-                     f"stub-only={sorted(paths(stub) - paths(real))} real-only={sorted(paths(real) - paths(stub))}"))
+        rows.append(
+            (
+                TARGET,
+                "search_orders",
+                0,
+                "ok",
+                "equal"
+                if sorted(live[1]) == sorted(replay[1]) and live[0] == replay[0]
+                else f"DIFF {live} vs {replay}",
+                f"stub-only={sorted(paths(stub) - paths(real))} real-only={sorted(paths(real) - paths(stub))}",
+            )
+        )
     with open(ROOT / "fidelity" / f"report_{TARGET}.tsv", "w") as fh:
         fh.write("target\tscenario\trecorded_calls\tlive\treplay_vs_live\tshape_vs_handwritten_stub\n")
         for r in rows:

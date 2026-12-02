@@ -1,4 +1,5 @@
 """mockkit: JSON files in, AWS and HTTP responses out."""
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -30,6 +31,7 @@ class Kit:
         self.http.add(doc.get("http", []))
         if doc.get("openapi"):
             from . import openapi
+
             problems = openapi.check(openapi.load_spec(p.parent / doc["openapi"]), doc.get("http", []))
             if problems:
                 raise MockError("mock file breaks its contract:\n" + "\n".join(problems))

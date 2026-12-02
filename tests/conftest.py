@@ -19,9 +19,11 @@ def _fake_aws(monkeypatch):
 @pytest.fixture
 def write(tmp_path):
     """write("name.json", {...}) -> path; dicts become JSON."""
+
     def _w(name, content):
         p = tmp_path / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content if isinstance(content, str) else json.dumps(content))
         return p
+
     return _w

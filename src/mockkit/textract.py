@@ -1,4 +1,5 @@
 """Textract responses built from a real .docx/PDF by aws-textract-simulator (optional extra `mockkit[textract]`)."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -20,8 +21,9 @@ def build(e: dict, operation: str, params: dict) -> dict:
     elif operation == "DetectDocumentText":
         resp = ts.detect_document_text(path, response="sync")
     elif operation in ("GetDocumentAnalysis", "GetDocumentTextDetection"):
-        full = (ts.analyze_document(path, features) if operation == "GetDocumentAnalysis"
-                else ts.detect_document_text(path))
+        full = (
+            ts.analyze_document(path, features) if operation == "GetDocumentAnalysis" else ts.detect_document_text(path)
+        )
         pages = ts.paginate(full, params.get("MaxResults", 1000))
         token = params.get("NextToken")
         idx = 0 if token is None else next((i + 1 for i, p in enumerate(pages) if p.get("NextToken") == token), -1)
@@ -29,7 +31,9 @@ def build(e: dict, operation: str, params: dict) -> dict:
             raise MockError(f"{e['_src']}: NextToken {token!r} was not issued by this stub")
         resp = pages[idx]
     else:
-        raise MockError(f"{e['_src']}: `from_document` works for AnalyzeDocument, DetectDocumentText, "
-                        f"GetDocumentAnalysis, GetDocumentTextDetection, not {operation}")
+        raise MockError(
+            f"{e['_src']}: `from_document` works for AnalyzeDocument, DetectDocumentText, "
+            f"GetDocumentAnalysis, GetDocumentTextDetection, not {operation}"
+        )
     resp.pop("ResponseMetadata", None)
     return dict(resp)

@@ -1,4 +1,5 @@
 """mockkit openapi SPEC -o FILE | mockkit check FILE [--spec SPEC] | mockkit fake SCHEMA --count N --cache FILE"""
+
 from __future__ import annotations
 
 import argparse
@@ -35,17 +36,18 @@ def main(argv: list[str] | None = None) -> int:
             spec = openapi.load_spec(a.spec)
             out = Path(a.out)
             rel = os.path.relpath(Path(a.spec).resolve(), out.resolve().parent)
-            doc = {"openapi": rel, "http": openapi.entries(spec, a.seed)}
-            out.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
-            print(f"{out}: {len(doc['http'])} stubs")
+            stubs = openapi.entries(spec, a.seed)
+            out.write_text(json.dumps({"openapi": rel, "http": stubs}, indent=1, ensure_ascii=False) + "\n")
+            print(f"{out}: {len(stubs)} stubs")
         elif a.cmd == "check":
-            doc = load(a.file)
-            spec_path = a.spec or (doc.get("openapi") and str(Path(a.file).parent / doc["openapi"]))
+            doc: dict = load(a.file)
+            spec_path = a.spec or (doc.get("openapi") and str(Path(a.file).parent / str(doc["openapi"])))
             problems = openapi.check(openapi.load_spec(spec_path), doc.get("http", [])) if spec_path else []
             print("\n".join(problems) or f"{a.file}: ok")
             return 1 if problems else 0
         else:
             from .llm import fake
+
             src = openapi.load_spec(a.schema)
             schema = openapi.schema_at(src, a.pointer) if a.pointer else src
             recs = fake(schema, a.count, a.cache, a.hint, a.model, a.refresh)

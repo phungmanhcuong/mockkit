@@ -1,0 +1,99 @@
+{
+  "aws": [
+    {
+      "match": {
+        "FunctionName": "mockkit-lab-pricing",
+        "InvocationType": "Event",
+        "Payload": {}
+      },
+      "operation": "Invoke",
+      "response": {
+        "Payload": "",
+        "StatusCode": 202
+      },
+      "service": "lambda",
+      "times": 1
+    },
+    {
+      "match": {
+        "FunctionName": "mockkit-lab-pricing",
+        "LogType": "Tail",
+        "Payload": {}
+      },
+      "operation": "Invoke",
+      "response": {
+        "ExecutedVersion": "$LATEST",
+        "LogResult": "U1RBUlQgUmVxdWVzdElkOiA1MWViZGMyYi1jNmYyLTRlMWMtYjQzMC0zY2YyMDhjYWMxY2UgVmVyc2lvbjogJExBVEVTVApFTkQgUmVxdWVzdElkOiA1MWViZGMyYi1jNmYyLTRlMWMtYjQzMC0zY2YyMDhjYWMxY2UKUkVQT1JUIFJlcXVlc3RJZDogNTFlYmRjMmItYzZmMi00ZTFjLWI0MzAtM2NmMjA4Y2FjMWNlCUR1cmF0aW9uOiAxLjY4IG1zCUJpbGxlZCBEdXJhdGlvbjogMiBtcwlNZW1vcnkgU2l6ZTogMTI4IE1CCU1heCBNZW1vcnkgVXNlZDogMzIgTUIJCg==",
+        "Payload": {
+          "tax_cents": 100,
+          "total_cents": 1250
+        },
+        "StatusCode": 200
+      },
+      "service": "lambda",
+      "times": 1
+    },
+    {
+      "error": {
+        "code": "ValidationException",
+        "message": "One or more parameter values are not valid. The AttributeValue for a key attribute cannot contain an empty string value. Key: pk",
+        "status": 400
+      },
+      "match": {
+        "Key": {
+          "pk": {
+            "S": ""
+          },
+          "sk": {
+            "S": "META"
+          }
+        },
+        "TableName": "mockkit-lab-orders"
+      },
+      "operation": "GetItem",
+      "service": "dynamodb",
+      "times": 1
+    },
+    {
+      "error": {
+        "code": "ResourceNotFoundException",
+        "extra": {
+          "message": "Requested resource not found"
+        },
+        "message": "Requested resource not found",
+        "status": 400
+      },
+      "match": {
+        "Key": {
+          "pk": {
+            "S": "x"
+          },
+          "sk": {
+            "S": "y"
+          }
+        },
+        "TableName": "mockkit-lab-missing"
+      },
+      "operation": "GetItem",
+      "service": "dynamodb",
+      "times": 1
+    },
+    {
+      "error": {
+        "code": "ResourceNotFoundException",
+        "extra": {
+          "Message": "Function not found: arn:aws:lambda:ap-southeast-1:123456789012:function:mockkit-lab-nope:$LATEST",
+          "Type": "User"
+        },
+        "message": "Function not found: arn:aws:lambda:ap-southeast-1:123456789012:function:mockkit-lab-nope:$LATEST",
+        "status": 404
+      },
+      "match": {
+        "FunctionName": "mockkit-lab-nope"
+      },
+      "operation": "Invoke",
+      "service": "lambda",
+      "times": 1
+    }
+  ]
+}

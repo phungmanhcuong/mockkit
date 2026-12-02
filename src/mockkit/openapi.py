@@ -1,5 +1,6 @@
 """OpenAPI 3.0/3.1 -> HTTP stub entries (examples first, else seeded values from the schema), and a contract check
 that every hand-written or generated JSON response fits the documented schema."""
+
 from __future__ import annotations
 
 import copy
@@ -21,6 +22,7 @@ def load_spec(path: str | Path) -> dict:
     text = Path(path).read_text()
     if str(path).endswith((".yaml", ".yml")):
         import yaml
+
         return yaml.safe_load(text)
     return json.loads(text)
 
@@ -50,8 +52,11 @@ def to_jsonschema(spec: dict, schema: Any, depth: int = 0) -> Any:
         return schema
     if "$ref" in schema:
         return to_jsonschema(spec, _ref(spec, schema["$ref"]), depth + 1)
-    out = {k: to_jsonschema(spec, v, depth + 1) for k, v in schema.items()
-           if k not in ("nullable", "example", "examples", "xml", "externalDocs", "discriminator")}
+    out = {
+        k: to_jsonschema(spec, v, depth + 1)
+        for k, v in schema.items()
+        if k not in ("nullable", "example", "examples", "xml", "externalDocs", "discriminator")
+    }
     if schema.get("nullable"):
         t = out.get("type")
         if isinstance(t, str):
@@ -60,7 +65,7 @@ def to_jsonschema(spec: dict, schema: Any, depth: int = 0) -> Any:
             out["enum"] = [*out["enum"], None]
         else:
             out = {"anyOf": [out, {"type": "null"}]}
-    if "properties" in out:   # properties named like keywords stay as they are
+    if "properties" in out:  # properties named like keywords stay as they are
         out["properties"] = {k: to_jsonschema(spec, v, depth + 1) for k, v in schema["properties"].items()}
     return out
 
@@ -161,8 +166,12 @@ def entries(spec: dict, seed: int = 0) -> list[dict]:
             code = codes[0]
             resp = _deref(spec, op["responses"][code])
             media = resp.get("content", {}).get("application/json")
-            e: dict = {"method": method.upper(), "path": path, "status": int(code),
-                       "description": op.get("operationId", f"{method.upper()} {path}")}
+            e: dict = {
+                "method": method.upper(),
+                "path": path,
+                "status": int(code),
+                "description": op.get("operationId", f"{method.upper()} {path}"),
+            }
             if media is not None:
                 found, value = _example(spec, media)
                 if not found:

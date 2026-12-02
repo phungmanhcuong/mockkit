@@ -1,0 +1,76 @@
+{
+ "openapi": "../contract/items_api.json",
+ "http": [
+  {
+   "method": "GET",
+   "path": "/items/{item_id}",
+   "status": 200,
+   "description": "get_item_items__item_id__get",
+   "json": {
+    "name": "shwilrya",
+    "price_cents": 13,
+    "id": "fuhjfkeo",
+    "version": 31,
+    "created_at": "fyihrycj"
+   }
+  },
+  {
+   "method": "PUT",
+   "path": "/items/{item_id}",
+   "status": 200,
+   "description": "update_item_items__item_id__put",
+   "json": {
+    "name": "ugytfexa",
+    "price_cents": 56,
+    "id": "debjxlvz",
+    "version": 99,
+    "created_at": "lqemtfsg"
+   }
+  },
+  {
+   "method": "DELETE",
+   "path": "/items/{item_id}",
+   "status": 200,
+   "description": "delete_item_items__item_id__delete",
+   "json": null
+  },
+  {
+   "method": "GET",
+   "path": "/items",
+   "status": 200,
+   "description": "list_items_items_get",
+   "json": {
+    "items": [
+     {
+      "name": "dapxsvkk",
+      "price_cents": 49,
+      "id": "mgvxjfxy",
+      "version": 84,
+      "created_at": "nabqsxng"
+     },
+     {
+      "name": "oczpdcab",
+      "price_cents": 1,
+      "id": "lvizwlal",
+      "version": 19,
+      "created_at": "zvsuqhkd"
+     }
+    ],
+    "next_cursor": "gcynllcp"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/items",
+   "status": 200,
+   "description": "create_item_items_post",
+   "json": {
+    "name": "cimiompf",
+    "price_cents": 46,
+    "id": "rhedcdrc",
+    "version": 87,
+    "created_at": "tlotuidk"
+   }
+  }
+ ]
+}

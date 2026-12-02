@@ -5,6 +5,7 @@ return the response), but on every client: `BaseClient._make_api_call` is wrappe
 Request validation, the DynamoDB resource layer and modeled exceptions keep working because botocore still runs
 them. Stub responses are checked against the botocore output shape, so a typo or a wrong type fails the test.
 """
+
 from __future__ import annotations
 
 import base64
@@ -75,7 +76,7 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
         return parse_timestamp(value)
     if t == "blob" and isinstance(value, str):
         return base64.b64decode(value)
-    if t == "blob" and isinstance(value, (dict, list)):        # JSON written inline, e.g. a Lambda Payload
+    if t == "blob" and isinstance(value, (dict, list)):  # JSON written inline, e.g. a Lambda Payload
         return json.dumps(value).encode()
     return value
 
@@ -101,9 +102,10 @@ def to_json(shape: Shape | None, value: Any) -> Any:
     if isinstance(value, Decimal):
         return int(value) if value == value.to_integral_value() else float(value)
     if isinstance(value, dict):
-        members = getattr(shape, "members", None)
-        sub = (lambda k: members.get(k)) if members is not None else (lambda k: getattr(shape, "value", None))
-        return {k: to_json(sub(k), v) for k, v in value.items()}
+        members: dict[str, Shape] | None = getattr(shape, "members", None)
+        if members is not None:
+            return {k: to_json(members.get(k), v) for k, v in value.items()}
+        return {k: to_json(getattr(shape, "value", None), v) for k, v in value.items()}
     if isinstance(value, list):
         return [to_json(getattr(shape, "member", None), v) for v in value]
     return value
@@ -126,10 +128,23 @@ def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
     return f"{path}: stub wants {expected!r}, request has {actual!r}"
 
 
-GENERIC_ERRORS = {"ThrottlingException", "ValidationException", "AccessDeniedException", "AccessDenied",
-                  "UnrecognizedClientException", "ExpiredTokenException", "InternalServerError", "InternalFailure",
-                  "ServiceUnavailable", "ServiceUnavailableException", "RequestLimitExceeded", "Throttling",
-                  "IncompleteSignature", "InvalidSignatureException", "MissingAuthenticationToken"}
+GENERIC_ERRORS = {
+    "ThrottlingException",
+    "ValidationException",
+    "AccessDeniedException",
+    "AccessDenied",
+    "UnrecognizedClientException",
+    "ExpiredTokenException",
+    "InternalServerError",
+    "InternalFailure",
+    "ServiceUnavailable",
+    "ServiceUnavailableException",
+    "RequestLimitExceeded",
+    "Throttling",
+    "IncompleteSignature",
+    "InvalidSignatureException",
+    "MissingAuthenticationToken",
+}
 
 
 @functools.cache
@@ -149,8 +164,10 @@ def wire_response(e: dict, model: OperationModel, body: dict) -> dict:
     parsed = to_wire(model.output_shape, body, bool(e.get("plain")), streaming)
     report = ParamValidator().validate(parsed, model.output_shape)
     if report.has_errors():
-        raise MockError(f"{e['_src']}: response does not fit the botocore shape of "
-                        f"{model.service_model.service_name}.{model.name}:\n{report.generate_report()}")
+        raise MockError(
+            f"{e['_src']}: response does not fit the botocore shape of "
+            f"{model.service_model.service_name}.{model.name}:\n{report.generate_report()}"
+        )
     return dict(parsed)
 
 
@@ -166,12 +183,17 @@ def check_entry(e: dict) -> None:
     if bad:
         raise MockError(f"{e['_src']}: match key(s) {sorted(bad)} are not parameters of {model.name}")
     if "error" in e:
-        known = {s.name for s in sm.error_shapes} | {
-            s.error_code for s in sm.error_shapes if getattr(s, "error_code", None)} | GENERIC_ERRORS
+        known = (
+            {s.name for s in sm.error_shapes}
+            | {s.error_code for s in sm.error_shapes if getattr(s, "error_code", None)}
+            | GENERIC_ERRORS
+        )
         if e["error"].get("code") not in known:
             close = difflib.get_close_matches(str(e["error"].get("code")), sorted(known), n=3)
-            raise MockError(f"{e['_src']}: error code {e['error'].get('code')!r} is not an error of {e['service']}; "
-                            f"did you mean {close}?")
+            raise MockError(
+                f"{e['_src']}: error code {e['error'].get('code')!r} is not an error of {e['service']}; "
+                f"did you mean {close}?"
+            )
     elif "from_document" not in e:
         wire_response(e, model, copy.deepcopy(e.get("response", {})))
 
@@ -249,8 +271,10 @@ class AwsMock:
         params = to_json(model.input_shape, context.get("mockkit_params", {}))
         self.calls.append({"service": service, "operation": op, "params": params})
         if len(self.calls) > self.max_calls:
-            raise MockError(f"more than {self.max_calls} AWS calls in one test: a pagination or retry loop "
-                            f"that never ends? (raise AwsMock.max_calls if this is intended)")
+            raise MockError(
+                f"more than {self.max_calls} AWS calls in one test: a pagination or retry loop "
+                f"that never ends? (raise AwsMock.max_calls if this is intended)"
+            )
         if self.record:
             return None
         near = []
@@ -268,9 +292,11 @@ class AwsMock:
                     else:
                         near.append(f"  {e['_src']}: {mismatch(expected, params)}")
         others = sorted({f"{e['service']}.{e['operation']}" for e in self.entries} - {f"{service}.{op}"})
-        raise MockError(f"no stub for {service}.{op}\n  params: {params}\n"
-                        + ("stubs for this operation:\n" + "\n".join(near) if near else "no stub for this operation")
-                        + (f"\nother stubs: {', '.join(others)}" if others else ""))
+        raise MockError(
+            f"no stub for {service}.{op}\n  params: {params}\n"
+            + ("stubs for this operation:\n" + "\n".join(near) if near else "no stub for this operation")
+            + (f"\nother stubs: {', '.join(others)}" if others else "")
+        )
 
     def _build(self, e: dict, model: OperationModel, params: dict) -> tuple:
         plain = bool(e.get("plain"))
@@ -284,6 +310,7 @@ class AwsMock:
             return AWSResponse(None, status, {}, None), parsed
         if "from_document" in e:
             from .textract import build
+
             body = build(e, model.name, params)
         else:
             body = copy.deepcopy(e.get("response", {}))
@@ -294,15 +321,22 @@ class AwsMock:
     def _keep(self, http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> None:
         params = to_json(model.input_shape, context.get("mockkit_params", {}))
         # a recording replays once per call, in order (like a VCR cassette), so page 1 cannot answer page 2
-        entry: dict = {"service": model.service_model.service_name, "operation": model.name, "match": params,
-                       "times": 1}
+        entry: dict = {
+            "service": model.service_model.service_name,
+            "operation": model.name,
+            "match": params,
+            "times": 1,
+        }
         body = {k: v for k, v in parsed.items() if k != "ResponseMetadata"}
         streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
         if "Error" in body:
             err = body.pop("Error")
             shape = model.service_model.shape_for_error_code(err.get("Code", ""))
-            entry["error"] = {"code": err.get("Code"), "message": err.get("Message", ""),
-                              "status": http_response.status_code}
+            entry["error"] = {
+                "code": err.get("Code"),
+                "message": err.get("Message", ""),
+                "status": http_response.status_code,
+            }
             if body:
                 entry["error"]["extra"] = to_json(shape, body)
         else:
