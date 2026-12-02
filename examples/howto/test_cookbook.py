@@ -100,7 +100,7 @@ def test_fake_records_are_generated_once_then_read_from_the_cache(tmp_path, monk
     openai.stop()
 
 
-# -- features learned from similar projects (LOG-229) -----------------------------------------------------------
+# -- features learned from similar projects -----------------------------------------------------------
 @pytest.mark.mockkit("mocks/28_throttle_then_item.json")
 def test_a_throttled_read_is_retried_by_botocore(mockkit):
     assert inventory.get_stock("kettle") == 12

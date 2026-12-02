@@ -187,7 +187,7 @@ def search_products_signed(text: str) -> list[str]:
     return [h["_source"]["name"] for h in r["hits"]["hits"]]
 
 
-# -- cases for the features learned from similar projects (LOG-229) ---------------------------------------------
+# -- cases for the features learned from similar projects ---------------------------------------------
 async def get_stock_async(sku: str) -> int | None:
     """The same read with an async client (aiobotocore; aioboto3 builds on it)."""
     from aiobotocore.session import get_session

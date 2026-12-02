@@ -1,4 +1,4 @@
-"""Features adopted from similar projects (LOG-229). Each test was written first and failed on the code before."""
+"""Features adopted from similar projects. Each test was written first and failed on the code before."""
 
 import time
 
