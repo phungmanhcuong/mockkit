@@ -482,3 +482,26 @@ def test_r2_collect_only_does_not_overwrite_the_document(project):
     (project.path / "docs" / "stories.md").write_text("keep me")
     run(project, DOC2, "--mockkit-stories=docs/stories.md", "--collect-only")
     assert (project.path / "docs" / "stories.md").read_text() == "keep me"
+
+
+def test_guide_with_block_sets_the_value_and_feature_marker_selects(project):
+    """Claims in docs/writing-stories.md: the multi-line `with` form, and `pytest -m feature`."""
+    r = run(
+        project,
+        """
+@feature("Stock")
+def test_block_value(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    with story.when("the clerk reserves 2 kettles, then 3") as result:
+        service.reserve("kettle", 2)
+        result.value = service.reserve("kettle", 3)
+    with story.then("the second reservation leaves 9 (this fake service does not store reservations)"):
+        assert result.value == 9
+
+def test_unmarked(story):
+    pass
+""",
+        "-m",
+        "feature",
+    )
+    r.assert_outcomes(passed=1, deselected=1)

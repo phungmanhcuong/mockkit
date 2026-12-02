@@ -33,6 +33,7 @@ and no network.
 | 🎥 **Record from AWS** | Replay real responses offline; secrets redacted, account ids masked |
 | 📄 **Textract from documents** | Real-shaped `Blocks` from a .docx or PDF, via [aws-textract-simulator](https://github.com/phungmanhcuong/aws-textract-simulator) |
 | 💥 **Faults and templates** | Connection resets, timeouts, and responses that echo the request |
+| 📖 **Tests as documentation** | `story.given / when / then` in plain pytest; the suite writes a [living document](docs/stories.md) |
 
 ## Installation
 
@@ -98,6 +99,24 @@ If the code builds the key wrong, no stub matches and the test fails with the fi
 > The [cookbook](docs/cookbook.md) has 26 recipes like this one: errors, pagination, Lambda, Textract, retries,
 > OpenSearch, third-party APIs, contracts, faults. Each one is a test that runs in CI.
 
+## Tests that read as documentation
+
+Write the same test in business words. Stubs are named after the fact they make true:
+
+<!-- function: examples/stories/test_stock.py::test_customer_cannot_reserve_more_than_in_stock -->
+```python
+def test_customer_cannot_reserve_more_than_in_stock(story):
+    """A customer cannot reserve more kettles than are in stock."""
+    story.given("12 kettles are in stock", stub="stock/kettles_12_cannot_cover_50")
+    reservation = story.when("the customer reserves 50 kettles", inventory.reserve, "kettle", 50)
+    with story.then("the reservation is refused as out of stock"):
+        assert reservation.raised(inventory.OutOfStock)
+```
+
+A failure names the business step, and `pytest --mockkit-stories=docs/stories.md` turns the suite into a
+[document](docs/stories.md) that product owners and QA can read: features, scenarios, ✅ / ❌, examples tables.
+Guide: [Writing stories](docs/writing-stories.md).
+
 ## How it works
 
 ```mermaid
@@ -131,6 +150,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 | Guide | What is in it |
 |---|---|
 | [Getting started](docs/getting-started.md) | Install, first test, project layout |
+| [Writing stories](docs/writing-stories.md) | Given / When / Then tests and the living document |
 | [Cookbook](docs/cookbook.md) | 26 tested recipes, each with the bug its test catches |
 | [Reference](docs/reference.md) | Every JSON key, the CLI and the pytest options |
 | [How it works](docs/how-it-works.md) | The botocore hook, the HTTP server, retries, teardown checks |

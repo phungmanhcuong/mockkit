@@ -1,0 +1,205 @@
+# Writing stories
+
+A story is a normal pytest test written as **Given / When / Then** in business words. Developers read the code;
+product owners and QA read the [living document](stories.md) that the same tests write. Stub files stay behind the
+words, named after the business fact they make true.
+
+```python
+from mockkit.story import feature
+
+pytestmark = feature("Stock")
+
+
+def test_customer_cannot_reserve_more_than_in_stock(story):
+    """A customer cannot reserve more kettles than are in stock."""
+    story.given("12 kettles are in stock", stub="stock/kettles_12_cannot_cover_50")
+    reservation = story.when("the customer reserves 50 kettles", inventory.reserve, "kettle", 50)
+    with story.then("the reservation is refused as out of stock"):
+        assert reservation.raised(inventory.OutOfStock)
+```
+
+- No step-definition files, no regular expressions, no Gherkin: the steps are the test.
+- Checks are plain `assert`s, so pytest's assertion messages and diffs work as usual.
+- Everything else in mockkit works unchanged: retries, OpenAPI checks, strict teardown checks, recordings.
+
+## Contents
+
+- [The `story` fixture](#the-story-fixture)
+- [Given: stubs named by business fact](#given-stubs-named-by-business-fact)
+- [When: the action under test](#when-the-action-under-test)
+- [Then: plain asserts](#then-plain-asserts)
+- [Features, titles and examples](#features-titles-and-examples)
+- [When a story fails](#when-a-story-fails)
+- [The living document](#the-living-document)
+- [Style rules](#style-rules)
+
+## The `story` fixture
+
+Ask for `story` in the test. It comes with mockkit's plugin and uses the same `mockkit` fixture underneath, so the
+test still fails when a stub is never used or a request breaks an OpenAPI contract.
+
+## Given: stubs named by business fact
+
+```python
+story.given("12 kettles are in stock", stub="stock/kettles_12")  # mocks/stock/kettles_12.json
+story.given("the carrier creates labels", stub="shipping/label_created")
+story.given("two warehouses", stub=["stock/kettles_12", "stock/mugs_3"])  # several files
+story.given("a teapot", stub={"aws": [...]})  # a mock document built in Python
+```
+
+- `stub="stock/kettles_12"` loads `mocks/stock/kettles_12.json` next to the test file. A name that ends in `.json` is
+  used as a path. Change the folder with the ini setting `mockkit_mocks_dir`.
+- A missing file fails the step: `no stub file for 'stock/kettles_12': looked for mocks/stock/kettles_12.json`.
+- `stub` is optional: a Given can state context that needs no data.
+
+### One source for the words and the data: `Fact`
+
+When the numbers in the sentence are the numbers in the stub, build both in one place so they cannot drift apart:
+
+```python
+from mockkit.story import Fact
+
+
+def in_stock(sku: str, qty: int) -> Fact:
+    return Fact(
+        f"{qty} {sku}s are in stock",
+        {
+            "aws": [
+                {
+                    "service": "dynamodb",
+                    "operation": "GetItem",
+                    "plain": True,
+                    "match": {"Key": {"pk": f"SKU#{sku}"}},
+                    "response": {"Item": {"pk": f"SKU#{sku}", "qty": qty}},
+                }
+            ]
+        },
+    )
+
+
+story.given(in_stock("kettle", 12))
+```
+
+Passing a `Fact` and `stub=` together is a `TypeError`: put the stub inside the `Fact`.
+
+## When: the action under test
+
+Pass the function and its arguments. The action runs at once and you get a `Result`:
+
+```python
+reservation = story.when("the customer reserves 50 kettles", inventory.reserve, "kettle", 50)
+```
+
+For an action that takes several lines, use the `with` form and set `result.value` yourself:
+
+```python
+with story.when("the clerk reserves 2 kettles and 1 mug") as result:
+    inventory.reserve("kettle", 2)
+    result.value = inventory.reserve("mug", 1)
+```
+
+What `when` does with errors:
+
+| The action… | `when` |
+|---|---|
+| returns | `result.value` is the return value |
+| raises a business error (any `Exception`) | keeps it in the `Result` for a Then to check |
+| makes a call no stub matches (`MockError`) | fails the When step at once: a test problem, never a business outcome |
+
+An error that no Then looks at fails the test with that error, at the next `when` or at the end of the story. A
+Then that fails while such an error is waiting shows it as the cause.
+
+## Then: plain asserts
+
+```python
+with story.then("the reservation is refused as out of stock"):
+    assert reservation.raised(inventory.OutOfStock)
+
+with story.then("the message names what was missing"):
+    assert "50 requested, 12 available" in str(reservation.error)
+
+with story.then("the customer is quoted 15.00"):
+    assert quote.value == 1500
+```
+
+- `result.value`: the return value; if the action raised, reading it raises that error, so the failure shows it.
+- `result.raised(Kind)`: `True` when the action raised that kind of error. It counts as checked only when it matches,
+  so `assert not result.raised(KeyError)` cannot hide an unexpected error.
+- `result.error`: the exception, or `None`.
+- A story can have several Thens; an error may be checked in any of them.
+
+## Features, titles and examples
+
+- `feature("Stock")` groups scenarios in the document. Use it as `pytestmark = feature("Stock")` for a whole module
+  or as a decorator on one test. It is a registered pytest marker, so `pytest -m feature` works.
+- The scenario title is the first line of the test's docstring; without one, the test name in words.
+- The first paragraph of the module docstring is printed under its feature.
+- `@pytest.mark.parametrize` cases become one scenario with an examples table. Give each case an `id` in business
+  words (`pytest.param(0, id="sold out")`).
+
+## When a story fails
+
+pytest prints its usual output and adds a **Story** section that names the business step. This is real output with
+a bug planted in `invoice_total` (it reads the subtotal instead of the total):
+
+```text
+E           AssertionError: assert '$28,940.00' == '$31,544.60'
+E             - $31,544.60
+E             + $28,940.00
+E           [mockkit story] Then failed: the total is $31,544.60
+------------------------------------ Story -------------------------------------
+✅ Given the Meridian Cloud invoice is scanned
+✅ When the invoice total is extracted
+❌ Then the total is $31,544.60  — assert '$28,940.00' == '$31,544.60'
+```
+
+Icons: ✅ passed, ❌ an expectation failed, 💥 the step itself broke (an exception, or a request no stub matches).
+A stub mismatch shows the line that differed:
+
+```text
+💥 When the customer reserves 50 kettles  — MockError: no stub for dynamodb.UpdateItem; kettles_12_cannot_cover_50.json#aws[0]: match.ConditionExpression: stub wants 'qty >= :n', request has 'qty > :n'
+```
+
+Problems found after the test body (a request that broke the OpenAPI contract, an HTTP call no stub answered, a stub
+never used) are tied to the step during which they happened:
+
+```text
+❌ When a label is requested for 750 g  — request POST /labels breaks the contract: body at weight_g: '750' is not of type 'integer'
+```
+
+On Python 3.11 and later the step is also added to the exception as a note, so it shows in any traceback.
+
+## The living document
+
+```bash
+pytest examples/stories --mockkit-stories=docs/stories.md
+```
+
+writes [docs/stories.md](stories.md): a summary table per feature, then every scenario with its steps, ✅ / ❌ / ⏭️,
+the examples table, skip and expected-failure reasons, and a collapsed block with links to the test and its stubs.
+
+- Deterministic: sorted, no timestamps, so it can be committed and reviewed in a pull request.
+- Works with `pytest -n auto` (pytest-xdist): the output equals a serial run.
+- A run with `-k` or `-m` that leaves tests out says so at the top ("Partial run").
+- `--collect-only` never overwrites it.
+- The document states that services were answered from stubs; it does not replace tests against real services.
+
+mockkit's own test suite fails when the committed `docs/stories.md` differs from what the examples produce, so the
+document cannot go stale. The same check fits any project:
+
+```bash
+pytest tests --mockkit-stories=docs/stories.md && git diff --exit-code docs/stories.md
+```
+
+## Style rules
+
+1. **One behaviour per story**, named in its docstring as a rule: "A customer cannot reserve more kettles than are
+   in stock."
+2. **Business words in the steps**: amounts, products, people. No table names, status codes or function names.
+3. **Name stub files after the fact they make true**: `stock/kettles_12.json`, `pricing/singapore_gst_9_percent.json`.
+   When the sentence and the data share numbers, use a `Fact`.
+4. **State every precondition the Then depends on.** If the Then says "12 kettles", a Given says so.
+5. **Units and currency in the words**: "SGD 10.00", "750 g".
+6. **Examples get business ids**: `id="sold out"`, not `id="0"`.
+
+Working examples: [examples/stories](../examples/stories) (stock, catalogue, pricing, shipping, invoicing).

@@ -45,7 +45,7 @@ def test_links_and_images_resolve(page):
 def test_readme_code_blocks_equal_the_files_they_show():
     text = (ROOT / "README.md").read_text()
     blocks = re.findall(r"<!-- (file|function): ([^ ]+) -->\n```\w*\n(.*?)\n```", text, re.S)
-    assert len(blocks) == 3
+    assert len(blocks) == 4
     for kind, ref, code in blocks:
         if kind == "file":
             assert code == (ROOT / ref).read_text().rstrip(), ref
