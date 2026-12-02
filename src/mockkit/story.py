@@ -1,0 +1,242 @@
+"""Stories: given / when / then inside normal pytest tests, readable by developers, product and QA.
+
+    @feature("Stock")
+    def test_customer_cannot_reserve_more_than_in_stock(story):
+        \"\"\"A customer cannot reserve more kettles than are in stock.\"\"\"
+        story.given("12 kettles are in stock", stub="stock/kettles_12")
+        result = story.when("the customer reserves 50 kettles", inventory.reserve, "kettle", 50)
+        with story.then("the reservation is refused as out of stock"):
+            assert result.raised(inventory.OutOfStock)
+
+Checks stay plain `assert`s, so pytest's assertion messages work unchanged. `pytest --mockkit-stories=docs/stories.md`
+writes the scenarios as a document (see mockkit.stories_doc).
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Generic, ParamSpec, TypeVar, overload
+
+import pytest
+
+from . import Kit
+from .spec import MockError
+
+P = ParamSpec("P")
+T = TypeVar("T")
+
+feature = pytest.mark.feature
+"""`@feature("Stock")`: groups scenarios in the document (a registered pytest marker, so `-m feature` works)."""
+
+
+@dataclass(frozen=True)
+class Fact:
+    """A business fact and the stubs that make it true, built in one place so the text cannot drift from the data:
+
+    def in_stock(sku, qty):
+        return Fact(f"{qty} {sku}s are in stock", {"aws": [... "qty": qty ...]})
+    """
+
+    text: str
+    stub: str | dict | list[str | dict] | None = None
+
+
+@dataclass
+class Step:
+    keyword: str
+    text: str
+    status: str = "passed"  # passed | failed | error
+    stubs: list[str] = field(default_factory=list)
+    detail: str = ""
+    late: bool = False  # the problem was found after the test (teardown checks); later steps did run
+    marks: tuple[int, int] = (0, 0)  # contract violations and unmatched HTTP calls seen when the step started
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "keyword": self.keyword,
+            "text": self.text,
+            "status": self.status,
+            "stubs": self.stubs,
+            "detail": self.detail,
+            "late": self.late,
+        }
+
+
+class Result(Generic[T]):
+    """What `when` produced: a value or an error. An error must be looked at by a `then`, or the test fails with it."""
+
+    def __init__(self, step: Step) -> None:
+        self._step = step
+        self._value: T | None = None
+        self._error: Exception | None = None
+        self._checked = False
+
+    @property
+    def value(self) -> T:
+        """The action's return value; if the action raised, this raises that error (so the failure shows it)."""
+        __tracebackhide__ = True
+        if self._error is not None:
+            self._checked = True
+            raise self._error
+        return self._value  # type: ignore[return-value]
+
+    @value.setter
+    def value(self, v: T) -> None:
+        self._value = v
+
+    @property
+    def error(self) -> Exception | None:
+        self._checked = True
+        return self._error
+
+    def raised(self, kind: type[BaseException] | tuple[type[BaseException], ...]) -> bool:
+        """True when the action raised this kind of error."""
+        self._checked = True
+        return isinstance(self._error, kind)
+
+
+class Story:
+    def __init__(self, kit: Kit, base: Path, root: Path, mocks_dir: str = "mocks") -> None:
+        self.kit, self.base, self.root, self.mocks_dir = kit, base, root, mocks_dir
+        self.steps: list[Step] = []
+        self._results: list[Result[Any]] = []
+
+    # -- given --------------------------------------------------------------------------------------------------
+    def given(self, fact: str | Fact, *, stub: str | dict | list[str | dict] | None = None) -> None:
+        """A precondition, in business words. `stub` names mock files by business fact: `"stock/kettles_12"` is
+        `mocks/stock/kettles_12.json` next to the test; a dict is a mock document built in Python."""
+        __tracebackhide__ = True
+        text, stubs = (fact.text, fact.stub) if isinstance(fact, Fact) else (fact, stub)
+        step = self._start("Given", text)
+        try:
+            for s in stubs if isinstance(stubs, list) else ([] if stubs is None else [stubs]):
+                step.stubs.append(self._load(s))
+        except Exception as e:
+            self._fail(step, e)
+            raise
+
+    def _load(self, stub: str | dict) -> str:
+        if isinstance(stub, dict):
+            self.kit.load_doc(stub, name="inline stub")
+            return "inline"
+        path = self.base / (stub if stub.endswith(".json") else f"{self.mocks_dir}/{stub}.json")
+        if not path.exists():
+            raise MockError(f"no stub file for {stub!r}: looked for {os.path.relpath(path, self.base)}")
+        self.kit.load(path)
+        return Path(os.path.relpath(path, self.root)).as_posix()
+
+    # -- when ---------------------------------------------------------------------------------------------------
+    @overload
+    def when(self, text: str, /) -> _WhenBlock: ...
+
+    @overload
+    def when(self, text: str, action: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> Result[T]: ...
+
+    def when(self, text: str, action: Callable[..., Any] | None = None, /, *args: Any, **kwargs: Any) -> Any:
+        """The action under test. With a callable: runs it now and returns a Result. Without: a `with` block."""
+        step = self._start("When", text)
+        result: Result[Any] = Result(step)
+        self._results.append(result)
+        if action is None:
+            return _WhenBlock(result)
+        try:
+            result.value = action(*args, **kwargs)
+        except MockError as e:  # a request no stub matches is a test problem, never the business outcome
+            self._fail(step, e)
+            raise
+        except Exception as e:  # the outcome to check; KeyboardInterrupt and friends still stop the run
+            result._error = e
+        return result
+
+    # -- then ---------------------------------------------------------------------------------------------------
+    @contextmanager
+    def then(self, text: str) -> Iterator[None]:
+        """An expected outcome, in business words; put plain `assert`s inside the block."""
+        __tracebackhide__ = True
+        step = self._start("Then", text)
+        try:
+            yield
+        except BaseException as e:
+            self._fail(step, e)
+            raise
+        self.check_results()
+
+    # -- bookkeeping --------------------------------------------------------------------------------------------
+    def _start(self, keyword: str, text: str) -> Step:
+        step = Step(keyword, text, marks=(len(self.kit.http.contract_violations), len(self.kit.http.unmatched)))
+        self.steps.append(step)
+        return step
+
+    def attribute_late_problems(self) -> None:
+        """Problems the teardown checks will report, tied to the step during which they happened."""
+        http = self.kit.http
+
+        def step_at(index: int, which: int) -> Step | None:
+            owner = None
+            for s in self.steps:
+                if s.marks[which] <= index:
+                    owner = s
+            return owner
+
+        late = [(step_at(i, 0), f"request {v}") for i, v in enumerate(http.contract_violations)]
+        late += [
+            (step_at(i, 1), f"no stub matched HTTP {r['method']} {r['path']}") for i, r in enumerate(http.unmatched)
+        ]
+        unused = self.kit.aws.unused() + http.unused()
+        for s in self.steps:
+            for src in unused:
+                if any(Path(p).name == src.split("#")[0] for p in s.stubs):
+                    late.append((s, f"stub {src} was never used"))
+        for step, problem in late:
+            if step is not None and step.status == "passed":
+                step.status, step.detail, step.late = "failed", problem, True
+
+    def check_results(self) -> None:
+        """An action that raised and was never looked at fails the test with its own error."""
+        __tracebackhide__ = True
+        for r in self._results:
+            if r._error is not None and not r._checked:
+                r._checked = True
+                self._fail(r._step, r._error, "raised, and no Then checked it")
+                raise r._error
+
+    def _fail(self, step: Step, e: BaseException, why: str = "") -> None:
+        step.status = "failed" if isinstance(e, AssertionError) and not isinstance(e, MockError) else "error"
+        first = (str(e).strip().splitlines() or [""])[0]
+        step.detail = f"{type(e).__name__}: {first}" if not isinstance(e, AssertionError) else first
+        if why:
+            step.detail = f"{step.detail} ({why})"
+        if hasattr(e, "add_note"):  # Python 3.11+: the business step appears in the traceback too
+            e.add_note(f"[mockkit story] {step.keyword} failed: {step.text}")
+
+    def transcript(self) -> str:
+        icon = {"passed": "✅", "failed": "❌", "error": "💥"}
+        lines = []
+        for s in self.steps:
+            lines.append(f"{icon[s.status]} {s.keyword} {s.text}" + (f"  — {s.detail}" if s.detail else ""))
+            if s.status != "passed" and not s.late:
+                lines.append("   (steps after this were not run)")
+                break
+        return "\n".join(lines)
+
+
+class _WhenBlock:
+    """`with story.when("...") as result:` for actions that take several lines; set `result.value` if needed."""
+
+    def __init__(self, result: Result[Any]) -> None:
+        self.result = result
+
+    def __enter__(self) -> Result[Any]:
+        return self.result
+
+    def __exit__(self, kind: type[BaseException] | None, e: BaseException | None, tb: Any) -> bool:
+        if isinstance(e, MockError):  # a test problem, not the business outcome
+            return False
+        if isinstance(e, Exception):
+            self.result._error = e
+            return True  # kept for a Then to check
+        return False

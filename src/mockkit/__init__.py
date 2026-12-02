@@ -7,7 +7,7 @@ from typing import Any
 
 from .aws import AwsMock, write_recording
 from .http import HttpMock
-from .spec import MockError, load
+from .spec import MockError, load, prepare_doc
 
 __all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "load"]
 
@@ -27,12 +27,21 @@ class Kit:
         p = self.base / file
         doc = load(p)
         self.files.append(p)
+        return self._add(doc, p.parent)
+
+    def load_doc(self, doc: dict, name: str = "inline") -> dict:
+        """Add a mock document built in Python (same format and checks as a file)."""
+        import copy
+
+        return self._add(prepare_doc(copy.deepcopy(doc), name, self.base), self.base)
+
+    def _add(self, doc: dict, folder: Path) -> dict:
         self.aws.add(doc.get("aws", []))
         self.http.add(doc.get("http", []))
         if doc.get("openapi"):
             from . import openapi
 
-            spec = openapi.load_spec(p.parent / doc["openapi"])
+            spec = openapi.load_spec(folder / doc["openapi"])
             problems = openapi.check(spec, doc.get("http", []))
             if problems:
                 raise MockError("mock file breaks its contract:\n" + "\n".join(problems))

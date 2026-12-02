@@ -1,0 +1,23 @@
+{
+  "description": "12 kettles in stock: the conditional write for 50 is refused.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "UpdateItem",
+      "plain": true,
+      "match": {
+        "Key": {
+          "pk": "SKU#kettle"
+        },
+        "ConditionExpression": "qty >= :n",
+        "ExpressionAttributeValues": {
+          ":n": 50
+        }
+      },
+      "error": {
+        "code": "ConditionalCheckFailedException",
+        "message": "The conditional request failed"
+      }
+    }
+  ]
+}

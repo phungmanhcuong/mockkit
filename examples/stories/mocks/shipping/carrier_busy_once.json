@@ -1,0 +1,31 @@
+{
+  "description": "The carrier is busy once (503), then quotes 15.00.",
+  "http": [
+    {
+      "method": "POST",
+      "path": "/v1/quotes",
+      "times": 1,
+      "status": 503,
+      "json": {
+        "error": "busy"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/quotes",
+      "match": {
+        "json": {
+          "sku": "kettle",
+          "country": "SG"
+        },
+        "headers": {
+          "X-Api-Key": "test-key"
+        }
+      },
+      "json": {
+        "price_cents": 1500,
+        "currency": "SGD"
+      }
+    }
+  ]
+}

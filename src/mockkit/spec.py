@@ -74,16 +74,21 @@ def load(path: str | Path) -> dict:
         doc = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise MockError(f"mock file {p}: {e}") from None
+    return prepare_doc(doc, p.name, p.parent)
+
+
+def prepare_doc(doc: Any, name: str, base: Path) -> dict:
+    """Check a mock document (from a file or built in Python) and prepare its entries."""
     if not isinstance(doc, dict):
-        raise MockError(f"{p}: the top level must be an object with `aws` and/or `http` lists")
+        raise MockError(f"{name}: the top level must be an object with `aws` and/or `http` lists")
     bad = set(doc) - TOP_KEYS
     if bad:
-        raise MockError(f"{p}: unknown top-level key(s) {sorted(bad)}; allowed {sorted(TOP_KEYS)}")
+        raise MockError(f"{name}: unknown top-level key(s) {sorted(bad)}; allowed {sorted(TOP_KEYS)}")
     for section in ("aws", "http"):
         if not isinstance(doc.get(section, []), list) or not all(isinstance(x, dict) for x in doc.get(section, [])):
-            raise MockError(f"{p}: `{section}` must be a list of objects")
+            raise MockError(f"{name}: `{section}` must be a list of objects")
         for i, entry in enumerate(doc.get(section, [])):
-            prepare(entry, section, f"{p.name}#{section}[{i}]", p.parent)
+            prepare(entry, section, f"{name}#{section}[{i}]", base)
     return doc
 
 

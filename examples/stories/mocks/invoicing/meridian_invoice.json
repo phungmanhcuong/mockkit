@@ -1,0 +1,15 @@
+{
+  "description": "Textract reads the Meridian Cloud invoice (built from the .docx).",
+  "aws": [
+    {
+      "service": "textract",
+      "operation": "AnalyzeDocument",
+      "match": {
+        "FeatureTypes": [
+          "TABLES"
+        ]
+      },
+      "from_document": "../../../docs/invoice.docx"
+    }
+  ]
+}

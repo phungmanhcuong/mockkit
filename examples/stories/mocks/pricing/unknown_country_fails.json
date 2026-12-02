@@ -1,0 +1,22 @@
+{
+  "aws": [
+    {
+      "service": "lambda",
+      "operation": "Invoke",
+      "match": {
+        "Payload": {
+          "country": "XX"
+        }
+      },
+      "response": {
+        "StatusCode": 200,
+        "FunctionError": "Unhandled",
+        "Payload": {
+          "errorMessage": "unknown country XX",
+          "errorType": "KeyError"
+        }
+      }
+    }
+  ],
+  "description": "The tax service fails for an unknown country."
+}

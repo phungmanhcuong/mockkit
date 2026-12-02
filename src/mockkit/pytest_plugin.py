@@ -10,6 +10,7 @@ import pytest
 
 from . import Kit
 from .spec import env_flag
+from .story import Story
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -18,10 +19,25 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         help="send AWS calls to real AWS and write them into the test's mock file",
     )
+    parser.getgroup("mockkit").addoption(
+        "--mockkit-stories",
+        metavar="PATH",
+        default=None,
+        help="write the story scenarios (given/when/then) as a Markdown document, e.g. docs/stories.md",
+    )
+    parser.addini(
+        "mockkit_mocks_dir", "folder, next to the test, that story stub names are looked up in", default="mocks"
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "mockkit(*files, strict=True): mock files (paths relative to the test file)")
+    config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
+    out = config.getoption("mockkit_stories")
+    if out and not hasattr(config, "workerinput"):  # pytest-xdist workers send records; the controller writes
+        from .stories_doc import Collector
+
+        config.pluginmanager.register(Collector(Path(out).resolve(), Path(config.rootpath)), "mockkit-stories")
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -30,9 +46,24 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
     rep = outcome.get_result()
     if rep.when in ("setup", "call") and not rep.passed:  # failed, skipped or xfailed: not a clean run
         item.stash[_FAILED] = True
+    if "story" not in getattr(item, "fixturenames", ()):
+        return
+    story = item.stash.get(_STORY, None)
+    if rep.failed and story is not None:
+        rep.sections.append(("Story", story.transcript()))
+    if item.config.getoption("mockkit_stories"):
+        from .stories_doc import KEY, base_record
+
+        record = base_record(item)
+        if story is not None:
+            record["steps"] = [s.as_dict() for s in story.steps]
+        if rep.failed and call.excinfo is not None:
+            record["error"] = (str(call.excinfo.value).strip().splitlines() or [call.excinfo.typename])[0]
+        rep.user_properties.append((KEY, record))
 
 
 _FAILED = pytest.StashKey[bool]()
+_STORY = pytest.StashKey["Story"]()
 
 
 @pytest.fixture(autouse=True)
@@ -63,3 +94,18 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
         # a failed test: report that failure, not "unused stub" noise, and never write a recording
         failed = request.node.stash.get(_FAILED, False)
         kit.__exit__(AssertionError if failed else None, None, None)
+
+
+@pytest.fixture
+def story(request: pytest.FixtureRequest, mockkit: Kit) -> Iterator[Story]:
+    """Given / when / then in business words; see mockkit.story."""
+    st = Story(
+        mockkit,
+        base=Path(request.node.path).parent,
+        root=Path(request.config.rootpath),
+        mocks_dir=str(request.config.getini("mockkit_mocks_dir")),
+    )
+    request.node.stash[_STORY] = st
+    yield st
+    st.attribute_late_problems()  # before the mockkit fixture's teardown checks report them
+    st.check_results()

@@ -1,0 +1,23 @@
+{
+  "description": "12 kettles are in stock.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {
+        "TableName": "inventory",
+        "Key": {
+          "pk": "SKU#kettle"
+        }
+      },
+      "response": {
+        "Item": {
+          "pk": "SKU#kettle",
+          "qty": 12,
+          "name": "Kettle"
+        }
+      }
+    }
+  ]
+}

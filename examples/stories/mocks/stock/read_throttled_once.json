@@ -1,0 +1,25 @@
+{
+  "description": "The first stock read is throttled; the retry returns 12 kettles.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "times": 1,
+      "error": {
+        "code": "ProvisionedThroughputExceededException",
+        "message": "Rate exceeded"
+      }
+    },
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "response": {
+        "Item": {
+          "pk": "SKU#kettle",
+          "qty": 12
+        }
+      }
+    }
+  ]
+}
