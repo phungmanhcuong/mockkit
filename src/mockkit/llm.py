@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import os
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -47,20 +48,13 @@ DEFAULT_EFFORT = "none"
 
 
 def merge_all_of(s: dict) -> dict:
-    """allOf parts and the schema's own properties/required merged into one object schema."""
-    if "allOf" not in s:
-        return s
-    parts = [merge_all_of(p) for p in s.pop("allOf")]
-    props: dict = {}
-    req: list = []
-    for part in [*parts, s]:
-        props.update(part.get("properties", {}))
-        req += [r for r in part.get("required", []) if r not in req]
-    return {**s, "type": "object", "properties": props, "required": req}
+    """allOf parts and the schema's own keywords merged (inputs are not changed)."""
+    from .openapi import flatten_all_of
+
+    return flatten_all_of(s)
 
 
-def _flag(name: str) -> bool:
-    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+from .spec import env_flag as _flag  # noqa: E402
 
 
 def strict_schema(s: Any) -> Any:
@@ -72,8 +66,13 @@ def strict_schema(s: Any) -> Any:
     t = s.get("type")
     if isinstance(t, list):  # ["object", "null"] -> anyOf, so the object part can be made strict
         rest = [x for x in t if x != "null"]
-        if "null" in t and rest:
-            return {"anyOf": [strict_schema({**s, "type": rest[0]}), {"type": "null"}]}
+        branches = [strict_schema({**s, "type": x}) for x in rest] + ([{"type": "null"}] if "null" in t else [])
+        return branches[0] if len(branches) == 1 else {"anyOf": branches}
+    if isinstance(s.get("additionalProperties"), dict) and not s.get("properties"):
+        raise MockError(
+            "a free-form map (additionalProperties schema, no properties) cannot be expressed in "
+            "Structured Outputs strict mode; give the object fixed properties"
+        )
     if "oneOf" in s:
         s["anyOf"] = s.pop("oneOf")
     out = {k: v for k, v in s.items() if k in KEEP}
@@ -103,7 +102,8 @@ def _allows_null(schema: Any) -> bool:
     return (
         t == "null"
         or (isinstance(t, list) and "null" in t)
-        or any(_allows_null(x) for x in schema.get("anyOf", []) + schema.get("oneOf", []) if x.get("type") == "null")
+        or ("const" in schema and schema["const"] is None)
+        or any(_allows_null(x) for x in schema.get("anyOf", []) + schema.get("oneOf", []) if isinstance(x, dict))
         or None in schema.get("enum", [0])
     )
 
@@ -111,7 +111,12 @@ def _allows_null(schema: Any) -> bool:
 def _drop_nulls(record: Any, schema: Any) -> Any:
     """Optional properties came back as null (strict mode needs them all); drop them unless null is allowed."""
     if isinstance(record, dict) and isinstance(schema, dict):
-        schema = merge_all_of(dict(schema))
+        schema = merge_all_of(schema)
+        branches = [
+            b for b in schema.get("anyOf", []) + schema.get("oneOf", []) if isinstance(b, dict) and b.get("properties")
+        ]
+        if branches and not schema.get("properties"):  # union or nullable object: use the object branch
+            schema = merge_all_of(branches[0])
         props, req = schema.get("properties", {}), set(schema.get("required", []))
         return {
             k: _drop_nulls(v, props.get(k))
@@ -204,7 +209,7 @@ def fake(
     path.parent.mkdir(parents=True, exist_ok=True)
     store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}  # re-read: keep parallel writes
     store[k] = {"model": model, "hint": hint, "usage": usage, "records": records}
-    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(store, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)  # atomic: a reader never sees half a file
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, suffix=".tmp", delete=False, encoding="utf-8") as tmp:
+        tmp.write(json.dumps(store, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+    os.replace(tmp.name, path)  # atomic: a reader never sees half a file
     return records

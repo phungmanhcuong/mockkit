@@ -3,6 +3,7 @@ that every hand-written or generated JSON response fits the documented schema.""
 
 from __future__ import annotations
 
+import base64
 import json
 import random
 import re
@@ -37,7 +38,9 @@ def _ref(spec: dict, ref: str) -> Any:
 
 
 def _deref(spec: dict, node: Any) -> Any:
-    while isinstance(node, dict) and "$ref" in node:
+    seen = set()
+    while isinstance(node, dict) and "$ref" in node and node["$ref"] not in seen:
+        seen.add(node["$ref"])
         node = _ref(spec, node["$ref"])
     return node
 
@@ -57,10 +60,9 @@ def to_jsonschema(spec: dict, schema: Any, refs: frozenset = frozenset()) -> Any
         if ref in refs:
             return {}
         target = to_jsonschema(spec, _ref(spec, ref), refs | {ref})
-        siblings = {k: v for k, v in schema.items() if k != "$ref"}
-        if not siblings:
-            return target
-        return {"allOf": [target, to_jsonschema(spec, siblings, refs)]}
+        siblings = {k: v for k, v in schema.items() if k not in ("$ref", "nullable") and k not in SKIP}
+        combined = {"allOf": [target, to_jsonschema(spec, siblings, refs)]} if siblings else target
+        return {"anyOf": [combined, {"type": "null"}]} if schema.get("nullable") else combined
     out: dict = {}
     for k, v in schema.items():
         if k in SKIP:
@@ -71,6 +73,15 @@ def to_jsonschema(spec: dict, schema: Any, refs: frozenset = frozenset()) -> Any
             out[k] = v
         else:
             out[k] = to_jsonschema(spec, v, refs)
+    for bound, ex in (("minimum", "exclusiveMinimum"), ("maximum", "exclusiveMaximum")):  # 3.0 boolean form
+        if isinstance(out.get(ex), bool):
+            if out.pop(ex) and bound in out:
+                out[ex] = out.pop(bound)
+    write_only = [
+        n for n, sub in schema.get("properties", {}).items() if isinstance(sub, dict) and sub.get("writeOnly")
+    ]
+    if write_only and "required" in out:  # responses never carry writeOnly fields
+        out["required"] = [r for r in out["required"] if r not in write_only]
     if schema.get("nullable"):
         if "enum" in out and None not in out["enum"]:
             out["enum"] = [*out["enum"], None]
@@ -85,6 +96,27 @@ def to_jsonschema(spec: dict, schema: Any, refs: frozenset = frozenset()) -> Any
 def _num(s: dict, key: str) -> float | None:
     v = s.get(key)
     return None if isinstance(v, bool) or not isinstance(v, (int, float)) else v
+
+
+def flatten_all_of(s: dict) -> dict:
+    """allOf parts (nested too) and the schema's own keywords merged into one schema; properties and required
+    are unioned, other keywords taken from the later part."""
+    if not isinstance(s, dict) or "allOf" not in s:
+        return s
+    out: dict = {}
+    props: dict = {}
+    req: list = []
+    for part in [*(flatten_all_of(p) for p in s["allOf"]), {k: v for k, v in s.items() if k != "allOf"}]:
+        if not isinstance(part, dict):
+            continue
+        props.update(part.get("properties", {}))
+        req += [r for r in part.get("required", []) if r not in req]
+        out.update({k: v for k, v in part.items() if k not in ("properties", "required")})
+    if props:
+        out["properties"] = props
+    if req:
+        out["required"] = req
+    return out
 
 
 class Gen:
@@ -103,13 +135,7 @@ class Gen:
         if "default" in s:
             return s["default"]
         if "allOf" in s:
-            merged: dict = {"type": "object", "properties": {}, "required": []}
-            for part in s["allOf"]:
-                merged["properties"].update(part.get("properties", {}))
-                merged["required"] += part.get("required", [])
-                if "type" in part:
-                    merged["type"] = part["type"]
-            return self(merged, depth + 1)
+            return self(flatten_all_of(s), depth + 1)
         for k in ("oneOf", "anyOf"):
             if k in s:
                 choices = [c for c in s[k] if c.get("type") != "null"] or s[k]
@@ -119,9 +145,10 @@ class Gen:
             t = next((x for x in t if x != "null"), "null")
         if t == "object":
             props = s.get("properties", {})
-            return {k: self(v, depth + 1) for k, v in props.items() if not v.get("writeOnly")}
+            return {k: self(v, depth + 1) for k, v in props.items() if isinstance(v, dict) and not v.get("writeOnly")}
         if t == "array":
-            lo_n, hi_n = s.get("minItems", 0), s.get("maxItems", 2)
+            lo_n = s.get("minItems", 0)
+            hi_n = s.get("maxItems", max(lo_n, 2))
             n = min(max(lo_n, 1), hi_n)
             return [self(s.get("items", {}), depth + 1) for _ in range(n)]
         if t in ("integer", "number"):
@@ -166,7 +193,8 @@ class Gen:
             return f"https://example.com/{self.r.randint(1, 999)}"
         lo = s.get("minLength", 1)
         hi = s.get("maxLength", max(lo, 12))
-        return "".join(self.r.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(max(lo, min(hi, 8))))
+        n = min(hi, max(lo, 8))
+        return "".join(self.r.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(n))
 
 
 def json_media(content: dict) -> dict | None:
@@ -186,9 +214,10 @@ def _responses(op: dict) -> dict:
 def _example(spec: dict, media: dict) -> tuple[bool, Any]:
     if "example" in media:
         return True, media["example"]
-    if media.get("examples"):
-        first = _deref(spec, next(iter(media["examples"].values())))
-        return True, first.get("value")
+    for ex in (media.get("examples") or {}).values():  # externalValue-only examples are skipped
+        ex = _deref(spec, ex)
+        if isinstance(ex, dict) and "value" in ex:
+            return True, ex["value"]
     sch = _deref(spec, media.get("schema", {}))
     if isinstance(sch, dict) and "example" in sch:
         return True, sch["example"]
@@ -252,11 +281,20 @@ def check(spec: dict, http_entries: list[dict]) -> list[str]:
             if "json" in e:
                 problems.append(f"{name}: {method.upper()} {p} {status} documents no JSON body, the stub sends one")
             continue
+        body = e.get("json")
         if "json" not in e:
-            continue
+            raw = e.get("text") if "text" in e else (base64.b64decode(e["body_b64"]) if "body_b64" in e else None)
+            if raw is None:
+                problems.append(f"{name}: {method.upper()} {p} {status} documents a JSON body, the stub sends none")
+                continue
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                problems.append(f"{name}: {method.upper()} {p} {status} documents a JSON body, the stub's is not JSON")
+                continue
         schema = to_jsonschema(spec, media.get("schema", {}))
         v = jsonschema.Draft202012Validator(schema, format_checker=jsonschema.Draft202012Validator.FORMAT_CHECKER)
-        for err in v.iter_errors(e["json"]):
+        for err in v.iter_errors(body):
             loc = "/".join(map(str, err.absolute_path)) or "(root)"
             problems.append(f"{name}: {method.upper()} {p} {status} at {loc}: {err.message}")
     return problems

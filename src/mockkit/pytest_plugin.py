@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from collections.abc import Generator, Iterator
 from pathlib import Path
 from typing import Any
@@ -10,6 +9,7 @@ from typing import Any
 import pytest
 
 from . import Kit
+from .spec import env_flag
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -28,8 +28,8 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Generator[None, Any, None]:
     outcome: Any = yield
     rep = outcome.get_result()
-    if rep.when == "call":
-        item.stash[_FAILED] = rep.failed
+    if rep.when in ("setup", "call") and not rep.passed:  # failed, skipped or xfailed: not a clean run
+        item.stash[_FAILED] = True
 
 
 _FAILED = pytest.StashKey[bool]()
@@ -45,11 +45,7 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
     record = request.config.getoption("mockkit_record")
-    if (
-        record
-        and os.environ.get("CI", "").lower() in ("1", "true", "yes")
-        and not os.environ.get("MOCKKIT_ALLOW_RECORD")
-    ):
+    if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):
         pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
     kit = Kit(*files, base=Path(request.node.path).parent, record=record, strict=strict is not False)
     kit.__enter__()

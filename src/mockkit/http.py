@@ -4,6 +4,7 @@ unchanged: requests, httpx, urllib3, opensearch-py. mockkit adds only the JSON m
 from __future__ import annotations
 
 import base64
+import gzip
 import json
 import re
 import threading
@@ -80,6 +81,8 @@ class HttpMock:
 
     def _handle(self, r: Request) -> Response:
         raw = r.get_data()
+        if r.headers.get("Content-Encoding", "").lower() == "gzip" and raw:  # e.g. opensearch-py http_compress
+            raw = gzip.decompress(raw)
         try:
             body = json.loads(raw) if raw else None
         except ValueError:
@@ -148,7 +151,8 @@ class HttpMock:
         m = e.get("match", {})
         heads = {k.lower(): v for k, v in m.get("headers", {}).items()}
         if "sigv4_service" in m:
-            scope = SIGV4_SCOPE.search(req["headers"].get("authorization", ""))
+            cred = req["query"].get("X-Amz-Credential", "")  # presigned URL
+            scope = SIGV4_SCOPE.search(req["headers"].get("authorization", "") or f"Credential={cred}/aws4_request")
             if not scope or scope.group(2) != m["sigv4_service"]:
                 return False
         return (

@@ -60,3 +60,32 @@ def test_record_is_refused_in_ci(pytester, monkeypatch):
     r = pytester.runpytest("-p", "no:cacheprovider", "--mockkit-record")
     r.assert_outcomes(errors=1)
     r.stdout.fnmatch_lines(["*refused when CI is set*"])
+
+
+def test_setup_failure_and_skip_do_not_add_unused_noise(pytester):
+    pytester.makefile(".json", s=json.dumps({"http": [{"method": "GET", "path": "/x", "json": {}}]}))
+    pytester.makepyfile("""
+        import pytest
+
+        pytestmark = pytest.mark.mockkit("s.json")
+
+        @pytest.fixture
+        def broken(mockkit):
+            raise RuntimeError("setup broke")
+
+        def test_setup_fails(broken):
+            pass
+
+        def test_skipped(mockkit):
+            pytest.skip("not today")
+    """)
+    r = pytester.runpytest("-p", "no:cacheprovider")
+    r.assert_outcomes(errors=1, skipped=1)
+    r.stdout.no_fnmatch_line("*unused stub*")
+
+
+def test_allow_record_false_does_not_open_the_guard(pytester, monkeypatch):
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("MOCKKIT_ALLOW_RECORD", "false")
+    pytester.makepyfile("def test_x(mockkit):\n    pass\n")
+    pytester.runpytest("-p", "no:cacheprovider", "--mockkit-record").assert_outcomes(errors=1)

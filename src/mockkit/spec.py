@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,11 @@ HTTP_KEYS = {
     "description",
 }
 TOP_KEYS = {"aws", "http", "openapi", "description", "$schema"}
+
+
+def env_flag(name: str) -> bool:
+    """1/true/yes/on (any case) is on; anything else, including "0" and "false", is off."""
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def merge_patch(target: Any, patch: Any) -> Any:
