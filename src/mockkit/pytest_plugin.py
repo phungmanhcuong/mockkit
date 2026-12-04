@@ -291,7 +291,10 @@ def _env(request: pytest.FixtureRequest) -> dict[str, str]:
             isinstance(k, str) and k and "=" not in k and "\x00" not in k and isinstance(v, str) and "\x00" not in v
             for k, v in given.items()
         ):
-            raise MockError(f'env= takes a dict of names to text, e.g. env={{"PAY_URL": "{{url}}"}}; got {given!r}')
+            raise MockError(
+                f'env= takes a dict of names to text, e.g. env={{"PAY_URL": "{{url}}"}}; a name is not empty and has '
+                f"no '=' or null character, and a value has no null character; got {given!r}"
+            )
         env.update(given)
     return env
 

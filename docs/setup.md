@@ -26,7 +26,7 @@ Put this in `pytest.ini` in the folder you run `pytest` from:
 mockkit_offline = true
 ```
 
-Or, if you keep pytest settings in `pyproject.toml`:
+Or, if you keep pytest settings in `pyproject.toml` (if a project has both files, pytest reads only `pytest.ini`):
 
 ```toml
 [tool.pytest.ini_options]
@@ -52,8 +52,10 @@ server) still go through. (LocalStack and moto are fake AWS services that run on
 
 Name a mock file that does not exist yet. Put the environment variables your code reads in `env=`. They are set
 when the test starts. So your code has to read them inside its functions. If your code reads a setting at the top of
-a module, set that value in `conftest.py` (a file pytest reads before your tests) or in your shell instead. `{url}`
-works only inside `env=`. A test can also take `mockkit` as an argument and read the address from `mockkit.url`. Where your code
+a module, set that value in `conftest.py` (a file pytest reads before your tests) or in your shell instead. This does
+not work for a web API address: mockkit's server address is known only once the test starts. So code that calls a
+web API has to read its base address inside a function. `{url}` works only inside `env=`; a test can also take
+`mockkit` as an argument and read the address from `mockkit.url`. Where your code
 needs the base URL of a web API, write `{url}`: mockkit replaces it with the address of its local HTTP server, such
 as `http://127.0.0.1:53211`, with no `/` at the end. You can add a path after it: `"{url}/v1"`.
 
@@ -146,7 +148,8 @@ leave out the others (this example has no `MD5OfBody`):
 }
 ```
 
-For an HTTP call, replace the `{"$todo": ...}` under `"json"` with the body the API returns; `"status"` is already
+For an HTTP call, replace the `{"$todo": ...}` under `"json"` with the body the API returns (for a text body or no
+body, see the [reference](reference.md#http-stubs-http-)); `"status"` is already
 there (200), so change it if the API answers otherwise.
 
 Then run `uv run pytest test_worker.py --mockkit-fill` again. The code gets one call further each time, and mockkit
@@ -170,7 +173,7 @@ When no `$todo` is left, plain `uv run pytest` passes. Commit the test and its m
 | Never | Why it matters |
 |---|---|
 | Change a stub that is already in the file | Your answers and edits are safe on every run |
-| Let a test pass while a `$todo` is left | A stub that still holds a `$todo` never answers a call |
+| Let a test pass while a `$todo` is left | Without the flag, a file with a `$todo` fails to load, so the test fails; with the flag, that stub is skipped |
 | Lose a stub when tests run in parallel | When tests run at the same time (pytest-xdist), they take turns writing a shared file |
 | Miss a call that a background thread makes within 1 second | With the flag, it waits 1 second at the end of every test. (Without it, it waits up to 1 second only while a stub is still unused.) For a slower thread, set `mockkit_settle = 5` (seconds) in `pytest.ini` |
 

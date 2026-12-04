@@ -379,3 +379,10 @@ def test_record_in_ci_is_refused_at_start_also_when_plugins_are_loaded_by_hand(p
     proj.makepyfile(test_it="def test_it():\n    pass\n")
     res = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-record")
     assert res.ret == pytest.ExitCode.USAGE_ERROR
+
+
+# -- R9 ---------------------------------------------------------------------------------------------------------------
+def test_a_bad_env_name_message_says_what_a_name_may_hold(proj):
+    proj.makepyfile(test_it='import pytest\n@pytest.mark.mockkit(env={"A=B": "1"})\ndef test_it():\n    pass\n')
+    out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").stdout.str()
+    assert "a name is not empty and has no '=' or null character" in out
