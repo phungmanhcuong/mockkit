@@ -224,8 +224,9 @@ import pytest
 KEY = "sk_live_" + "999"  # built here, so the test's own source line never shows the secret
 @pytest.mark.mockkit("mocks/q.json")
 def test_it(mockkit):
-    with pytest.raises(urllib.error.HTTPError):  # 501: no stub
+    with pytest.raises(urllib.error.HTTPError) as e:  # 501: no stub
         urllib.request.urlopen(mockkit.url + "/pay?api_key=" + KEY, timeout=5)
+    e.value.close()  # an open error response is reported as a warning, and warnings fail tests on CI
 """
     )
     out = pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider").stdout.str()

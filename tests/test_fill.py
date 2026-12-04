@@ -247,7 +247,8 @@ def test_two_xdist_workers_filling_one_file_lose_nothing(fill_project):
     assert sorted(s["match"]["Key"]["pk"] for s in doc()["aws"]) == list("abcdefgh")
 
 
-def test_fill_and_record_together_are_refused(fill_project):
+def test_fill_and_record_together_are_refused(fill_project, monkeypatch):
+    monkeypatch.delenv("CI", raising=False)  # GitHub sets CI, and record mode is refused in CI before this check
     run, _ = fill_project
     out = run('@pytest.mark.mockkit("mocks/x.json")\ndef test_it():\n    pass\n', "--mockkit-fill", "--mockkit-record")
     assert "--mockkit-fill and --mockkit-record" in out.stdout.str() + out.stderr.str()
@@ -341,7 +342,8 @@ def test_it(mockkit):
     offline(body).assert_outcomes(passed=1)
 
 
-def test_offline_is_off_by_default_and_with_record(offline):
+def test_offline_is_off_by_default_and_with_record(offline, monkeypatch):
+    monkeypatch.delenv("CI", raising=False)  # GitHub sets CI, and record mode is refused in CI
     off = """
 def test_it():
     assert os.environ.get("AWS_PROFILE") == "prod"
