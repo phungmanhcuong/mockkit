@@ -3,6 +3,23 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-04
+
+Whole-flow tests and easier writing. Measured on 15 planted hand-off bugs: the best 0.3.0 test caught 13, a flow test
+with `at_once` catches 15. When a step and its own stub change but the next step's stub does not: 2 of 7 before, 7 of 7
+now. Three harmless code changes stay green.
+
+### Added
+- `story.on(source, text, handler)`: the messages a step sends (SQS, SNS, EventBridge, S3) run the next step, shown as
+  its own step with the one before it ([guide](docs/flows.md)).
+- `story.delivery`: `after`, `at_once`, `twice`, `manual`; `story.deliver(source)`.
+- Stub memory: `remember`, named groups in `$regex`, `${name}`, `$from`; `$json` matches text that holds JSON.
+- `moto=[...]` on the marker: moto answers calls no stub matches for the services you name (`mockkit[moto]`);
+  `mockkit.table`, `mockkit.queue`.
+- `story.given(..., run=...)` sets things up with code.
+- A call without a stub prints one to paste; a stub that still holds `$todo` does not load.
+- `mockkit schema`: JSON Schema of mock files for editors.
+
 ## [0.3.0] - 2026-12-03
 
 Tests that read as documentation, designed over Gemini review rounds and measured: 8 how-to tests rewritten as
@@ -47,6 +64,7 @@ proxy_mock and pytest-recording ([comparison](docs/comparison.md)). Each behavio
 - Recording from real AWS with redaction; OpenAI fake data cached in files (experimental).
 - pytest plugin with strict teardown checks; CLI `mockkit check | openapi | fake`.
 
-[0.3.0]: https://github.com/phungmanhcuong/mockkit/compare/a72a2ee...main
+[0.4.0]: https://github.com/phungmanhcuong/mockkit/compare/5b49a32...main
+[0.3.0]: https://github.com/phungmanhcuong/mockkit/compare/a72a2ee...5b49a32
 [0.2.0]: https://github.com/phungmanhcuong/mockkit/compare/9fc66e4...a72a2ee
 [0.1.0]: https://github.com/phungmanhcuong/mockkit/tree/9fc66e4

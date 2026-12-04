@@ -1,0 +1,171 @@
+# Testing a whole flow
+
+A flow is a chain of steps that depend on each other: an order is **placed**, then **packed**, then **shipped**. Each
+step works alone, and the chain can still break where one step hands its data to the next. A flow test runs the whole
+chain and names the link that broke.
+
+<!-- function: examples/flows/test_order_flow.py::test_an_order_is_packed_and_shipped -->
+```python
+@pytest.mark.parametrize("delivery", ["after", "at_once", "twice"])
+def test_an_order_is_packed_and_shipped(story, mockkit, orders, delivery):
+    """An order is shipped once and mailed once, however its messages are delivered."""
+    story.delivery = delivery
+    story.given("12 kettles are in stock", run=lambda: mockkit.table("inventory", {"pk": "SKU#kettle", "qty": 12}))
+    story.given("the carrier sells label L-77 for 1500 g", stub="carrier/label_L77")
+    story.given("Ann can be mailed her tracking number", stub="mail/mail_to_ann")
+    story.on("pack", "the warehouse packs the order", fulfilment.pack_handler)
+    story.on("ship", "the order is shipped", fulfilment.ship_handler)
+    order = story.when("Ann orders 2 kettles", fulfilment.place_order, "kettle", 2, ANN)
+    with story.then("the order is shipped with label L-77"):
+        saved = orders.get_item(Key={"pk": f"ORDER#{order.value}"})["Item"]
+        assert (saved["status"], saved["label_id"]) == ("SHIPPED", "L-77")
+    with story.then("the carrier and the mail both name Ann's order"):
+        assert {c["json"]["order_id"] for c in mockkit.http.calls} == {order.value}
+```
+
+You call only the first step. mockkit takes the messages it sends and runs the next step with them.
+
+## Contents
+
+- [Connect the steps](#connect-the-steps)
+- [When messages arrive](#when-messages-arrive)
+- [When a link breaks](#when-a-link-breaks)
+- [Remember what earlier steps saved](#remember-what-earlier-steps-saved)
+- [Limits](#limits)
+
+## Connect the steps
+
+`story.on(source, text, handler)` says which function handles the messages from a source. Call it before the `when`.
+
+| Source | The handler gets a message when the code calls | Example |
+|---|---|---|
+| `"pack"` or `"sqs:pack"` | SQS `SendMessage`, `SendMessageBatch` | queue named `pack` |
+| `"sns:orders"` | SNS `Publish` | topic named `orders` |
+| `"events:default/OrderPlaced"` | EventBridge `PutEvents` | one detail type; `"events:default"` takes all |
+| `"s3:invoices/in/"` | S3 `PutObject` | keys that start with `in/`; `"s3:invoices"` takes all |
+
+The handler is called as Lambda calls it: `handler(event, None)`. The event has the fields and types of the sample
+events AWS publishes with SAM CLI; a test compares them. A message the service refused (an error, or a failed entry of
+a batch) is not delivered. A queue has one handler; a topic, bus or bucket can have several.
+
+## When messages arrive
+
+Real queues give no promise about timing, so a flow should work with each of these:
+
+| `story.delivery =` | What happens | Finds |
+|---|---|---|
+| `"after"` (default) | The step ends, then its messages are handled | Wrong or missing data between steps |
+| `"at_once"` | Each message is handled before the sending code goes on | A message sent **before** the data it needs is saved |
+| `"twice"` | Like `after`, and each message arrives two times | A customer charged or mailed twice |
+| `"manual"` | Nothing is handled until `story.deliver("pack")` | What happens **between** two steps, e.g. a cancelled order |
+
+Run one test with several timings through `@pytest.mark.parametrize`, as above. On 15 planted bugs, `after` caught 13
+(moto) and 14 (own stubs); `at_once` caught all 15 with both.
+
+With `"manual"`, `story.deliver(source, times=1)` returns a `Result`, so a Then can check an expected error:
+
+```python
+story.delivery = "manual"
+story.on("pack", "the warehouse packs the order", pack_handler)
+story.when("Ann orders 2 kettles", place_order, "kettle", 2, ANN)
+packing = story.deliver("pack")
+with story.then("packing is refused"):
+    assert packing.raised(OrderCancelled)
+```
+
+## When a link breaks
+
+The step that failed is shown with the step that sent its message:
+
+```text
+✅ When Ann orders 2 kettles
+💥 When the warehouse packs the order  — KeyError: 'total_cents'
+   after: Ann orders 2 kettles
+   (the test stopped here)
+```
+
+On Python 3.11 and later the error also shows the message itself. The test also fails when:
+
+- a handler never got a message (`no message from 'sqs:ship' reached: the order is shipped`);
+- a message was left behind (`a message from 'sqs:ship' was never delivered`, with `"manual"`);
+- more than 50 messages were delivered, because the flow keeps sending itself messages.
+
+The [living document](stories.md) shows the links too: **When** the order is shipped *(after: the warehouse packs the
+order)*.
+
+## Remember what earlier steps saved
+
+The second step reads what the first one saved. Choose one way per test:
+
+| | moto | mockkit's own stubs |
+|---|---|---|
+| Install | `mockkit[moto]` | nothing |
+| You write | tables and their first items | one stub per call |
+| Reads and writes | answered by moto, an imitation of AWS | exactly what your stubs say |
+| Works out `UpdateExpression` and conditions | yes | no, you write the result |
+| Several orders in one test | yes | no, one value per name |
+| Fails on a changed request | only if the result changes | yes |
+
+### moto
+
+```python
+@pytest.mark.mockkit(moto=["dynamodb", "sqs"])
+```
+
+For the services you name, moto answers every call no stub matches. Every other service stays strict: a call without a
+stub fails. Stubs still come first, so a stub with `"times": 1` can throttle one read before moto answers.
+
+> [!WARNING]
+> Use stubs for errors in front of moto. A stub that answers a *successful* write hides that write from moto, and later
+> reads will not see it.
+
+`mockkit.table(name, *items, key="pk", sort=None)` creates a table and `mockkit.queue(name)` a queue, and returns its
+URL. Set `AWS_DEFAULT_REGION`, or pass `region=`.
+
+### Own stubs
+
+A stub can remember parts of a request, and later stubs can use them:
+
+```json
+{
+  "aws": [
+    {
+      "service": "dynamodb", "operation": "PutItem", "plain": true,
+      "match": {"Item": {"pk": {"$regex": "^(?P<order_pk>ORDER#(?P<order_id>o-[0-9a-f]+))$"}}},
+      "remember": {"order": "Item"},
+      "response": {}
+    },
+    {
+      "service": "dynamodb", "operation": "GetItem", "plain": true,
+      "match": {"Key": {"pk": "${order_pk}"}},
+      "response": {"Item": "${order}"}
+    },
+    {
+      "service": "sqs", "operation": "SendMessage",
+      "match": {"MessageBody": {"$json": {"order_id": "${order_id}"}}},
+      "response": {"MessageId": "m-1"}
+    }
+  ]
+}
+```
+
+| Write | Meaning |
+|---|---|
+| `"(?P<order_id>...)"` in a `$regex` | Remember the text this part matched |
+| `"remember": {"order": "Item"}` | Remember a part of the request by its path (`Item.pk`, `json.id`, `MessageBody.id`) |
+| `"${order_id}"` | Use it in a later `match` or response, alone or inside text |
+| `{"$from": "order", "status": "SHIPPED"}` | Use a remembered object with some keys changed |
+| `{"$json": {...}}` | Match text that holds JSON, so a new field does not break the test |
+
+This works between AWS and HTTP stubs in both directions. Using a name before a call has set it fails:
+`needs ${order_id}, which no earlier call has set`. Text such as `"${price}"` stays text when no stub remembers that
+name. Example: [examples/flows](../examples/flows).
+
+## Limits
+
+- Each message is handled alone: no batches, no partial batch failures, no dead-letter queue.
+- A handler's error fails the test; AWS would try again. Use `"manual"` to test a retry.
+- `at_once` is one possible timing. It does not prove the code works for every timing.
+- `at_once` cannot show a handler that runs while the sender is still working in another thread.
+- Async clients cannot use moto here.
+- moto is an imitation of AWS, and stubs are what you wrote. Keep some tests against real services.

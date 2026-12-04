@@ -34,6 +34,8 @@ and no network.
 | 📄 **Textract from documents** | Real-shaped `Blocks` from a .docx or PDF, via [aws-textract-simulator](https://github.com/phungmanhcuong/aws-textract-simulator) |
 | 💥 **Faults and templates** | Connection resets, timeouts, and responses that echo the request |
 | 📖 **Tests as documentation** | `story.given / when / then` in plain pytest; the suite writes a [living document](docs/stories.md) |
+| 🔗 **Whole flows** | Place → pack → ship in one test; messages arrive late, at once or twice; a broken link is [named](docs/flows.md) |
+| 📋 **Stubs to paste** | A call without a stub prints one: the request is filled in, secrets are hidden |
 
 ## Installation
 
@@ -150,6 +152,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 | Guide | What is in it |
 |---|---|
 | [Getting started](docs/getting-started.md) | Install, first test, project layout |
+| [Testing a whole flow](docs/flows.md) | Steps that depend on each other: messages, timing, memory, moto |
 | [Writing stories](docs/writing-stories.md) | Given / When / Then tests and the living document |
 | [Cookbook](docs/cookbook.md) | 26 tested recipes, each with the bug its test catches |
 | [Reference](docs/reference.md) | Every JSON key, the CLI and the pytest options |

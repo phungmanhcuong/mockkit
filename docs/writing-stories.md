@@ -101,6 +101,8 @@ def in_stock(sku: str, qty: int) -> Fact:
 story.given(in_stock("kettle", 12))
 ```
 
+`run=` sets things up with code, e.g. a moto table: `story.given("12 kettles", run=lambda: mockkit.table(...))`.
+
 Passing a `Fact` and `stub=` together is a `TypeError`: put the stub inside the `Fact`.
 
 ## When: the action under test
@@ -140,6 +142,8 @@ is kept like any other error; an `assert` you write in a `with story.when` block
 An error that no Then looks at fails the test with that error, at the next `when` or at the end of the story. A
 Then that fails while such an error is waiting shows it as the cause. If a Then reads `result.value` and the action
 had raised, the failure is reported on the When.
+
+For steps that hand messages to each other, see [Testing a whole flow](flows.md).
 
 ## Then: plain asserts
 
@@ -228,7 +232,7 @@ On Python 3.11 and later the step is also added to the exception as a note, so i
 ## The living document
 
 ```bash
-pytest examples/stories --mockkit-stories=docs/stories.md
+pytest examples/stories examples/flows --mockkit-stories=docs/stories.md
 ```
 
 writes [docs/stories.md](stories.md): a summary table per feature, then every scenario with its steps, ✅ / ❌ / ⏭️,

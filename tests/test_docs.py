@@ -54,6 +54,14 @@ def test_readme_code_blocks_equal_the_files_they_show():
             assert code == gen_docs.functions(ROOT / file)[name], ref
 
 
+def test_flow_guide_shows_the_real_example():
+    (ref, code) = re.search(
+        r"<!-- function: ([^ ]+) -->\n```python\n(.*?)\n```", (ROOT / "docs/flows.md").read_text(), re.S
+    ).groups()
+    file, name = ref.split("::")
+    assert code == gen_docs.functions(ROOT / file)[name]
+
+
 def test_message_quoted_in_the_docs_is_real(monkeypatch):
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
@@ -89,7 +97,7 @@ def test_cookbook_lists_every_example_test():
 
 
 def test_living_document_matches_the_story_examples():
-    """docs/stories.md is what `pytest examples/stories --mockkit-stories=docs/stories.md` writes now."""
+    """docs/stories.md is what `pytest examples/stories examples/flows --mockkit-stories=docs/stories.md` writes now."""
     import subprocess
 
     out = ROOT / "docs" / "stories.md"
@@ -104,6 +112,7 @@ def test_living_document_matches_the_story_examples():
                 "-p",
                 "no:cacheprovider",
                 "examples/stories",
+                "examples/flows",
                 f"--mockkit-stories={fresh}",
             ],
             cwd=ROOT,
@@ -112,7 +121,7 @@ def test_living_document_matches_the_story_examples():
         )
         assert r.returncode == 0, r.stdout[-2000:]
         assert fresh.read_text() == out.read_text(), (
-            "run: uv run pytest examples/stories --mockkit-stories=docs/stories.md"
+            "run: uv run pytest examples/stories examples/flows --mockkit-stories=docs/stories.md"
         )
     finally:
         fresh.unlink(missing_ok=True)

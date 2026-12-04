@@ -7,11 +7,12 @@
 | Feature | Scenarios | Cases | ✅ Passed | ❌ Failed | ⏭️ Skipped |
 |---|---:|---:|---:|---:|---:|
 | Catalogue | 1 | 1 | 1 | 0 | 0 |
+| Fulfilment | 2 | 4 | 4 | 0 | 0 |
 | Invoicing | 1 | 1 | 1 | 0 | 0 |
 | Pricing | 2 | 2 | 2 | 0 | 0 |
 | Shipping | 2 | 2 | 2 | 0 | 0 |
 | Stock | 4 | 6 | 6 | 0 | 0 |
-| **Total** | 10 | 12 | 12 | 0 | 0 |
+| **Total** | 12 | 16 | 16 | 0 | 0 |
 
 ## Catalogue
 
@@ -27,6 +28,57 @@ Catalogue: the list of products the shop sells.
 
 - Test: [`examples/stories/test_catalogue.py`](../examples/stories/test_catalogue.py) `test_the_full_catalogue_is_listed_even_when_it_spans_pages`
 - Stubs: [`examples/stories/mocks/catalogue/three_products_on_two_pages.json`](../examples/stories/mocks/catalogue/three_products_on_two_pages.json)
+
+</details>
+
+## Fulfilment
+
+An order is placed, packed and shipped. mockkit's own stubs remember what each step saved.
+An order is placed, packed and shipped. moto keeps the orders; the carrier and the mail service are stubs.
+
+### ✅ An order is shipped once and mailed once, however its messages are delivered
+
+- **Given** 12 kettles are in stock
+- **Given** the carrier sells label L-77 for 1500 g
+- **Given** Ann can be mailed her tracking number
+- **When** Ann orders 2 kettles
+- **When** the warehouse packs the order *(after: Ann orders 2 kettles)*
+- **When** the order is shipped *(after: the warehouse packs the order)*
+- **Then** the order is shipped with label L-77
+- **Then** the carrier and the mail both name Ann's order
+
+*Steps shown for the example (after).*
+
+| Example | delivery | Result |
+|---|---|---|
+| after | after | ✅ |
+| at_once | at_once | ✅ |
+| twice | twice | ✅ |
+
+<details><summary>Details</summary>
+
+- Test: [`examples/flows/test_order_flow.py`](../examples/flows/test_order_flow.py) `test_an_order_is_packed_and_shipped`
+- Stubs: [`examples/flows/mocks/carrier/label_L77.json`](../examples/flows/mocks/carrier/label_L77.json), [`examples/flows/mocks/mail/mail_to_ann.json`](../examples/flows/mocks/mail/mail_to_ann.json)
+
+</details>
+
+### ✅ An order that is placed gets packed and shipped, and the customer gets the tracking number
+
+- **Given** 2 kettles can be taken from stock
+- **Given** orders are stored and packing jobs queued
+- **Given** the carrier sells label L-77 for 1500 g
+- **Given** the label is saved with the order
+- **Given** the order can be marked shipped
+- **Given** Ann can be mailed her tracking number
+- **When** Ann orders 2 kettles
+- **When** the warehouse packs the order *(after: Ann orders 2 kettles)*
+- **When** the order is shipped *(after: the warehouse packs the order)*
+- **Then** Ann gets an order number
+
+<details><summary>Details</summary>
+
+- Test: [`examples/flows/test_order_flow_stubs.py`](../examples/flows/test_order_flow_stubs.py) `test_an_order_is_packed_and_shipped`
+- Stubs: [`examples/flows/mocks/carrier/label_L77_for_1500_g.json`](../examples/flows/mocks/carrier/label_L77_for_1500_g.json), [`examples/flows/mocks/mail/tracking_mailed_to_ann.json`](../examples/flows/mocks/mail/tracking_mailed_to_ann.json), [`examples/flows/mocks/orders/label_saved_and_queued_for_shipping.json`](../examples/flows/mocks/orders/label_saved_and_queued_for_shipping.json), [`examples/flows/mocks/orders/marked_shipped.json`](../examples/flows/mocks/orders/marked_shipped.json), [`examples/flows/mocks/orders/stored_and_queued_for_packing.json`](../examples/flows/mocks/orders/stored_and_queued_for_packing.json), [`examples/flows/mocks/stock/kettles_2_can_be_taken.json`](../examples/flows/mocks/stock/kettles_2_can_be_taken.json)
 
 </details>
 

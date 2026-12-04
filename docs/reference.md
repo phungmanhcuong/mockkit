@@ -11,7 +11,7 @@ allowed ones.
 | `http` | list | HTTP stubs, tried in order |
 | `openapi` | path | Contract for the `http` stubs (relative to the file): stub responses are checked on load, requests at teardown |
 | `description` | string | Free text |
-| `$schema` | string | Ignored; allowed for editors |
+| `$schema` | string | For editors, see [editor help](#editor-help) |
 
 ## AWS stubs (`"aws": [...]`)
 
@@ -26,6 +26,7 @@ allowed ones.
 | `times` | int ≥ 1 | Serve at most N times; with file order this makes sequences |
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
 | `from_document` + `features` | path + list | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`, `GetDocumentTextDetection` built from a .docx or PDF |
+| `remember` | object | Name → path in the request; later stubs use `${name}` ([flows](flows.md#own-stubs)) |
 | `description` | string | Free text |
 
 Use exactly one of `response`, `error`, `from_document`, `response_file`.
@@ -48,7 +49,7 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 | `delay` | number | Seconds before answering (client timeouts) |
 | `fault` | string | `connection_reset` (TCP reset) or `empty_response`: the client sees a connection error |
 | `template` | bool | Fill `{{path.x}}`, `{{query.x}}`, `{{json.a.b}}` from the request; a string that is one placeholder keeps the value's type |
-| `times`, `response_file` + `merge`, `description` | | As for AWS stubs |
+| `times`, `response_file` + `merge`, `remember`, `description` | | As for AWS stubs |
 
 Point your code at `mockkit.url` (from the fixture) through its configuration or environment. Gzip request bodies
 (`Content-Encoding: gzip`) are unpacked before matching.
@@ -60,6 +61,8 @@ Point your code at `mockkit.url` (from the fixture) through its configuration or
 | `{"a": 1}` | the request has `a` equal to 1; other keys are ignored |
 | `[x, y]` | the list has exactly two items matching `x` and `y` |
 | `{"$regex": "^abc"}` | the string matches the pattern (`re.search`) |
+| `{"$json": {...}}` | the string holds JSON that matches |
+| `"${name}"` | equal to what an earlier stub remembered |
 | `{"$exists": false}` | the key is absent (`true`: present) |
 | `true` | `true` only; `1` does not match |
 
@@ -70,8 +73,8 @@ fails with the first difference for each candidate stub.
 
 | Item | Meaning |
 |---|---|
-| `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks |
-| `mockkit` fixture | The active `Kit`: `.url`, `.aws.calls`, `.http.calls`, `.load(file)` |
+| `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
+| `mockkit` fixture | The active `Kit`: `.url`, `.aws.calls`, `.http.calls`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)` |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
 
 ## Python API
@@ -83,6 +86,16 @@ fails with the first difference for each candidate stub.
 | `Kit(*files, base=".", record=False, strict=True)` | Both, from files; `verify()` runs the teardown checks |
 | `MockError` | Raised for every stub problem (subclass of `AssertionError`) |
 
+## Stubs to paste
+
+A call that has no stub fails with one to start from. The request is filled in; text over 400 characters, binary data
+and fields named like secrets become `{"$exists": true}`, random ids become a `$regex`. The answer is left as
+`{"$todo": ...}`, and a stub that still holds `$todo` does not load.
+
+> [!IMPORTANT]
+> Check the request before you paste it: if the code sends something wrong, the printed stub holds the same mistake.
+> Only the printed stub hides secrets; the `params:` line of the error shows the request as sent.
+
 ## CLI
 
 | Command | Does |
@@ -90,3 +103,19 @@ fails with the first difference for each candidate stub.
 | `mockkit check FILE [--spec SPEC]` | AWS stubs against botocore models; HTTP stubs against the contract |
 | `mockkit openapi SPEC -o FILE [--seed N]` | One HTTP stub per operation: the spec's example, else seeded values |
 | `mockkit fake SCHEMA [--pointer P] --count N --cache FILE [--hint H] [--model M] [--refresh]` | Records from OpenAI, cached ([fake data](fake-data.md)) |
+| `mockkit schema` | Print the JSON Schema of mock files |
+
+## Editor help
+
+Editors that read JSON Schema (such as VS Code) suggest keys and mark unknown ones. Save the schema once and name it in
+a mock file, relative to that file:
+
+```bash
+mockkit schema > mocks/mock-file.schema.json
+```
+
+```json
+{"$schema": "./mock-file.schema.json", "aws": []}
+```
+
+The schema covers mockkit's own keys. What goes inside `match` and `response` is checked against botocore on load.
