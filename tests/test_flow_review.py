@@ -365,3 +365,130 @@ def test_r3b_one_client_is_given_the_moto_hook_once(monkeypatch):
         for _ in range(5):
             t.get_item(Key={"pk": "a"})
     assert len(seen) - before <= 1
+
+
+# -- round 4 ----------------------------------------------------------------------------------------------------------
+def test_r4_a_consumer_that_fails_after_a_given_is_the_step_shown(project):  # noqa: F811
+    r = project("""
+def test_f(story):
+    story.given("q", stub=STUB)
+    story.on("pack", "packs", lambda e, c: 1 / 0)
+    story.given("an order was sent", run=lambda: app.send("pack", x=1))
+""")
+    out = r.stdout.str()
+    assert "✅ Given an order was sent" in out and "💥 When packs" in out and "Given failed" not in out
+
+
+def test_r4_an_earlier_error_is_shown_before_a_missing_message(project):  # noqa: F811
+    r = project("""
+def test_f(story):
+    story.delivery = "manual"
+    story.on("pack", "packs", lambda e, c: None)
+    story.when("Ann orders", lambda: 1 / 0)
+    story.deliver("pack")
+""")
+    assert "ZeroDivisionError" in r.stdout.str() and "are waiting" not in r.stdout.str()
+
+
+def test_r4_two_threads_cannot_give_one_name_two_values():
+    import threading
+    import time
+
+    from mockkit import memory
+
+    class Slow(dict):
+        def get(self, *a):
+            v = super().get(*a)
+            time.sleep(0.002)
+            return v
+
+    def bind(mem, gate, errors, text):
+        gate.wait()
+        try:
+            mem.bind({"$regex": "(?P<id>.+)"}, text, "s")
+        except MockError as e:
+            errors.append(e)
+
+    for _ in range(20):
+        mem, gate, errors = memory.Memory(), threading.Barrier(2), []
+        mem.values = Slow()
+        ts = [threading.Thread(target=bind, args=(mem, gate, errors, x)) for x in "ab"]
+        for x in ts:
+            x.start()
+        for x in ts:
+            x.join()
+        assert len(errors) == 1
+
+
+def test_r4_an_expected_error_read_through_value_leaves_the_when_passed(project):  # noqa: F811
+    r = project("""
+def test_f(story):
+    got = story.when("Ann orders", lambda: 1 / 0)
+    with story.then("it is refused"):
+        with pytest.raises(ZeroDivisionError):
+            got.value
+    assert [s.status for s in story.steps] == ["passed", "passed"]
+""")
+    r.assert_outcomes(passed=1)
+
+
+def test_r4_odd_numbers_and_mixed_sets_become_json_text_or_numbers():
+    from decimal import Decimal
+
+    from mockkit.memory import jsonable
+
+    assert jsonable(Decimal("Infinity")) == float("inf")
+    assert sorted(jsonable({1, "a"}), key=str) == [1, "a"]
+    assert jsonable(Decimal("NaN")) != jsonable(Decimal("NaN"))
+
+
+def test_r4_a_given_that_calls_pytest_fail_is_marked(project):  # noqa: F811
+    r = project("""
+def test_f(story):
+    story.given("setup", run=lambda: pytest.fail("boom"))
+""")
+    assert "💥 Given setup" in r.stdout.str() or "❌ Given setup" in r.stdout.str()
+
+
+def test_r4_an_async_run_in_a_given_is_refused(project):  # noqa: F811
+    r = project("""
+async def seed(): pass
+def test_f(story):
+    story.given("setup", run=seed)
+""")
+    assert "run= returned a coroutine" in r.stdout.str()
+
+
+def test_r4_remember_keeps_the_latest_value():
+    stubs = [
+        put(remember={"all": "Item"}),
+        {"service": "dynamodb", "operation": "GetItem", "plain": True, "response": {"Item": "${all}"}},
+    ]
+    with AwsMock(stubs):
+        for v in (1, 2):
+            table().put_item(Item={"pk": "a", "v": v})
+        assert table().get_item(Key={"pk": "a"})["Item"]["v"] == 2
+
+
+def test_r4_moto_buckets_and_topics_start_the_next_step(project):  # noqa: F811
+    r = project("""
+import boto3
+@pytest.mark.parametrize("how", ["after", "at_once"])
+@pytest.mark.mockkit(moto=["s3", "sns", "dynamodb"])
+def test_f(story, mockkit, how):
+    story.delivery = how
+    mockkit.bucket("invoices")
+    arn = mockkit.topic("paid")
+    rows = mockkit.table("rows")
+    def on_upload(event, context):
+        rows.put_item(Item={"pk": event["Records"][0]["s3"]["object"]["key"]})
+        boto3.client("sns", region_name=app.R).publish(TopicArn=arn, Message="paid")
+    got = []
+    story.on("s3:invoices", "the invoice is stored", on_upload)
+    story.on("sns:paid", "the customer is told", lambda e, c: got.append(e["Records"][0]["Sns"]["Message"]))
+    s3 = boto3.client("s3", region_name=app.R)
+    story.when("an invoice is uploaded", s3.put_object, Bucket="invoices", Key="a.pdf", Body=b"x")
+    with story.then("it is stored and the customer is told"):
+        assert rows.get_item(Key={"pk": "a.pdf"})["Item"] and got == ["paid"]
+""")
+    r.assert_outcomes(passed=2)

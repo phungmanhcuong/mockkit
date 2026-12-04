@@ -107,7 +107,7 @@ class Kit:
     def table(
         self, name: str, *items: dict, key: str = "pk", sort: str | None = None, region: str | None = None
     ) -> Any:
-        """With moto: create a DynamoDB table holding these items (string keys)."""
+        """With moto: create a DynamoDB table holding these items; returns the boto3 Table."""
         self._needs_moto("dynamodb")
         from . import moto_backend
 
@@ -129,6 +129,20 @@ class Kit:
         from . import paste
 
         return "\n" + paste.text("http", paste.http_stub(r["method"], r["path"], r["query"], r["json"]))
+
+    def bucket(self, name: str, region: str | None = None) -> str:
+        """With moto: create an S3 bucket and return its name."""
+        self._needs_moto("s3")
+        from . import moto_backend
+
+        return moto_backend.bucket(name, region)
+
+    def topic(self, name: str, region: str | None = None) -> str:
+        """With moto: create an SNS topic and return its ARN."""
+        self._needs_moto("sns")
+        from . import moto_backend
+
+        return moto_backend.topic(name, region)
 
     def _needs_moto(self, service: str) -> None:
         if self._moto is None or service not in self.moto:

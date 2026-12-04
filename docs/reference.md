@@ -74,7 +74,7 @@ fails with the first difference for each candidate stub.
 | Item | Meaning |
 |---|---|
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
-| `mockkit` fixture | The active `Kit`: `.url`, `.aws.calls`, `.http.calls`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)` |
+| `mockkit` fixture | The active `Kit`: `.url`, `.aws.calls`, `.http.calls`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)` |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
 
 ## Python API

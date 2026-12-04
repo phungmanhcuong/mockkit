@@ -92,7 +92,7 @@ class Result(Generic[T]):
         __tracebackhide__ = True
         if self._error is not None:
             self._checked = True
-            if self._story is not None:
+            if self._story is not None and not self._story._in_then:  # a Then blames the When if it lets this out
                 self._story._broke(self)  # the failure belongs to the When that raised it
             raise self._error
         return self._value  # type: ignore[return-value]
@@ -142,6 +142,7 @@ class Story:
         self._stack = threading.local()  # per thread, innermost last: the step a message is sent from
         self._outer: Step | None = None  # the step of the test itself, for messages sent from other threads
         self._groups = itertools.count(1)
+        self._in_then = False
         self._broken: BaseException | None = (
             None  # a consumer's error under "at_once": raised after the sender returned
         )
@@ -172,11 +173,16 @@ class Story:
                 step.entries += self.kit.aws.entries[before[0] :] + self.kit.http.entries[before[1] :]
             if run is not None:
                 with self._inside(step):
-                    run()
-                self._after_when()
-        except Exception as e:
-            self._fail(step, e)
+                    made = run()
+                if inspect.iscoroutine(made):
+                    made.close()
+                    raise TypeError("run= returned a coroutine: pass a plain function")
+        except BaseException as e:
+            if not isinstance(e, _PASS_THROUGH):
+                self._fail(step, e)
             raise
+        if run is not None:
+            self._after_when()
 
     def _load(self, stub: str | dict, name: str) -> str:
         if isinstance(stub, dict):
@@ -261,12 +267,12 @@ class Story:
         __tracebackhide__ = True
         if times < 1:
             raise ValueError(f"times must be at least 1, not {times}")
+        self.check_results()  # an earlier error explains a missing message
         wanted = source if ":" in source else f"sqs:{source}"
         waiting = [(m, c) for m, c in self._pending if c.source == wanted or m.source == wanted]
         count = len({m.group for m, _ in waiting})
         if count != 1:
             raise AssertionError(f"{count} messages from {source!r} are waiting, expected 1{self._waiting()}")
-        self.check_results()
         result: Result[Any] | None = None
         for message, c in waiting:
             self._pending.remove((message, c))
@@ -376,6 +382,7 @@ class Story:
         """An expected outcome, in business words; put plain `assert`s inside the block."""
         __tracebackhide__ = True
         step = self._start("Then", text)
+        self._in_then = True
         try:
             yield
         except BaseException as e:
@@ -392,6 +399,8 @@ class Story:
                 unchecked._checked = True  # shown here as the cause; not raised again at the end
                 e.__cause__ = unchecked._error
             raise
+        finally:
+            self._in_then = False
 
     # -- bookkeeping --------------------------------------------------------------------------------------------
     def _start(self, keyword: str, text: str) -> Step:

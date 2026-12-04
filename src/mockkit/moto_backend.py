@@ -82,3 +82,22 @@ def queue(name: str, region: str | None) -> str:
     with setup():
         url: str = boto3.client("sqs", region_name=region).create_queue(QueueName=name, **extra)["QueueUrl"]
     return url
+
+
+def bucket(name: str, region: str | None) -> str:
+    import boto3
+
+    s3 = boto3.client("s3", region_name=region)
+    place = s3.meta.region_name
+    extra = {} if place == "us-east-1" else {"CreateBucketConfiguration": {"LocationConstraint": place}}
+    with setup():
+        s3.create_bucket(Bucket=name, **extra)
+    return name
+
+
+def topic(name: str, region: str | None) -> str:
+    import boto3
+
+    with setup():
+        arn: str = boto3.client("sns", region_name=region).create_topic(Name=name)["TopicArn"]
+    return arn

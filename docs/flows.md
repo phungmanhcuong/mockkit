@@ -23,6 +23,10 @@ def test_an_order_is_packed_and_shipped(story, mockkit, orders, delivery):
         assert {c["json"]["order_id"] for c in mockkit.http.calls} == {order.value}
 ```
 
+`orders` is a fixture in the same [example file](../examples/flows/test_order_flow.py), which is marked
+`@pytest.mark.mockkit(moto=["dynamodb", "sqs"])`. For `story.given`, `when`, `then` and `Result` (`.value`,
+`.raised(...)`), and where `stub="carrier/label_L77"` is looked up, see [Writing stories](writing-stories.md).
+
 You call only the first step. mockkit takes the messages it sends and runs the next step with them.
 
 ## Contents
@@ -62,7 +66,9 @@ Real queues give no promise about timing, so a flow should work with each of the
 Run one test with several timings through `@pytest.mark.parametrize`, as above. On 15 planted bugs, `after` caught 13
 (moto) and 14 (own stubs); `at_once` caught all 15 with both.
 
-With `"manual"`, `story.deliver(source, times=1)` returns a `Result`, so a Then can check an expected error:
+With `"manual"`, `story.deliver(source, times=1)` takes the one waiting message from that source and hands it over
+`times` times. It returns the last `Result`, so a Then can check an expected error; the message does not wait again.
+`source` is the text you gave to `story.on`. To test a retry, use `times=2`; only the last result is checked.
 
 ```python
 story.delivery = "manual"
@@ -119,8 +125,24 @@ stub fails. Stubs still come first, so a stub with `"times": 1` can throttle one
 > Use stubs for errors in front of moto. A stub that answers a *successful* write hides that write from moto, and later
 > reads will not see it.
 
-`mockkit.table(name, *items, key="pk", sort=None)` creates a table and `mockkit.queue(name)` a queue, and returns its
-URL. Set `AWS_DEFAULT_REGION`, or pass `region=`.
+| Helper | Creates | Returns |
+|---|---|---|
+| `mockkit.table(name, *items, key="pk", sort=None)` | DynamoDB table with these items | boto3 `Table` |
+| `mockkit.queue(name)` | SQS queue | its URL |
+| `mockkit.bucket(name)` | S3 bucket | its name |
+| `mockkit.topic(name)` | SNS topic | its ARN |
+
+Name the service in `moto=[...]` first. Set `AWS_DEFAULT_REGION` to the region your code uses, or pass `region=`.
+
+### HTTP services
+
+Point your code at the local server, `mockkit.url`, as in [conftest.py](../examples/flows/conftest.py), and give it a
+stub file, here `mocks/carrier/label_L77.json`. `mockkit.http.calls` lists the requests that arrived.
+
+```json
+{"http": [{"method": "POST", "path": "/v1/labels", "match": {"json": {"weight_g": 1500}},
+           "status": 201, "json": {"label_id": "L-77"}, "times": 1}]}
+```
 
 ### Own stubs
 
@@ -155,7 +177,12 @@ A stub can remember parts of a request, and later stubs can use them:
 | `"remember": {"order": "Item"}` | Remember a part of the request by its path (`Item.pk`, `json.id`, `MessageBody.id`) |
 | `"${order_id}"` | Use it in a later `match` or response, alone or inside text |
 | `{"$from": "order", "status": "SHIPPED"}` | Use a remembered object with some keys changed |
+| `"/orders/${order_id}"` | Use it in the `path` of an HTTP stub |
 | `{"$json": {...}}` | Match text that holds JSON, so a new field does not break the test |
+
+`"plain": true` writes DynamoDB values as plain JSON. A stub answers any number of calls unless it has `times`. When a
+`remember` runs again, the latest value stays; a named group that would change is an error. `remember` reads JSON text
+on its way, such as an SQS `MessageBody` or an SNS `Message`.
 
 This works between AWS and HTTP stubs in both directions. Using a name before a call has set it fails:
 `needs ${order_id}, which no earlier call has set`. Text such as `"${price}"` stays text when no stub remembers that
@@ -164,7 +191,7 @@ name. Example: [examples/flows](../examples/flows).
 ## Limits
 
 - Each message is handled alone: no batches, no partial batch failures, no dead-letter queue.
-- A handler's error fails the test; AWS would try again. Use `"manual"` to test a retry.
+- A handler's error fails the test, except with `"manual"`, where a Then can check it. AWS would try again.
 - `at_once` is one possible timing. It does not prove the code works for every timing.
 - `at_once` cannot show a handler that runs while the sender is still working in another thread.
 - Async clients cannot use moto here.

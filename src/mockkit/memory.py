@@ -80,13 +80,13 @@ def dig(value: Any, path: str, src: str) -> Any:
 def jsonable(v: Any) -> Any:
     """Numbers remembered from DynamoDB are Decimal; HTTP bodies need plain JSON numbers."""
     if isinstance(v, Decimal):
-        return int(v) if v == v.to_integral_value() else float(v)
+        return int(v) if v.is_finite() and v == v.to_integral_value() else float(v)
     if isinstance(v, dict):
         return {k: jsonable(x) for k, x in v.items()}
     if isinstance(v, (bytes, bytearray)):
         return base64.b64encode(v).decode()
     if isinstance(v, (set, frozenset)):
-        return sorted(map(jsonable, v))
+        return sorted(map(jsonable, v), key=lambda x: (type(x).__name__, x))
     return [jsonable(x) for x in v] if isinstance(v, list) else v
 
 
@@ -140,12 +140,13 @@ class Memory:
             for name, text in (m.groupdict() if m else {}).items():
                 if text is None:
                     continue
-                if self.values.get(name, text) != text:
-                    raise MockError(
-                        f"{src}: {name!r} is already {self.values[name]!r} (from {self.origin[name]}) and would become "
-                        f"{text!r}; stub memory holds one value per name, use moto for several at once"
-                    )
-                self.put(name, text, src)
+                with self._lock:
+                    if self.values.get(name, text) != text:
+                        raise MockError(
+                            f"{src}: {name!r} is already {self.values[name]!r} (from {self.origin[name]}) and would "
+                            f"become {text!r}; stub memory holds one value per name, use moto for several at once"
+                        )
+                    self.put(name, text, src)
         elif isinstance(expected, dict) and set(expected) == {"$json"}:
             try:
                 self.bind(expected["$json"], json.loads(actual), src)

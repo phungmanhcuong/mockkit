@@ -15,10 +15,15 @@ now. Three harmless code changes stay green.
 - `story.delivery`: `after`, `at_once`, `twice`, `manual`; `story.deliver(source)`.
 - Stub memory: `remember`, named groups in `$regex`, `${name}`, `$from`; `$json` matches text that holds JSON.
 - `moto=[...]` on the marker: moto answers calls no stub matches for the services you name (`mockkit[moto]`);
-  `mockkit.table`, `mockkit.queue`.
+  `mockkit.table`, `.queue`, `.bucket`, `.topic`.
 - `story.given(..., run=...)` sets things up with code.
 - A call without a stub prints one to paste; a stub that still holds `$todo` does not load.
 - `mockkit schema`: JSON Schema of mock files for editors.
+
+### Fixed
+- An error inside the HTTP stub server (a `MockError`) could be lost, so a test could pass.
+- One HTTP stub list can be used by several mocks.
+- An expected error read through `result.value` in a Then no longer marks the When as broken.
 
 ## [0.3.0] - 2026-12-03
 

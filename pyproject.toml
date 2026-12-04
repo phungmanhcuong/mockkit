@@ -15,7 +15,7 @@ dependencies = [
 [project.optional-dependencies]
 textract = ["aws-textract-simulator[pdf] @ git+https://github.com/phungmanhcuong/aws-textract-simulator@4c6dda2"]
 
-moto = ["moto[dynamodb,sqs]>=5"]
+moto = ["moto[dynamodb,events,s3,sns,sqs]>=5"]
 
 [project.scripts]
 mockkit = "mockkit.cli:main"

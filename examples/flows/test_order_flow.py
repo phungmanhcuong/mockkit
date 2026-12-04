@@ -11,7 +11,6 @@ ANN = "ann@example.com"
 
 @pytest.fixture
 def orders(mockkit, monkeypatch):
-    monkeypatch.setenv("AWS_DEFAULT_REGION", fulfilment.REGION)
     monkeypatch.setenv("PACK_QUEUE", mockkit.queue("pack"))
     monkeypatch.setenv("SHIP_QUEUE", mockkit.queue("ship"))
     return mockkit.table("orders")
