@@ -281,3 +281,112 @@ def test_numbers_follow_the_order_stubs_were_matched_in():
         kit.http.unmatched.clear()
     answered = [c.seq for c in kit.calls if c.stub == "pay"]
     assert answered == [1]
+
+
+# == review round 4 ================================================================================================
+def test_a_misspelt_remembered_name_fails_instead_of_passing_times_0():
+    with Kit() as kit:
+        kit.load_doc({"http": [{**PAY, "lenient": True}]})
+        requests.post(f"{kit.url}/v1/refunds", json={"id": "1"}, timeout=5)
+        with pytest.raises(MockError, match=r"match needs \$\{oder_id\}, which no call has set yet"):
+            kit.verify("POST /v1/refunds", times=0, match={"json": {"id": "${oder_id}"}})
+
+
+def test_the_hint_lists_only_calls_that_differ():
+    with Kit() as kit:
+        kit.load_doc({"http": [{**PAY, "lenient": True}]})
+        requests.post(f"{kit.url}/v1/refunds", json={"amount": 100}, timeout=5)
+        with pytest.raises(MockError) as err:
+            kit.verify("POST /v1/refunds", times=0, match={"json": {"amount": 100}})
+    assert "#1:" not in str(err.value)
+
+
+def test_in_order_takes_one_call_per_list():
+    with Kit() as kit:
+        kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+        sqs().send_message(QueueUrl=Q, MessageBody="{}")
+        sqs().send_message(QueueUrl=Q, MessageBody="{}")
+        calls = kit.verify("sqs.SendMessage", times=2)
+        with pytest.raises(MockError, match=r"a list in in_order must hold one call; pass calls\[0\]"):
+            kit.in_order(calls)
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_strict_false_still_fails_a_missing_stub_in_another_thread():
+    kit = Kit(strict=False)
+    with pytest.raises(MockError, match="an AWS call had no stub"), kit:
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        t.start()
+        t.join()
+
+
+def test_an_answer_can_raise_a_botocore_error():
+    from botocore.exceptions import ReadTimeoutError
+
+    def slow(r):
+        raise ReadTimeoutError(endpoint_url="https://sqs")
+
+    with Kit() as kit:
+        kit.answer("sqs.SendMessage", slow)
+        with pytest.raises(ReadTimeoutError):
+            sqs().send_message(QueueUrl=Q, MessageBody="{}")
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_threads_are_told_apart_by_id_not_name():
+    kit = Kit()
+    with pytest.raises(MockError, match="an AWS call had no stub"), kit:
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"), name="MainThread")
+        t.start()
+        t.join()
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_settle_0_still_waits_for_an_answer_that_is_running():
+    def slow(r):
+        time.sleep(0.3)
+        raise ValueError("late")
+
+    kit = Kit(settle=0)
+    kit.answer("sqs.SendMessage", slow, lenient=True)
+    t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+    try:
+        with pytest.raises(MockError, match="raised ValueError: late"), kit:
+            t.start()
+            time.sleep(0.05)
+    finally:
+        t.join()
+
+
+@pytest.mark.parametrize(
+    "bad, says",
+    [
+        ({"Payload": {"$json": {"$exists": False}}}, "checks a key"),
+        ({"$exists": False}, "checks a key"),
+        ({"Key": {"S": {"$regex": b"^a"}}}, "`\\$regex` takes text"),
+    ],
+)
+def test_more_wrong_operators_fail_when_the_file_loads(bad, says):
+    with pytest.raises(MockError, match=says):
+        Kit().load_doc({"aws": [{"service": "lambda", "operation": "Invoke", "response": {}, "match": bad}]})
+
+
+def test_numbers_with_json_are_not_a_number_set():
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    with Kit() as kit:
+        kit.load_doc({"aws": [{**put, "match": {"Item": {"n": {"$unordered": [1, {"$json": {"k": 1}}]}}}}]})
+        ddb().put_item(TableName="t", Item={"n": {"L": [{"S": '{"k": 1}'}, {"N": "1"}]}})
+
+
+def test_a_bad_response_file_name_is_a_mock_error():
+    with pytest.raises(MockError, match="`response_file` must be a path"):
+        Kit().load_doc({"aws": [{"service": "s3", "operation": "GetObject", "response_file": 123}]})
+
+
+def test_an_entry_that_fails_a_check_is_left_unchanged(write):
+    write("r.json", {"Body": "x"})
+    stub = {"service": "s3", "operation": "GetObject", "response_file": "r.json", "lenient": "yes"}
+    kit = Kit(base=write("r.json", {"Body": "x"}).parent)
+    with pytest.raises(MockError, match="lenient"):
+        kit.load_doc({"aws": [stub]})
+    assert "response" not in stub

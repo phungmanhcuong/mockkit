@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,7 @@ class Kit:
             raise MockError(f"moto takes a list of services, e.g. moto=[{moto!r}]")
         self.base, self.record, self.strict = Path(base), record, strict
         self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
-        self._thread = ""  # the thread that entered the Kit (the test's thread)
+        self._thread = 0  # id of the thread that entered the Kit (the test's thread)
         self.moto, self._moto = tuple(moto), None
         self.aws = AwsMock(record=record)
         self.aws.moto = self.moto
@@ -94,7 +95,7 @@ class Kit:
             raise MockError("record mode writes one file; load exactly one mock file per recorded test")
         import threading
 
-        self._thread = threading.current_thread().name
+        self._thread = threading.get_ident()
         if self.moto:
             from . import moto_backend
 
@@ -110,13 +111,17 @@ class Kit:
         return self
 
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
-        if exc_type is None and self.strict and not self.record:
-            self._wait_for_unused()  # with the mocks still on: a late call from a thread must not reach AWS
         try:
-            self.aws.__exit__(exc_type, *rest)
-            self._stop_moto()
+            if exc_type is None and not self.record:
+                self._wait_for_unused()  # with the mocks still on: a late call from a thread must not reach AWS
         finally:
-            self.http.stop()  # first: a request still being handled ends, and its error is kept
+            try:
+                self.aws.__exit__(exc_type, *rest)
+            finally:
+                try:
+                    self._stop_moto()
+                finally:
+                    self.http.stop()  # a request still being handled ends, and its error is kept
         if exc_type is None:  # a failing test keeps its own error
             self.http.raise_handler_errors()
         if self.record:
@@ -125,6 +130,10 @@ class Kit:
             return
         if exc_type is None and self.strict:
             self._end_checks()
+        elif exc_type is None:  # strict=False skips unused stubs, never an error another thread hid
+            problems = self._thread_errors()
+            if problems:
+                raise MockError("\n".join(problems))
 
     def _stop_moto(self) -> None:
         if self._moto is not None:
@@ -242,21 +251,26 @@ class Kit:
             self._end_checks()
             return []
         select, label, near = self._selector(target, stub, match, plain)
-        return self.log.verify(select, label, times, at_least, at_most, timeout, after, near)
+        got = self.log.verify(select, label, times, at_least, at_most, timeout, after, near)
+        near([])  # a remembered name still unset fails even when the count looked right (times=0)
+        return got
 
     def in_order(self, *steps: str | Call | list[Call]) -> None:
         """The calls happened in this order (Mockito's inOrder). A step is a target, or a call that verify returned.
         A target that matches several calls fails: pass the call you mean, so a convenient later call cannot
         make a wrong order pass."""
         picked: list[tuple[str, list[Call]]] = []
+        snapshot = self.log.calls  # one view of the calls for every step
         for s in steps:
             if isinstance(s, Call):
                 picked.append((repr(s), [s]))
             elif isinstance(s, list) and all(isinstance(c, Call) for c in s):
-                picked.append((", ".join(map(repr, s)) or "[]", list(s)))
+                if len(s) != 1:
+                    raise MockError(f"a list in in_order must hold one call; pass calls[0], got {len(s)} calls")
+                picked.append((repr(s[0]), list(s)))
             elif isinstance(s, str):
                 select, label, _ = self._selector(s, None, None, False)
-                picked.append((label, [c for c in self.log.calls if select(c)]))
+                picked.append((label, [c for c in snapshot if select(c)]))
             else:
                 raise MockError(f"in_order takes targets or calls from verify, got {s!r}")
         self.log.in_order(picked)
@@ -295,7 +309,15 @@ class Kit:
                 if entry is None:
                     raise MockError(f"{label}: plain= is for AWS calls (DynamoDB values as plain JSON)")
                 name = f"{entry['service']}.{entry['operation']}"
-        from .memory import Unset
+        from .memory import REF, Unset
+
+        unknown = sorted(set(REF.findall(json.dumps(match))) - self.memory.names) if match is not None else []
+        if unknown:  # a misspelt name would be compared as plain text, and times=0 would pass
+            remembered = ", ".join(sorted(self.memory.names)) or "none"
+            raise MockError(
+                f"{label}: match needs ${{{unknown[0]}}}, which no call has set yet "
+                f"(no stub remembers it; known: {remembered})"
+            )
 
         def wanted() -> Any:
             """The match with remembered values put in, at the time of asking: a value another thread sets
@@ -322,9 +344,9 @@ class Kit:
                 return ""
             try:
                 want = wanted()
-            except Unset as unset:
-                return f"  match needs ${{{unset}}}, which no call has set yet"
-            close = [c for c in calls if all(t(c) for t in tests[:-1])]
+            except Unset as unset:  # never a pass: a misspelt name must not make times=0 true
+                raise MockError(f"{label}: match needs ${{{unset}}}, which no call has set yet") from None
+            close = [c for c in calls if all(t(c) for t in tests[:-1]) and not self._fits(c, want)]
             return "\n".join(f"  #{c.seq}: {self._why(c, want, mismatch)}" for c in close[:5])
 
         return (lambda c: all(t(c) for t in tests)), label, near
@@ -363,11 +385,10 @@ class Kit:
         for r, why in unmatched:
             lines.append(f"{r['method']} {r['path']} (#{seq.get(id(r), '?')}): no stub answered")
             lines += why
-        for t, target, kind, text in errors:
-            if t != self._thread:
-                lines.append(
-                    f"{target} had no stub (in thread {t})" if kind == "no stub" else f"{text} (in thread {t})"
-                )
+        for (ident, name), target, kind, text in errors:
+            if ident != self._thread:
+                said = f"{target} had no stub" if kind == "no stub" else text
+                lines.append(f"{said} (in thread {name})")
         return "\n".join(lines)
 
     def _wait_for_unused(self) -> None:
@@ -376,9 +397,12 @@ class Kit:
         not wait at all."""
         import time
 
-        end = time.monotonic() + self.settle
+        start = time.monotonic()
+        while self.aws.busy and time.monotonic() < start + max(self.settle, 1.0):
+            time.sleep(0.01)  # an answer function still running in another thread: wait even with settle=0
+        end = start + (self.settle if self.strict else 0.0)
         while time.monotonic() < end:
-            if self.aws.busy:  # an answer function still running in another thread
+            if self.aws.busy:
                 time.sleep(0.01)
                 continue
             seen = len(self.log.calls)
@@ -386,14 +410,18 @@ class Kit:
                 return
             self.log.wait_for_more(seen, end - time.monotonic())
 
-    def _end_checks(self) -> None:
-        problems = [
-            f"an AWS call had no stub (in thread {thread}): {text}"
-            if kind == "no stub"
-            else f"{text} (in thread {thread})"
-            for thread, _, kind, text in self.aws.errors
-            if thread != self._thread  # the test's own thread saw the error; another thread's died unseen
+    def _thread_errors(self) -> list[str]:
+        """Errors in other threads: the test's own thread saw its errors; another thread's died unseen."""
+        with self.aws._lock:
+            errors = list(self.aws.errors)
+        return [
+            f"an AWS call had no stub (in thread {name}): {text}" if kind == "no stub" else f"{text} (in thread {name})"
+            for (ident, name), _, kind, text in errors
+            if ident != self._thread
         ]
+
+    def _end_checks(self) -> None:
+        problems = self._thread_errors()
         problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
         problems += [
             f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}"

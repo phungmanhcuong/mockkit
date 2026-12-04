@@ -122,6 +122,8 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     times = e.get("times")
     if times is not None and (isinstance(times, bool) or not isinstance(times, int) or times < 1):
         raise MockError(f"{src}: `times` must be a positive integer (an upper bound), got {times!r}")
+    if "response_file" in e and not isinstance(e["response_file"], str):
+        raise MockError(f"{src}: `response_file` must be a path, got {e['response_file']!r}")
     if "response_file" in e:
         rf = "response" if section == "aws" else "json"
         try:
@@ -153,7 +155,14 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
                 raise MockError(f'{src}: `$unordered` takes a list, e.g. {{"$unordered": ["a", "b"]}}; got {v!r}')
             check_operators(v["$unordered"], src, True)
             return
+        if set(v) == {"$exists"}:
+            raise MockError(f'{src}: `$exists` checks a key; put it under one, e.g. {{"Item": {{"$exists": true}}}}')
+        if set(v) == {"$json"}:
+            check_operators(v["$json"], src, unordered)
+            return
         if set(v) == {"$regex"}:
+            if not isinstance(v["$regex"], str):
+                raise MockError(f"{src}: `$regex` takes text, got {v['$regex']!r}")
             try:
                 pattern = re.compile(v["$regex"])
             except (re.error, TypeError) as err:

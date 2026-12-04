@@ -32,7 +32,9 @@ below say what your code must have sent.
 ## The example
 
 A refund service ([examples/mockito](../examples/mockito)) reads the order, saves a pending refund, calls the
-payment service, marks the refund done, and sends an audit message from a background thread.
+payment service, marks the refund done, and sends an audit message from a background thread. Its
+[conftest.py](../examples/mockito/conftest.py) points the payment URL at `mockkit.url`, the local server that answers
+the HTTP stubs.
 
 <!-- function: examples/mockito/test_refunds.py::test_a_refund_is_saved_then_paid_once -->
 ```python
@@ -67,10 +69,16 @@ assert calls[0].request["json"]["amount"] == 3000
 
 - A target is `"service.Operation"` for AWS or `"METHOD /path"` for HTTP. A path can use placeholders:
   `"GET /v1/refunds/{id}"`.
-- A typo fails at once (`dynamodb.PutItm: did you mean ['PutItem']?`), so `times=0` cannot pass by mistake.
+- A misspelt AWS name fails at once (`dynamodb.PutItm: did you mean ['PutItem']?`), and so does a misspelt
+  `${name}`. A misspelt HTTP path cannot be caught this way: `verify("POST /v1/refnds", times=0)` passes. Copy the
+  path from your stub.
 - `match` uses the [stub match language](reference.md#matching). For AWS, add `plain=True` to write DynamoDB values
   as plain JSON.
-- `verify` returns the matching calls, oldest first. Each has `.seq`, `.target`, `.stub` and `.request`.
+- `${refund_id}` is a value an earlier stub remembered, here from a named group in the stub's `$regex`
+  (`(?P<refund_id>...)`; see [stub memory](flows.md#remember-what-earlier-steps-saved)).
+- `verify` returns the matching calls, oldest first. Each has `.seq`, `.target`, `.stub` and `.request`. For AWS,
+  `.request` holds the parameters with typed DynamoDB values (`{"S": "o-1"}`). For HTTP, it holds `method`, `path`,
+  `query`, `json`, `headers` (names in lower case) and `body`.
 - `mockkit.calls` lists every AWS and HTTP call of the test, numbered in the order they happened.
 
 A failure lists every call:
@@ -103,11 +111,13 @@ Code often sends a message from a background thread after the function has retur
   counted too. `timeout` alone stops waiting at the first call.
 - **Never:** `verify(..., times=0, after=0.5)`. `timeout` cannot prove "never", so mockkit refuses
   `times=0` with only `timeout`.
-- **No stub in another thread:** that call raises an error inside the thread, where your test cannot see it. In
-  0.4 the test passed with a warning; now it fails at the end and names the thread.
-- **The end check waits:** while a stub is still unused at the end of the test, mockkit waits up to 1 second for
-  a late call before it fails. A test whose stubs are all used does not wait. Change the time with the ini setting
-  `mockkit_settle` or `Kit(settle=...)`.
+- **No AWS stub in another thread:** that call raises an error inside the thread, where your test cannot see it.
+  In 0.4 the test passed with a warning; now it fails at the end and names the thread, even with `strict=False`.
+  An HTTP call with no stub, from any thread, gets a 501 answer and fails the test at the end (unless
+  `strict=False`).
+- **The end check waits:** while a stub that is not `lenient` is still unused at the end of the test, mockkit waits
+  up to 1 second for a late call before it fails. A test whose stubs are all used does not wait. Change the time
+  with the ini setting `mockkit_settle`.
 
 > [!WARNING]
 > A thread that is still running after the test ends calls the real service, because the mocks are gone by then.
@@ -120,9 +130,12 @@ Code often sends a message from a background thread after the function has retur
 ```
 
 The request must hold the same items, in any order: no item missing, none extra. Items can be matchers, such as
-`{"$regex": "^r-"}`; mockkit pairs every item with exactly one request item. With `"plain": true`, a list of strings
-means a DynamoDB string set (`SS`) and a list of numbers a number set (`NS`): sets are the only DynamoDB values
-without an order.
+`{"$regex": "^r-"}`; mockkit pairs every item with exactly one request item. `$unordered` works anywhere in a
+`match`: AWS parameters, DynamoDB lists (`{"L": {"$unordered": [...]}}`) and HTTP JSON bodies.
+
+With `"plain": true`, an `$unordered` list of strings means a DynamoDB string set (`SS`) and a list of numbers a
+number set (`NS`), because sets are the only DynamoDB values without an order. For a list (`L`) in any order, write
+it typed: `{"L": {"$unordered": [{"S": "a"}, {"S": "b"}]}}`.
 
 ## lenient and name
 
@@ -147,12 +160,16 @@ def test_one_function_answers_every_order(mockkit):
 
 Four stubs (12 lines of JSON) become one function.
 
-- The function gets a copy of the request: plain JSON with `plain=True`, typed DynamoDB values without it.
+- `plain=True` works both ways: the function gets the request as plain JSON and returns plain JSON. Without it,
+  both use typed DynamoDB values.
 - What it returns is checked against the botocore shape, like a stub's response.
-- `match`, `times`, `lenient` and `name` work as in a stub. Stubs and answers are tried in the order you add them.
+- `match`, `times`, `lenient` and `name` work as in a stub.
+- The first stub that matches answers. Stubs from the `@pytest.mark.mockkit` files come before an `answer` added in
+  the test, so an `answer` does not replace a stub for the same call (in Mockito the last stubbing wins).
+- To answer with an AWS error, raise it: `raise ClientError(...)` reaches your code as it would from AWS.
 - An error in the function names it: `answer dynamodb.GetItem raised KeyError: 'o-9'`.
 - Keep it simple and free of state. To read back what the code wrote, use [moto](flows.md#moto).
-- For HTTP, use a stub with `"template": true`.
+- For HTTP, use a stub with [`"template": true`](reference.md#http-stubs-http-).
 
 ## When a test fails
 
@@ -176,4 +193,4 @@ with no stub in other threads. It is printed even with `--show-capture=no`.
 | `spy()` on a real HTTP service | it could send real payments from a test; moto answers AWS calls no stub matches |
 | Skipping import-time code | boto3 clients made at import time are already answered |
 | `when(...).thenReturn(...)` in Python | the JSON stubs do this; `answer` covers computed answers |
-| `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it; strict stubs already fail unknown calls |
+| `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it. A call with no stub already fails the test; a second call to a stub without `times` does not, so use `verify` for counts that matter |
