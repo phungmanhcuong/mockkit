@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Iterator
+import os
+from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -36,8 +37,88 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default="1.0",
     )
     parser.addini(
+        "mockkit_offline",
+        "fake AWS keys for the whole run, no AWS profile, and any real AWS call refused (local endpoints pass)",
+        type="bool",
+        default=False,
+    )
+    parser.addini(
         "mockkit_mocks_dir", "folder, next to the test, that story stub names are looked up in", default="mocks"
     )
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_load_initial_conftests(early_config: pytest.Config, parser: pytest.Parser, args: list[str]) -> None:
+    """mockkit_offline starts here, before the root conftest.py is imported, so a client made (or a call sent) while
+    a conftest or an app module is imported is covered too."""
+    if early_config.getini("mockkit_offline") and not getattr(
+        early_config.known_args_namespace, "mockkit_record", False
+    ):
+        early_config.stash[_UNDO] = _offline()
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    undo = config.stash.get(_UNDO, None)
+    if undo is not None:
+        undo()
+        del config.stash[_UNDO]
+
+
+# environment variables through which boto3 could find real credentials or a real account
+_REAL = (
+    "AWS_PROFILE",
+    "AWS_DEFAULT_PROFILE",
+    "AWS_SESSION_TOKEN",
+    "AWS_SECURITY_TOKEN",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_ROLE_ARN",
+)
+
+
+def _offline() -> Callable[[], None]:
+    """Fake keys, no profile or other credential source, and botocore refuses to send to any host that is not
+    local. Returns the function that puts everything back."""
+    import os
+    from urllib.parse import urlsplit
+
+    import botocore.endpoint
+
+    saved = {k: os.environ.get(k) for k in (*_REAL, *_FAKE, "AWS_DEFAULT_REGION")}
+    for k in _REAL:
+        os.environ.pop(k, None)
+    os.environ.update(_FAKE)
+    os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
+    real = botocore.endpoint.Endpoint._send
+
+    def _send(self: Any, request: Any) -> Any:
+        if (urlsplit(request.url).hostname or "") not in ("localhost", "127.0.0.1", "::1"):
+            raise RuntimeError(f"mockkit_offline: a real AWS call was refused: {request.method} {request.url}")
+        return real(self, request)
+
+    botocore.endpoint.Endpoint._send = _send
+
+    def undo() -> None:
+        botocore.endpoint.Endpoint._send = real
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    return undo
+
+
+_FAKE = {
+    "AWS_ACCESS_KEY_ID": "testing",
+    "AWS_SECRET_ACCESS_KEY": "testing",
+    "AWS_EC2_METADATA_DISABLED": "true",
+    "AWS_CONFIG_FILE": os.devnull,  # a profile named in code (Session(profile_name=...)) is not found
+    "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+}
+_UNDO = pytest.StashKey[Callable[[], None]]()
 
 
 def pytest_configure(config: pytest.Config) -> None:

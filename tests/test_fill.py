@@ -257,3 +257,105 @@ def test_fill_without_a_mock_file_says_so(fill_project):
     run, _ = fill_project
     out = run("@pytest.mark.mockkit\ndef test_it():\n    fill_app.get('a')\n", "--mockkit-fill")
     assert "--mockkit-fill needs a mock file in the marker" in out.stdout.str()
+
+
+# -- mockkit_offline --------------------------------------------------------------------------------------------------
+NOWHERE = "http://192.0.2.1"  # a reserved test address: even a call that got through would reach nothing
+
+
+@pytest.fixture
+def offline(pytester, monkeypatch):
+    monkeypatch.setenv("AWS_ENDPOINT_URL", NOWHERE)
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    monkeypatch.setenv("AWS_PROFILE", "prod")
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+
+    def run(body, *args, ini="mockkit_offline = true", conftest=None):
+        pytester.makeini(f"[pytest]\n{ini}\n")
+        if conftest:
+            pytester.makeconftest(conftest)
+        pytester.makepyfile(test_it="import os, boto3, botocore, pytest\n" + body)
+        return pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider", *args)
+
+    return run
+
+
+REFUSE = """
+def test_it():
+    with pytest.raises(RuntimeError, match="mockkit_offline: a real AWS call was refused: POST http://192.0.2.1"):
+        boto3.client("sqs", region_name="ap-southeast-1").list_queues()
+"""
+
+
+def test_offline_refuses_a_real_aws_call(offline):
+    offline(REFUSE).assert_outcomes(passed=1)
+
+
+def test_offline_uses_fake_keys_and_no_profile(offline):
+    body = """
+def test_it():
+    assert os.environ["AWS_ACCESS_KEY_ID"] == "testing" and "AWS_PROFILE" not in os.environ
+    with pytest.raises(botocore.exceptions.ProfileNotFound):
+        boto3.Session(profile_name="prod").client("s3")
+"""
+    offline(body).assert_outcomes(passed=1)
+
+
+def test_offline_covers_a_call_made_when_the_root_conftest_is_imported(offline):
+    conftest = """
+import boto3
+try:
+    boto3.client("sqs", region_name="ap-southeast-1").list_queues()
+    WHAT = "sent"
+except Exception as e:
+    WHAT = str(e)
+"""
+    body = """
+def test_it():
+    import conftest
+    assert conftest.WHAT.startswith("mockkit_offline: a real AWS call was refused"), conftest.WHAT
+"""
+    offline(body, conftest=conftest).assert_outcomes(passed=1)
+
+
+def test_offline_lets_a_local_endpoint_through(offline, monkeypatch):
+    monkeypatch.setenv("AWS_ENDPOINT_URL", "http://127.0.0.1:9")  # LocalStack or moto server style: nothing listens
+    body = """
+def test_it():
+    with pytest.raises(botocore.exceptions.EndpointConnectionError):
+        boto3.client("sqs", region_name="ap-southeast-1").list_queues()
+"""
+    offline(body).assert_outcomes(passed=1)
+
+
+def test_offline_keeps_moto_working(offline, monkeypatch):
+    pytest.importorskip("moto")
+    monkeypatch.delenv("AWS_ENDPOINT_URL")  # moto answers calls to AWS's own addresses; the guard refuses any it misses
+    body = """
+@pytest.mark.mockkit(moto=["sqs"])
+def test_it(mockkit):
+    url = mockkit.queue("jobs")
+    boto3.client("sqs", region_name="ap-southeast-1").send_message(QueueUrl=url, MessageBody="x")
+"""
+    offline(body).assert_outcomes(passed=1)
+
+
+def test_offline_is_off_by_default_and_with_record(offline):
+    off = """
+def test_it():
+    assert os.environ.get("AWS_PROFILE") == "prod"
+"""
+    offline(off, ini="").assert_outcomes(passed=1)
+    offline(off, "--mockkit-record").assert_outcomes(passed=1)
+
+
+def test_offline_puts_everything_back_after_the_run(offline):
+    import os
+
+    import botocore.endpoint
+
+    send = botocore.endpoint.Endpoint._send
+    offline(REFUSE).assert_outcomes(passed=1)
+    assert botocore.endpoint.Endpoint._send is send
+    assert os.environ["AWS_PROFILE"] == "prod" and "AWS_ACCESS_KEY_ID" not in os.environ
