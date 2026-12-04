@@ -1,6 +1,7 @@
 """The docs must not drift from the code: links resolve, quoted code equals the files it shows, quoted messages come
 from real runs, and generated pages equal what tools/gen_docs.py produces now."""
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -54,7 +55,7 @@ def test_readme_code_blocks_equal_the_files_they_show():
             assert code == gen_docs.functions(ROOT / file)[name], ref
 
 
-@pytest.mark.parametrize("page", ["docs/flows.md", "docs/mockito.md"])
+@pytest.mark.parametrize("page", ["docs/flows.md", "docs/mockito.md", "docs/setup.md"])
 def test_guides_show_the_real_examples(page):
     quoted = re.findall(r"<!-- function: ([^ ]+) -->\n```python\n(.*?)\n```", (ROOT / page).read_text(), re.S)
     assert quoted
@@ -126,3 +127,33 @@ def test_living_document_matches_the_story_examples():
         )
     finally:
         fresh.unlink(missing_ok=True)
+
+
+def _setup_project(pytester, monkeypatch):
+    """examples/setup copied as a project of its own: its pytest.ini (mockkit_offline) is the only setup."""
+    import shutil
+
+    shutil.copytree(ROOT / "examples/setup", pytester.path, dirs_exist_ok=True)
+    monkeypatch.syspath_prepend(pytester.path)
+    for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("AWS_PROFILE", "prod")  # offline removes it; a real profile is never used
+    for name in ("worker", "shipping", "test_worker", "test_shipping"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+
+def test_the_setup_example_passes_with_only_its_ini(pytester, monkeypatch):
+    _setup_project(pytester, monkeypatch)
+    pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=2)
+
+
+def test_the_setup_guide_first_fill_run_is_real(pytester, monkeypatch):
+    _setup_project(pytester, monkeypatch)
+    for f in (pytester.path / "mocks").iterdir():
+        f.unlink()
+    out = pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill", "-k", "one_job")
+    out.assert_outcomes(failed=1)
+    assert "added 1 stub to mocks/one_job.json (1 $todo left)" in out.stdout.str()
+    (stub,) = json.loads((pytester.path / "mocks/one_job.json").read_text())["aws"]
+    assert stub["operation"] == "ReceiveMessage"
+    assert "Messages[{MessageId, ReceiptHandle" in stub["response"]["$todo"]

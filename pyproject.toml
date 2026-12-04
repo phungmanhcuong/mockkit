@@ -1,6 +1,6 @@
 [project]
 name = "mockkit"
-version = "0.5.0"
+version = "0.6.0"
 description = "JSON-file mocks for boto3 (DynamoDB, Lambda, OpenSearch, Textract, any service) and HTTP APIs; OpenAPI and OpenAI generated data"
 requires-python = ">=3.10"
 license = "Apache-2.0"

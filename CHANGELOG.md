@@ -3,6 +3,26 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-04
+
+Easier test setup. We set up three small apps from an empty folder to a passing test. With 0.5 that took 221 lines
+written or pasted by hand; with 0.6 it took 70 ([guide](docs/setup.md)).
+
+### Added
+- `--mockkit-fill`: at the end of each test, mockkit writes a stub for every call that had none into the test's mock
+  file, and creates the file if needed. You fill in the answers. Stubs already in the file are never changed, a
+  stub that still holds `$todo` never lets a test pass, and parallel workers that share a file take turns.
+- ini `mockkit_offline = true`: fake AWS keys, no AWS profile, and any real AWS call is refused. It replaces the
+  conftest every project copied, and it starts before the root `conftest.py` is imported.
+- `env={...}` on the marker: environment variables for the test; `{url}` is replaced with mockkit's HTTP server.
+- A hint when HTTP stubs were never used and the code never used mockkit's server address.
+
+### Changed
+- Suggested stubs: timestamps become a pattern, so the next run still matches, and JSON text becomes `{"$json": ...}`.
+  The `$todo` lists the answer's field names.
+- A failed test shows the stub to paste for an HTTP call nothing answered. Before, it was shown only when the test
+  otherwise passed.
+
 ## [0.5.0] - 2026-12-04
 
 Checks borrowed from Mockito. We planted 10 bugs in a refund service and made 3 harmless changes. A careful 0.4 test

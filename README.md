@@ -35,7 +35,7 @@ and no network.
 | 💥 **Faults and templates** | Connection resets, timeouts, and responses that echo the request |
 | 📖 **Tests as documentation** | `story.given / when / then` in plain pytest; the suite writes a [living document](docs/stories.md) |
 | 🔗 **Whole flows** | Place → pack → ship in one test; messages arrive late, at once or twice; a broken link is [named](docs/flows.md) |
-| 📋 **Stubs to paste** | A call without a stub prints one: the request is filled in, secrets are hidden |
+| 📋 **Stubs written for you** | `pytest --mockkit-fill` writes a stub for each call that has none; you type only the answers ([setup](docs/setup.md)) |
 | 🔍 **Mockito-style checks** | `verify("POST /v1/refunds")`, `in_order(...)`, waits for calls from other threads, [and more](docs/mockito.md) |
 
 ## Installation
@@ -153,6 +153,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 | Guide | What is in it |
 |---|---|
 | [Getting started](docs/getting-started.md) | Install, first test, project layout |
+| [Setting up a test quickly](docs/setup.md) | One ini line instead of a conftest; mockkit writes the stub files, you fill in the answers |
 | [Testing a whole flow](docs/flows.md) | Steps that depend on each other: messages, timing, memory, moto |
 | [Coming from Mockito](docs/mockito.md) | How often and in what order calls happened; lists in any order; answer functions |
 | [Writing stories](docs/writing-stories.md) | Given / When / Then tests and the living document |

@@ -79,6 +79,9 @@ fails with the first difference for each candidate stub.
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)` |
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
+| `env={"PAY_URL": "{url}"}` on the marker | Environment variables for the test; `{url}` is replaced with the HTTP server's address. The closest marker wins; the old values come back after the test |
+| ini `mockkit_offline` | `true`: fake AWS keys, no AWS profile or other credential source, and any AWS call to a host that is not local is refused, from before the root `conftest.py` is imported. Off with `--mockkit-record` |
+| `--mockkit-fill` | At the end of each test, write a stub to start from for every call no stub answered into the test's first mock file (created if missing). Stubs already there are never changed; see [setup](setup.md) |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
 
 ## Python API
@@ -97,8 +100,9 @@ fails with the first difference for each candidate stub.
 ## Stubs to paste
 
 A call that has no stub fails with one to start from. The request is filled in; text over 400 characters, binary data
-and fields named like secrets become `{"$exists": true}`, random ids become a `$regex`. The answer is left as
-`{"$todo": ...}`, and a stub that still holds `$todo` does not load.
+and fields named like secrets become `{"$exists": true}`, random ids and timestamps become a `$regex`, and JSON text becomes
+`{"$json": ...}`. The answer is left as `{"$todo": ...}`, which lists the answer's field names, and a stub that still
+holds `$todo` does not load. A failed test shows the stub for an HTTP call nothing answered under the traceback.
 
 > [!IMPORTANT]
 > Check the request before you paste it: if the code sends something wrong, the printed stub holds the same mistake.

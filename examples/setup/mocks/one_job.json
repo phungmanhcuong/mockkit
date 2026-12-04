@@ -1,0 +1,68 @@
+{
+  "aws": [
+    {
+      "service": "sqs",
+      "operation": "ReceiveMessage",
+      "match": {
+        "QueueUrl": {
+          "$regex": "^https://sqs\\.ap\\-southeast\\-1\\.amazonaws\\.com/[0-9a-f]{12}/jobs$"
+        },
+        "MaxNumberOfMessages": 1
+      },
+      "response": {
+        "Messages": [
+          {
+            "MessageId": "m-1",
+            "ReceiptHandle": "rh-1",
+            "Body": "{\"id\": \"j-1\", \"key\": \"a.txt\"}"
+          }
+        ]
+      }
+    },
+    {
+      "service": "s3",
+      "operation": "GetObject",
+      "match": {
+        "Bucket": "in",
+        "Key": "a.txt"
+      },
+      "response": {
+        "Body": "hello"
+      }
+    },
+    {
+      "service": "s3",
+      "operation": "PutObject",
+      "match": {
+        "Bucket": "out",
+        "Key": "a.txt",
+        "Body": "SEVMTE8="
+      },
+      "response": {}
+    },
+    {
+      "service": "dynamodb",
+      "operation": "PutItem",
+      "match": {
+        "TableName": "jobs",
+        "Item": {
+          "pk": "j-1",
+          "state": "done",
+          "size": 5
+        }
+      },
+      "plain": true,
+      "response": {}
+    },
+    {
+      "service": "sqs",
+      "operation": "DeleteMessage",
+      "match": {
+        "QueueUrl": {
+          "$regex": "^https://sqs\\.ap\\-southeast\\-1\\.amazonaws\\.com/[0-9a-f]{12}/jobs$"
+        },
+        "ReceiptHandle": "rh-1"
+      }
+    }
+  ]
+}

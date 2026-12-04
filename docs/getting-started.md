@@ -13,26 +13,22 @@ registers itself; there is nothing to configure.
 
 ```text
 tests/
-├── conftest.py            # fake AWS credentials and the env vars your code reads
+├── pytest.ini             # one line: mockkit_offline = true
 ├── mocks/                 # one JSON file per scenario, named after the behaviour
 │   ├── order_found.json
 │   └── payment_declined.json
 └── test_orders.py
 ```
 
-A minimal `conftest.py`, so a unit test can never reach a real account:
+`pytest.ini` (or `[tool.pytest.ini_options]` in `pyproject.toml`):
 
-```python
-import pytest
-
-
-@pytest.fixture(autouse=True)
-def aws_env(monkeypatch):
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-southeast-1")
-    monkeypatch.delenv("AWS_PROFILE", raising=False)
+```ini
+[pytest]
+mockkit_offline = true
 ```
+
+This gives every test fake AWS keys and no AWS profile, and refuses any real AWS call, so a unit test can never
+reach a real account. Environment variables your code reads go on the marker: `env={"ORDERS_TABLE": "orders"}`.
 
 ## 3. Write the first stub and test
 
@@ -80,6 +76,8 @@ needs the HTTP server's URL (`mockkit.url`) or the call log (`mockkit.aws.calls`
 > contract violations), for files shared by several tests. Load-time checks always run.
 
 ## Next
+
+- Let mockkit write the stubs for you: [setting up a test quickly](setup.md) (`pytest --mockkit-fill`).
 
 - Copy a recipe from the [cookbook](cookbook.md).
 - Look up a key in the [reference](reference.md).
