@@ -517,7 +517,17 @@ def _answer_one(
         ""
         if near
         else "\n"
-        + paste.text("aws", paste.aws_stub(service, op, request, model.input_shape, model.output_shape is not None))
+        + paste.text(
+            "aws",
+            paste.aws_stub(
+                service,
+                op,
+                request,
+                model.input_shape,
+                model.output_shape is not None,
+                paste.field_names(model.output_shape),
+            ),
+        )
     )
     others = sorted({f"{e['service']}.{e['operation']}" for m in active for e in m.entries} - {f"{service}.{op}"})
     text = (

@@ -471,6 +471,7 @@ class Kit:
         for r, why in unmatched:
             lines.append(f"{r['method']} {r['path']} (#{seq.get(id(r), '?')}): no stub answered")
             lines += why
+            lines += self._paste(r).strip().splitlines()  # empty when a stub for this route exists: `why` says why
         for (ident, name), target, kind, text in errors:
             if ident != self._thread or kind == "answer":
                 said = f"{target} had no stub" if kind == "no stub" else text
