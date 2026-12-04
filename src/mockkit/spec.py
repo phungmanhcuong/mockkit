@@ -150,6 +150,9 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
     """Match operators that can be checked before any call: `$unordered` takes a list, and a `$regex` inside it
     cannot remember named groups (which item pairs with which is not fixed, so the value would be a guess)."""
     if isinstance(v, dict):
+        ops = [k for k in v if k in ("$regex", "$json", "$exists", "$unordered")]
+        if ops and len(v) > 1:
+            raise MockError(f"{src}: `{ops[0]}` stands alone in its object; got {v!r}")
         if "$unordered" in v:
             if set(v) != {"$unordered"} or not isinstance(v["$unordered"], list):
                 raise MockError(f'{src}: `$unordered` takes a list, e.g. {{"$unordered": ["a", "b"]}}; got {v!r}')
@@ -230,6 +233,8 @@ def matches(expected: Any, actual: Any) -> bool:
         return matches(expected["$json"], read_json(actual))
     if isinstance(expected, dict) and set(expected) == {"$unordered"}:
         return isinstance(actual, list) and pairing(expected["$unordered"], actual) == ([], [])
+    if isinstance(expected, dict) and set(expected) == {"$either"}:  # internal: plain $unordered, set or list
+        return any(matches(option, actual) for option in expected["$either"])
     if isinstance(expected, dict) and set(expected) == {"$regex"}:
         return isinstance(actual, str) and re.search(expected["$regex"], actual) is not None
     if isinstance(expected, dict):

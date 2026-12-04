@@ -70,7 +70,7 @@ class CallLog:
     # -- verify -------------------------------------------------------------------------------------------------
     def verify(
         self,
-        select: Callable[[Call], bool],
+        select: Callable[[], Callable[[Call], bool]],
         label: str,
         times: int | None,
         at_least: int | None,
@@ -79,28 +79,37 @@ class CallLog:
         after: float | None,
         near: Callable[[list[Call]], str],
     ) -> list[Call]:
-        given = [k for k, v in (("times", times), ("at_least", at_least), ("at_most", at_most)) if v is not None]
+        counts = (("times", times), ("at_least", at_least), ("at_most", at_most))
+        for key, n in counts:
+            if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 0):
+                raise MockError(f"{label}: {key} must be a whole number of calls, 0 or more; got {n!r}")
+        for key, secs in (("timeout", timeout), ("after", after)):
+            if secs is not None and (isinstance(secs, bool) or not isinstance(secs, (int, float)) or secs < 0):
+                raise MockError(f"{label}: {key} must be a number of seconds, 0 or more; got {secs!r}")
+        given = [k for k, v in counts if v is not None]
         if len(given) > 1:
             raise MockError(f"{label}: give one of times, at_least, at_most (got {', '.join(given)})")
         if not given:
             times = 1  # Mockito: verify(mock).f() is verify(mock, times(1)).f()
         lo = times if times is not None else (at_least or 0)
         hi = times if times is not None else at_most
-        if timeout is not None and after is None and hi is not None and (times == 0 or times is None):
+        if timeout is not None and lo == 0:
             raise MockError(
-                f"{label}: timeout= stops waiting as soon as the count is reached, so it cannot prove "
-                f"'no call' or 'at most'; use after= (waits the whole time)"
+                f"{label}: timeout= has nothing to wait for when no call is needed (times=0, at_most); it stops "
+                f"waiting at once, so it cannot prove 'no call' or 'at most'; use after= (waits the whole time)"
             )
 
         def found() -> list[Call]:
-            return [c for c in self._calls if select(c)]
+            fits = select()  # once per look at the list: remembered values are read once, not per call
+            return [c for c in self._calls if fits(c)]
 
         waited = ""
         reached = True
         if timeout is not None:  # until the count is reached (Mockito's timeout)
             with self._cond:
                 reached = self._cond.wait_for(lambda: len(found()) >= lo, timeout)
-            waited = f" (waited {timeout:g} s)"
+            if not reached:
+                waited = f" (waited {timeout:g} s)"
         if after is not None and reached:  # then the whole time, so a late extra call is counted too (Mockito's after)
             time.sleep(after)
             waited = (
@@ -128,17 +137,18 @@ class CallLog:
         raise MockError(text)
 
     # -- in_order -----------------------------------------------------------------------------------------------
-    def in_order(self, picked: list[tuple[str, list[Call]]]) -> None:
+    def in_order(self, picked: list[tuple[str, list[Call]]], snapshot: list[Call] | None = None) -> None:
+        summary = ", ".join(map(repr, snapshot)) if snapshot is not None else self.summary()
         chosen: list[tuple[str, Call]] = []
         seen: set[int] = set()
         for label, calls in picked:
             if not calls:
-                raise MockError(f"not in order: {label} was never called\n  calls: {self.summary()}")
+                raise MockError(f"not in order: {label} was never called\n  calls: {summary}")
             if len(calls) > 1:
                 raise MockError(
                     f"{label} was called {len(calls)} times ({', '.join(f'#{c.seq}' for c in calls)}); pass the call "
                     f"you mean, e.g. mockkit.verify({label!r}, times={len(calls)})[0], or narrow it with match=\n"
-                    f"  calls: {self.summary()}"
+                    f"  calls: {summary}"
                 )
             if calls[0].seq in seen:
                 raise MockError(f"not in order: {calls[0]!r} is named twice; one call cannot be two steps")
@@ -146,7 +156,7 @@ class CallLog:
             chosen.append((label, calls[0]))
         for (la, a), (lb, b) in itertools.pairwise(chosen):
             if b.seq < a.seq:
-                raise MockError(f"not in order: {la} (#{a.seq}) came after {lb} (#{b.seq})\n  calls: {self.summary()}")
+                raise MockError(f"not in order: {la} (#{a.seq}) came after {lb} (#{b.seq})\n  calls: {summary}")
 
 
 # -- targets ------------------------------------------------------------------------------------------------------

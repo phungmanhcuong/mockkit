@@ -45,14 +45,6 @@ def test_plain_unordered_numbers_mean_a_number_set():
         ddb().put_item(TableName="t", Item={"pk": {"S": "1"}, "sizes": {"NS": ["10", "2"]}})
 
 
-def test_plain_unordered_strings_do_not_match_a_list():
-    """A list (L) keeps its order in DynamoDB; writing one where a set was meant is a bug to catch."""
-    kit = Kit()
-    kit.load_doc({"aws": [{**put(tags={"$unordered": ["b", "a"]}), "plain": True}]})
-    with pytest.raises(MockError), kit:
-        ddb().put_item(TableName="t", Item={"pk": {"S": "1"}, "tags": {"L": [{"S": "a"}, {"S": "b"}]}})
-
-
 def test_unordered_items_can_be_matchers_and_are_paired_one_to_one():
     """A greedy pairing would give "r-abc" to the regex and then fail; the right pairing exists."""
     with Kit() as kit:

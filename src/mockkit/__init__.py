@@ -112,7 +112,7 @@ class Kit:
 
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
         try:
-            if exc_type is None and not self.record:
+            if exc_type is None:
                 self._wait_for_unused()  # with the mocks still on: a late call from a thread must not reach AWS
         finally:
             try:
@@ -130,7 +130,7 @@ class Kit:
             return
         if exc_type is None and self.strict:
             self._end_checks()
-        elif exc_type is None:  # strict=False skips unused stubs, never an error another thread hid
+        elif exc_type is None:  # strict=False skips the end checks (as in 0.4), but not an error a thread hid
             problems = self._thread_errors()
             if problems:
                 raise MockError("\n".join(problems))
@@ -250,9 +250,10 @@ class Kit:
                 raise MockError("verify needs a target or stub= (e.g. verify('sqs.SendMessage', times=0))")
             self._end_checks()
             return []
-        select, label, near = self._selector(target, stub, match, plain)
+        select, label, near, unset = self._selector(target, stub, match, plain)
         got = self.log.verify(select, label, times, at_least, at_most, timeout, after, near)
-        near([])  # a remembered name still unset fails even when the count looked right (times=0)
+        if unset[0] is not None:  # still unset at the last look: fail even when the count looked right (times=0)
+            raise MockError(f"{label}: match needs ${{{unset[0]}}}, which no call has set yet")
         return got
 
     def in_order(self, *steps: str | Call | list[Call]) -> None:
@@ -269,13 +270,14 @@ class Kit:
                     raise MockError(f"a list in in_order must hold one call; pass calls[0], got {len(s)} calls")
                 picked.append((repr(s[0]), list(s)))
             elif isinstance(s, str):
-                select, label, _ = self._selector(s, None, None, False)
-                picked.append((label, [c for c in snapshot if select(c)]))
+                select, label, _, _ = self._selector(s, None, None, False)
+                fits = select()
+                picked.append((label, [c for c in snapshot if fits(c)]))
             else:
                 raise MockError(f"in_order takes targets or calls from verify, got {s!r}")
-        self.log.in_order(picked)
+        self.log.in_order(picked, snapshot)
 
-    def _selector(self, target: str | None, stub: str | None, match: Any, plain: bool) -> tuple[Any, str, Any]:
+    def _selector(self, target: str | None, stub: str | None, match: Any, plain: bool) -> tuple[Any, str, Any, Any]:
         from .aws import mismatch
 
         tests: list[Callable[[Call], bool]] = []
@@ -329,15 +331,7 @@ class Kit:
             return want
 
         if match is not None:
-
-            def fits(c: Call) -> bool:
-                try:
-                    return self._fits(c, wanted())
-                except Unset:
-                    return False
-
             label += f" matching {match}"
-            tests.append(fits)
 
         def near(calls: list[Call]) -> str:
             if match is None:
@@ -346,10 +340,25 @@ class Kit:
                 want = wanted()
             except Unset as unset:  # never a pass: a misspelt name must not make times=0 true
                 raise MockError(f"{label}: match needs ${{{unset}}}, which no call has set yet") from None
-            close = [c for c in calls if all(t(c) for t in tests[:-1]) and not self._fits(c, want)]
+            close = [c for c in calls if all(t(c) for t in tests) and not self._fits(c, want)]
             return "\n".join(f"  #{c.seq}: {self._why(c, want, mismatch)}" for c in close[:5])
 
-        return (lambda c: all(t(c) for t in tests)), label, near
+        unset: list[str | None] = [None]
+
+        def select() -> Callable[[Call], bool]:
+            """A test for one look at the call list: remembered values are read once for the whole look."""
+            checks = list(tests)
+            unset[0] = None
+            if match is not None:
+                try:
+                    want = wanted()
+                except Unset as u:
+                    unset[0] = str(u)
+                    return lambda c: False
+                checks.append(lambda c: self._fits(c, want))
+            return lambda c: all(t(c) for t in checks)
+
+        return select, label, near, unset
 
     def _fits(self, c: Call, want: Any) -> bool:
         if c.kind == "aws":
@@ -389,6 +398,8 @@ class Kit:
             if ident != self._thread:
                 said = f"{target} had no stub" if kind == "no stub" else text
                 lines.append(f"{said} (in thread {name})")
+                if kind == "no stub":  # why each stub for this operation said no
+                    lines += _stub_reasons(text)
         return "\n".join(lines)
 
     def _wait_for_unused(self) -> None:
@@ -398,17 +409,16 @@ class Kit:
         import time
 
         start = time.monotonic()
-        while self.aws.busy and time.monotonic() < start + max(self.settle, 1.0):
-            time.sleep(0.01)  # an answer function still running in another thread: wait even with settle=0
-        end = start + (self.settle if self.strict else 0.0)
+        end = start + (self.settle if self.strict and not self.record else 0.0)
         while time.monotonic() < end:
-            if self.aws.busy:
-                time.sleep(0.01)
-                continue
             seen = len(self.log.calls)
             if not self.aws.unused() + self.http.unused():
-                return
+                break
             self.log.wait_for_more(seen, end - time.monotonic())
+        # last: an answer still being worked out in another thread (checked after the stubs, so a call that took
+        # its stub just now is still waited for); bounded, and done even with settle=0
+        while self.aws.busy and time.monotonic() < start + max(self.settle, 1.0):
+            time.sleep(0.01)
 
     def _thread_errors(self) -> list[str]:
         """Errors in other threads: the test's own thread saw its errors; another thread's died unseen."""
@@ -438,3 +448,16 @@ def _matches(expected: Any, actual: Any) -> bool:
     from .spec import matches
 
     return matches(expected, actual)
+
+
+def _stub_reasons(text: str) -> list[str]:
+    """The "stubs for this operation" lines of a no-stub error: why each stub said no."""
+    lines = text.splitlines()
+    if "stubs for this operation:" not in lines:
+        return []
+    out = []
+    for line in lines[lines.index("stubs for this operation:") + 1 :]:
+        if not line.startswith("  "):
+            break
+        out.append(line)
+    return out

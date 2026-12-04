@@ -390,3 +390,73 @@ def test_an_entry_that_fails_a_check_is_left_unchanged(write):
     with pytest.raises(MockError, match="lenient"):
         kit.load_doc({"aws": [stub]})
     assert "response" not in stub
+
+
+# == review round 5 ================================================================================================
+def test_timeout_is_refused_when_the_count_can_be_zero():
+    with Kit() as kit, pytest.raises(MockError, match="timeout= has nothing to wait for"):
+        kit.verify("sqs.SendMessage", times=0, timeout=2, after=0.1)
+
+
+@pytest.mark.parametrize("kw", [{"at_least": -1}, {"times": -1}, {"after": -0.5}, {"timeout": -1}, {"times": True}])
+def test_negative_or_odd_counts_and_times_are_refused(kw):
+    with Kit() as kit, pytest.raises(MockError, match="must be"):
+        kit.verify("sqs.SendMessage", **kw)
+
+
+def test_no_wait_is_reported_when_verify_did_not_wait():
+    with Kit() as kit:
+        kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+        sqs().send_message(QueueUrl=Q, MessageBody="{}")
+        sqs().send_message(QueueUrl=Q, MessageBody="{}")
+        start = time.monotonic()
+        with pytest.raises(MockError) as err:
+            kit.verify("sqs.SendMessage", timeout=5)
+    assert time.monotonic() - start < 1 and "waited" not in str(err.value)
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_the_note_says_why_an_aws_stub_did_not_match_in_another_thread():
+    kit = Kit(settle=0)
+    kit.load_doc(
+        {
+            "aws": [
+                {
+                    "service": "sqs",
+                    "operation": "SendMessage",
+                    "response": SENT,
+                    "lenient": True,
+                    "match": {"QueueUrl": Q},
+                }
+            ]
+        }
+    )
+    with kit:
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q + "-other", MessageBody="{}"))
+        t.start()
+        t.join()
+        note = kit.causes()
+        kit.aws.errors.clear()
+    assert "sqs.SendMessage had no stub (in thread" in note and "match.QueueUrl" in note
+
+
+@pytest.mark.parametrize(
+    "item, sent",
+    [
+        ({"$unordered": ["b", "a"]}, {"L": [{"S": "a"}, {"S": "b"}]}),
+        ({"$unordered": ["b", "a"]}, {"SS": ["a", "b"]}),
+        ({"$unordered": [2, 1]}, {"L": [{"N": "1"}, {"N": "2"}]}),
+        ({"$unordered": [{"$regex": "^1"}, {"$regex": "^2"}]}, {"NS": ["20", "10"]}),
+    ],
+)
+def test_plain_unordered_matches_a_set_or_a_list(item, sent):
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    with Kit() as kit:
+        kit.load_doc({"aws": [{**put, "match": {"Item": {"t": item}}}]})
+        ddb().put_item(TableName="t", Item={"t": sent})
+
+
+def test_an_operator_with_extra_keys_fails_when_the_file_loads():
+    get = {"service": "dynamodb", "operation": "GetItem", "response": {}}
+    with pytest.raises(MockError, match=r"`\$regex` stands alone"):
+        Kit().load_doc({"aws": [{**get, "match": {"Key": {"pk": {"S": {"$regex": "^o-", "$exists": True}}}}}]})

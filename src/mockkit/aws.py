@@ -61,6 +61,8 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
         return value  # match operator at any level, handled by spec.matches
     if isinstance(value, dict) and set(value) in ({"$regex"}, {"$json"}):
         return {"S": value} if plain and shape is not None and shape.name == "AttributeValue" else value
+    if isinstance(value, dict) and set(value) == {"$either"}:
+        return value
     if isinstance(value, dict) and set(value) == {"$unordered"}:
         return _unordered_wire(shape, value["$unordered"], plain)
     if plain and shape is not None and shape.name == "AttributeValue":
@@ -109,11 +111,14 @@ def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
     """`$unordered` in typed form. Plain DynamoDB values: strings mean a string set (SS), numbers a number set
     (NS), since sets are the only DynamoDB values without an order; anything else is a list (L) in any order."""
     if plain and shape is not None and shape.name == "AttributeValue":
-        if items and any(_number(i) for i in items) and all(_number(i) or _regex(i) for i in items):
-            return {"NS": {"$unordered": [str(_decimals(i)) if _number(i) else i for i in items]}}
+        # a Python list is stored as a list (L), a set as SS or NS: plain $unordered matches either
+        as_list = {"L": {"$unordered": [to_wire(shape, i, plain) for i in items]}}
+        options = []
+        if items and all(_number(i) or _regex(i) for i in items):
+            options.append({"NS": {"$unordered": [str(_decimals(i)) if _number(i) else i for i in items]}})
         if items and all(isinstance(i, str) or _matcher(i) for i in items):
-            return {"SS": {"$unordered": items}}
-        return {"L": {"$unordered": [to_wire(shape, i, plain) for i in items]}}
+            options.append({"SS": {"$unordered": items}})
+        return {"$either": [*options, as_list]} if options else as_list
     member = getattr(shape, "member", None)
     return {"$unordered": [to_wire(member, i, plain) for i in items]}
 
@@ -200,6 +205,10 @@ def snapshot(v: Any) -> Any:
 
 def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
     """First place where a stub's `match` differs from the request."""
+    if isinstance(expected, dict) and set(expected) == {"$either"}:
+        kind = next(iter(actual), None) if isinstance(actual, dict) and len(actual) == 1 else None
+        same = [o for o in expected["$either"] if isinstance(o, dict) and kind in o]
+        return mismatch(same[0] if same else expected["$either"][-1], actual, path)
     if isinstance(expected, dict) and set(expected) == {"$unordered"}:
         want = expected["$unordered"]
         if not isinstance(actual, list):

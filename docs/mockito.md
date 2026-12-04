@@ -69,17 +69,19 @@ assert calls[0].request["json"]["amount"] == 3000
 
 - A target is `"service.Operation"` for AWS or `"METHOD /path"` for HTTP. A path can use placeholders:
   `"GET /v1/refunds/{id}"`.
-- A misspelt AWS name fails at once (`dynamodb.PutItm: did you mean ['PutItem']?`), and so does a misspelt
-  `${name}`. A misspelt HTTP path cannot be caught this way: `verify("POST /v1/refnds", times=0)` passes. Copy the
-  path from your stub.
-- `match` uses the [stub match language](reference.md#matching). For AWS, add `plain=True` to write DynamoDB values
-  as plain JSON.
+- A misspelt AWS name fails at once (`dynamodb.PutItm: did you mean ['PutItem']?`), and so do a misspelt
+  `${name}` and a misspelt `stub=` name. A misspelt HTTP path is not caught: `verify("POST /v1/refnds", times=0)`
+  passes. Copy the path from your stub.
+- `match` uses the [stub match language](reference.md#matching). Header names in `match` can have any case. For
+  AWS, add `plain=True` to write the DynamoDB values in `match` as plain JSON.
 - `${refund_id}` is a value an earlier stub remembered, here from a named group in the stub's `$regex`
   (`(?P<refund_id>...)`; see [stub memory](flows.md#remember-what-earlier-steps-saved)).
-- `verify` returns the matching calls, oldest first. Each has `.seq`, `.target`, `.stub` and `.request`. For AWS,
-  `.request` holds the parameters with typed DynamoDB values (`{"S": "o-1"}`). For HTTP, it holds `method`, `path`,
-  `query`, `json`, `headers` (names in lower case) and `body`.
-- `mockkit.calls` lists every AWS and HTTP call of the test, numbered in the order they happened.
+- `verify` returns the matching calls, oldest first. Each has `.seq`, `.target`, `.stub` and `.request`.
+  - AWS: `.request` holds the parameters with typed DynamoDB values (`{"S": "o-1"}`), also with `plain=True`.
+  - HTTP: `.request` holds `method`, `path`, `query`, `json`, `headers` and `body`. Header names are in lower case:
+    `.request["headers"]["idempotency-key"]`.
+- `mockkit.calls` lists every AWS and HTTP call of the test, numbered in the order they happened. A call that no
+  stub answered is listed too, with `.stub` set to `None`.
 
 A failure lists every call:
 
@@ -109,19 +111,26 @@ Code often sends a message from a background thread after the function has retur
 - **Wait for it:** `verify(..., timeout=2)` waits until the call is there.
 - **Exactly once:** `verify(..., timeout=2, after=0.2)` waits for the call, then 0.2 s more, so a second call is
   counted too. `timeout` alone stops waiting at the first call.
-- **Never:** `verify(..., times=0, after=0.5)`. `timeout` cannot prove "never", so mockkit refuses
-  `times=0` with only `timeout`.
+- **Never, or at most N:** `verify(..., times=0, after=0.5)` or `verify(..., at_most=1, after=0.5)`. `timeout`
+  cannot prove these, because it stops waiting as soon as the count is reached, and 0 calls is reached at once. So
+  mockkit refuses `timeout` with `times=0` or `at_most`.
 - **No AWS stub in another thread:** that call raises an error inside the thread, where your test cannot see it.
   In 0.4 the test passed with a warning; now it fails at the end and names the thread, even with `strict=False`.
   An HTTP call with no stub, from any thread, gets a 501 answer and fails the test at the end (unless
   `strict=False`).
 - **The end check waits:** while a stub that is not `lenient` is still unused at the end of the test, mockkit waits
   up to 1 second for a late call before it fails. A test whose stubs are all used does not wait. Change the time
-  with the ini setting `mockkit_settle`.
+  in seconds in `pyproject.toml` (`0` turns the wait off):
+
+  ```toml
+  [tool.pytest.ini_options]
+  mockkit_settle = 0.5
+  ```
 
 > [!WARNING]
 > A thread that is still running after the test ends calls the real service, because the mocks are gone by then.
-> Wait for your threads in the test, or with `verify(..., timeout=...)`.
+> Join or shut down your threads before the test ends. `verify(..., timeout=...)` is not enough: it returns when
+> the call has arrived, not when the thread has finished.
 
 ## Lists in any order
 
@@ -133,9 +142,9 @@ The request must hold the same items, in any order: no item missing, none extra.
 `{"$regex": "^r-"}`; mockkit pairs every item with exactly one request item. `$unordered` works anywhere in a
 `match`: AWS parameters, DynamoDB lists (`{"L": {"$unordered": [...]}}`) and HTTP JSON bodies.
 
-With `"plain": true`, an `$unordered` list of strings means a DynamoDB string set (`SS`) and a list of numbers a
-number set (`NS`), because sets are the only DynamoDB values without an order. For a list (`L`) in any order, write
-it typed: `{"L": {"$unordered": [{"S": "a"}, {"S": "b"}]}}`.
+With `"plain": true`, write the items as plain values: `{"$unordered": ["refund", "customer-initiated"]}`. This
+matches a list (`L`, what boto3 stores for a Python list) or a set (`SS` or `NS`, what it stores for a Python set),
+in any order. To insist on one type, leave out `plain` and write it typed, as in the example above.
 
 ## lenient and name
 
@@ -166,7 +175,19 @@ Four stubs (12 lines of JSON) become one function.
 - `match`, `times`, `lenient` and `name` work as in a stub.
 - The first stub that matches answers. Stubs from the `@pytest.mark.mockkit` files come before an `answer` added in
   the test, so an `answer` does not replace a stub for the same call (in Mockito the last stubbing wins).
-- To answer with an AWS error, raise it: `raise ClientError(...)` reaches your code as it would from AWS.
+- To answer with an AWS error, raise it. It reaches your code as it would from AWS:
+
+  ```python
+  from botocore.exceptions import ClientError
+
+
+  def missing(request):
+      raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no table"}}, "GetItem")
+  ```
+
+  Any other error from the function counts as a bug in the test and fails it, naming the function.
+- The test above has no `@pytest.mark.mockkit` marker: asking for the `mockkit` fixture is enough to turn the
+  mocks on.
 - An error in the function names it: `answer dynamodb.GetItem raised KeyError: 'o-9'`.
 - Keep it simple and free of state. To read back what the code wrote, use [moto](flows.md#moto).
 - For HTTP, use a stub with [`"template": true`](reference.md#http-stubs-http-).
@@ -193,4 +214,4 @@ with no stub in other threads. It is printed even with `--show-capture=no`.
 | `spy()` on a real HTTP service | it could send real payments from a test; moto answers AWS calls no stub matches |
 | Skipping import-time code | boto3 clients made at import time are already answered |
 | `when(...).thenReturn(...)` in Python | the JSON stubs do this; `answer` covers computed answers |
-| `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it. A call with no stub already fails the test; a second call to a stub without `times` does not, so use `verify` for counts that matter |
+| `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it. Use `verify` with a count for the calls that matter: a second call to a stub without `times` passes, and so does a "no stub" error that your code catches |

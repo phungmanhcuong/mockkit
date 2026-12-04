@@ -66,7 +66,7 @@ Point your code at `mockkit.url` (from the fixture) through its configuration or
 | `{"$json": {...}}` | the string holds JSON that matches |
 | `"${name}"` | equal to what an earlier stub remembered |
 | `{"$exists": false}` | the key is absent (`true`: present) |
-| `{"$unordered": [x, y]}` | the list has the same items in any order, each paired with one request item; with `plain`, strings mean a string set (`SS`), numbers a number set (`NS`) |
+| `{"$unordered": [x, y]}` | the list has the same items in any order, each paired with one request item; with `plain`, it matches a DynamoDB list (`L`) or set (`SS`, `NS`) |
 | `true` | `true` only; `1` does not match |
 
 Requests are compared in JSON form: bytes as JSON or base64, datetimes as ISO strings. A call with no matching stub
