@@ -130,6 +130,7 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
     )
     kit.__enter__()
     request.node.stash[_KIT] = kit
+    request.node.stash[_FAILED] = False  # a rerun of the same test (pytest-rerunfailures) starts clean
     try:
         yield kit
     finally:

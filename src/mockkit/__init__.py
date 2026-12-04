@@ -112,8 +112,9 @@ class Kit:
 
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
         try:
-            if exc_type is None:
-                self._wait_for_unused()  # with the mocks still on: a late call from a thread must not reach AWS
+            # with the mocks still on: a late call from a thread must not reach AWS; a failed test only waits
+            # for an answer still running, not for unused stubs
+            self._wait_for_unused(failed=exc_type is not None)
         finally:
             try:
                 self.http.stop()  # first: a request still being handled ends while AWS is still mocked
@@ -264,7 +265,7 @@ class Kit:
         A target that matches several calls fails: pass the call you mean, so a convenient later call cannot
         make a wrong order pass."""
         picked: list[tuple[str, list[Call]]] = []
-        snapshot = self.log.calls  # one view of the calls for every step
+        snapshot = [c for c in self.log.calls if c.done]  # one view for every step; a call being answered waits
         for s in steps:
             if isinstance(s, Call):
                 picked.append((repr(s), [s]))
@@ -318,7 +319,8 @@ class Kit:
                 name = f"{entry['service']}.{entry['operation']}"
         from .memory import REF, Unset
 
-        unknown = sorted(set(REF.findall(json.dumps(match))) - self.memory.names) if match is not None else []
+        text = json.dumps(match, default=repr) if match is not None else ""
+        unknown = sorted(set(REF.findall(text)) - self.memory.names)
         if unknown:  # a misspelt name would be compared as plain text, and times=0 would pass
             remembered = ", ".join(sorted(self.memory.names)) or "none"
             raise MockError(
@@ -343,8 +345,8 @@ class Kit:
                 return ""
             try:
                 want = wanted()
-            except Unset as unset:  # never a pass: a misspelt name must not make times=0 true
-                raise MockError(f"{label}: match needs ${{{unset}}}, which no call has set yet") from None
+            except Unset as unset:  # the caller fails on it; here it is one more line of the message
+                return f"  match needs ${{{unset}}}, which no call has set yet"
             close = [c for c in calls if all(t(c) for t in tests) and not self._fits(c, want)]
             return "\n".join(f"  #{c.seq}: {self._why(c, want, mismatch)}" for c in close[:5])
 
@@ -425,14 +427,14 @@ class Kit:
                     lines += _stub_reasons(text)
         return "\n".join(lines)
 
-    def _wait_for_unused(self) -> None:
+    def _wait_for_unused(self, failed: bool = False) -> None:
         """A stub still unused at the end may be waiting for a call from another thread (an audit message sent
         after the function returned). Wait up to `settle` seconds for it; a test whose stubs are all used does
         not wait at all."""
         import time
 
         start = time.monotonic()
-        end = start + (self.settle if self.strict and not self.record else 0.0)
+        end = start + (self.settle if self.strict and not self.record and not failed else 0.0)
         while time.monotonic() < end:
             seen = self.log.rev
             if not self.aws.unused() + self.http.unused():
@@ -440,7 +442,8 @@ class Kit:
             self.log.wait_for_more(seen, end - time.monotonic())
         # last: an answer still being worked out in another thread (checked after the stubs, so a call that took
         # its stub just now is still waited for); bounded, and done even with settle=0
-        while self.aws.busy and time.monotonic() < start + max(self.settle, 1.0):
+        busy_end = time.monotonic() + max(self.settle, 1.0)  # its own time, after the wait above
+        while self.aws.busy and time.monotonic() < busy_end:
             time.sleep(0.01)
 
     def _thread_errors(self) -> list[str]:

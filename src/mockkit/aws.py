@@ -131,6 +131,15 @@ def _matcher(v: Any) -> bool:
     return isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ("$regex", "$json")
 
 
+def _left_over(option: dict, actual: dict) -> int:
+    kind, inner = next(iter(option.items()))
+    want = inner.get("$unordered") if isinstance(inner, dict) else None
+    if not isinstance(want, list) or not isinstance(actual.get(kind), list):
+        return 0
+    lone, extra = pairing(want, actual[kind])
+    return len(lone) + len(extra)
+
+
 def _regex(v: Any) -> bool:
     return isinstance(v, dict) and set(v) == {"$regex"}
 
@@ -212,8 +221,8 @@ def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
     if isinstance(expected, dict) and set(expected) == {"$either"}:
         kind = next(iter(actual), None) if isinstance(actual, dict) and len(actual) == 1 else None
         same = [o for o in expected["$either"] if isinstance(o, dict) and kind in o]
-        if same:
-            return mismatch(same[0], actual, path)
+        if same:  # of two lists (numbers or text), the one with the fewest items left over
+            return mismatch(min(same, key=lambda o: _left_over(o, actual)), actual, path)
         kinds = ", ".join(dict.fromkeys(k for o in expected["$either"] for k in o))
         return f"{path}: stub wants one of {kinds}; request has {actual!r}"
     if isinstance(expected, dict) and set(expected) == {"$unordered"}:

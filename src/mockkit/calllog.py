@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import difflib
 import itertools
+import math
 import re
 import threading
 import time
@@ -91,7 +92,8 @@ class CallLog:
             if n is not None and (isinstance(n, bool) or not isinstance(n, int) or n < 0):
                 raise MockError(f"{label}: {key} must be a whole number of calls, 0 or more; got {n!r}")
         for key, secs in (("timeout", timeout), ("after", after)):
-            if secs is not None and (isinstance(secs, bool) or not isinstance(secs, (int, float)) or secs < 0):
+            bad = isinstance(secs, bool) or not isinstance(secs, (int, float)) or not math.isfinite(secs) or secs < 0
+            if secs is not None and bad:
                 raise MockError(f"{label}: {key} must be a number of seconds, 0 or more; got {secs!r}")
         given = [k for k, v in counts if v is not None]
         if len(given) > 1:
@@ -117,7 +119,7 @@ class CallLog:
         if timeout is not None:  # until the count is reached (Mockito's timeout)
             with self._cond:
                 reached = self._cond.wait_for(lambda: len(found()) >= lo, timeout)
-                if not reached:  # read now, in the same look: a call that comes later is too late
+                if not reached or after is None:  # read now, in the same look: nothing can change in between
                     got, everything = found(), list(self._calls)
             if not reached:
                 waited = f" (waited {timeout:g} s)"
@@ -126,7 +128,7 @@ class CallLog:
             waited = (
                 f" (waited up to {timeout:g} s, then {after:g} s)" if timeout is not None else f" (after {after:g} s)"
             )
-        if reached:
+        if reached and (timeout is None or after is not None):
             with self._cond:
                 got = found()
                 everything = list(self._calls)
@@ -150,7 +152,7 @@ class CallLog:
 
     # -- in_order -----------------------------------------------------------------------------------------------
     def in_order(self, picked: list[tuple[str, list[Call]]], snapshot: list[Call] | None = None) -> None:
-        summary = ", ".join(map(repr, snapshot)) if snapshot is not None else self.summary()
+        summary = (", ".join(map(repr, snapshot)) or "none") if snapshot is not None else self.summary()
         chosen: list[tuple[str, Call]] = []
         seen: set[int] = set()
         for label, calls in picked:

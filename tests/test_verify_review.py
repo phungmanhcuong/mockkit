@@ -559,3 +559,44 @@ def test_a_plain_unordered_mismatch_names_every_type_it_accepts():
     kit.load_doc({"aws": [{**put, "match": {"Item": {"t": {"$unordered": ["a", "b"]}}}}]})
     with pytest.raises(MockError, match=r"match.Item.t: stub wants one of SS, L; request has \{'S': 'a'\}"), kit:
         ddb().put_item(TableName="t", Item={"t": {"S": "a"}})
+
+
+# == review round 7 ================================================================================================
+def test_in_order_does_not_count_a_call_still_being_answered(monkeypatch):
+    slow_lookup(monkeypatch)
+    with Kit() as kit:
+        kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        t.start()
+        try:
+            time.sleep(0.1)  # logged, but its stub is not found yet
+            with pytest.raises(MockError, match="sqs.SendMessage was never called"):
+                kit.in_order("sqs.SendMessage")
+        finally:
+            t.join()
+
+
+def test_a_match_with_bytes_does_not_crash():
+    with Kit() as kit:
+        kit.verify("s3.PutObject", match={"Body": b"x"}, times=0)
+
+
+@pytest.mark.parametrize("kw", [{"after": float("nan")}, {"timeout": float("inf")}])
+def test_nan_and_infinity_are_refused(kw):
+    with Kit() as kit, pytest.raises(MockError, match="must be"):
+        kit.verify("sqs.SendMessage", **kw)
+
+
+def test_in_order_with_no_calls_says_none():
+    with Kit() as kit, pytest.raises(MockError, match="calls: none"):
+        kit.in_order("sqs.SendMessage")
+
+
+def test_a_plain_unordered_mismatch_compares_with_the_closest_list():
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    kit = Kit()
+    rx = {"$unordered": [{"$regex": "^prod-"}, {"$regex": "^us-"}]}
+    kit.load_doc({"aws": [{**put, "match": {"Item": {"t": rx}}}]})
+    with pytest.raises(MockError) as err, kit:
+        ddb().put_item(TableName="t", Item={"t": {"L": [{"S": "prod-1"}, {"S": "eu-1"}]}})
+    assert "{'S': {'$regex': '^us-'}}" in str(err.value) and "'N'" not in str(err.value)
