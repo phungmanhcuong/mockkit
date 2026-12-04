@@ -124,7 +124,6 @@ def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
         if items and all(_number(i) or _regex(i) for i in items):
             numbers = [str(_decimals(i)) if _number(i) else i for i in items]
             options.append({"NS": {"$unordered": numbers}})
-            options.append({"L": {"$unordered": [{"N": n} for n in numbers]}})  # a list of numbers
         if items and all(isinstance(i, str) or _matcher(i) for i in items):
             options.append({"SS": {"$unordered": items}})
         if as_list not in options:
@@ -449,16 +448,19 @@ def _answer(
 ) -> Any:
     service, op = model.service_model.service_name, model.name
     call = {"service": service, "operation": op, "params": request}
+    count = 0
     for m in active:
         with m._lock:
             m.calls.append(call)
+            if m is active[-1]:
+                count = len(m.calls)  # this call's own number, read with the append
     for m in active:  # busy before the call is logged: the end-of-test wait never sees one without the other
         with m._lock:
             m.busy += 1
     logged: list = []
     try:
         logged = [(m.log, m.log.add("aws", f"{service}.{op}", request)) for m in active if m.log is not None]
-        if len(active[-1].calls) > active[-1].max_calls:
+        if count > active[-1].max_calls:
             text = (
                 f"more than {active[-1].max_calls} AWS calls in one test: a pagination or retry loop "
                 f"that never ends? (raise AwsMock.max_calls if this is intended)"

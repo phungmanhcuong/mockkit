@@ -35,6 +35,7 @@ class Kit:
         self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
         self._thread = 0  # id of the thread that entered the Kit (the test's thread)
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
+        self._gave_up = False  # a drain already timed out
         self.moto, self._moto = tuple(moto), None
         self.aws = AwsMock(record=record)
         self.aws.moto = self.moto
@@ -119,6 +120,7 @@ class Kit:
         finally:
             try:
                 self.http.stop()  # first: a request still being handled ends while AWS is still mocked
+                self._busy_left = self.drain()  # then a call it let a thread start, before the AWS mocks stop
             finally:
                 try:
                     self.aws.__exit__(exc_type, *rest)
@@ -207,7 +209,9 @@ class Kit:
     ) -> None:
         """Answer an AWS call with a function of its request (Mockito's thenAnswer): one function for many orders
         instead of one stub each. It gets a copy of the request (plain JSON with plain=True) and returns the
-        response, which is checked against the botocore shape like a stub's. `match`, `times`, `lenient` and
+        response, which is checked against the botocore shape like a stub's. To answer with an AWS error, raise a
+        botocore ClientError or BotoCoreError; any other error counts as a bug in the function and fails the test.
+        `match`, `times`, `lenient` and
         `name` work as in a stub; stubs are tried in the order they were added. Keep it stateless: for reads that
         follow writes, use moto."""
         kind, label, _ = parse_target(target)
@@ -272,6 +276,10 @@ class Kit:
         make a wrong order pass."""
         if len(steps) < 2:
             raise MockError(f"in_order needs at least 2 steps, got {len(steps)}")
+        for s in steps:  # a named call still being answered is waited for, not left out
+            if isinstance(s, str):
+                fits = self._selector(s, None, None, False)[0]()
+                self.log.wait_settled(fits, 5.0)
         picked: list[tuple[str, list[Call]]] = []
         snapshot = [c for c in self.log.calls if c.done]  # one view for every step; a call being answered waits
         for s in steps:
@@ -347,6 +355,8 @@ class Kit:
                 want = AwsMock._normal({"service": service, "operation": op, "plain": True}, want)
             return want
 
+        if match is not None and not isinstance(match, dict):
+            raise MockError(f"{label}: match must be an object, e.g. {{'json': {{'amount': 3000}}}}; got {match!r}")
         if match is not None:
             label += f" matching {match}"
 
@@ -430,7 +440,7 @@ class Kit:
             lines.append(f"{r['method']} {r['path']} (#{seq.get(id(r), '?')}): no stub answered")
             lines += why
         for (ident, name), target, kind, text in errors:
-            if ident != self._thread:
+            if ident != self._thread or kind == "answer":
                 said = f"{target} had no stub" if kind == "no stub" else text
                 lines.append(f"{said} (in thread {name})")
                 if kind == "no stub":  # why each stub for this operation said no
@@ -452,16 +462,18 @@ class Kit:
             self.log.wait_for_more(seen, end - time.monotonic())
         # last: an answer still being worked out in another thread (checked after the stubs, so a call that took
         # its stub just now is still waited for); bounded, and done even with settle=0
-        self._busy_left = self.drain()
+        # the last wait, for an answer still running, comes in __exit__ after the HTTP server stops
 
     def drain(self) -> int:
         """Wait (up to `settle`, at least 1 s) for AWS calls other threads are still answering; return how many are
         left."""
         import time
 
-        end = time.monotonic() + max(self.settle, 1.0)
+        end = time.monotonic() + (0.0 if self._gave_up else max(self.settle, 1.0))
         while self.aws.busy and time.monotonic() < end:
             time.sleep(0.01)
+        if self.aws.busy:
+            self._gave_up = True  # a stuck call: do not wait for it a second time
         return int(self.aws.busy)
 
     def _thread_errors(self) -> list[str]:

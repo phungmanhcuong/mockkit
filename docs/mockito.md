@@ -44,12 +44,14 @@ def env(monkeypatch, mockkit):
 
 - The code reads `PAY_URL` each time it calls (`f"{os.environ['PAY_URL']}/v1/refunds"`). Code that reads it once,
   at import time, would keep the real URL.
-- This fixture is `autouse` only inside `examples/mockito`, where every test uses mockkit.
+- Asking for `mockkit` in an `autouse` fixture turns the mocks on for every test in that folder. That is fine in
+  `examples/mockito`, where every test uses mockkit. In a folder that mixes tests, leave out `autouse=True`.
 - `"mocks/refund.json"` in the marker is a path from the test file's folder. The file has an `"aws"` list and an
   `"http"` list; the [reference](reference.md#top-level) lists every key.
-- The audit thread makes one call and then ends. `refund` starts it, so the test cannot join it. `verify(...,
-  timeout=2, after=0.2)` waits for that call, then 0.2 s more, so the thread has finished its only call before the
-  test ends. A thread that keeps running needs more: see [Calls from other threads](#calls-from-other-threads).
+- The audit thread makes one call and then ends. `refund` starts it, so the test cannot join it.
+  `verify(..., timeout=2, after=0.2)` waits for that call and then watches 0.2 s more for a second one. It does not
+  prove the thread has ended. When your test can reach the thread, join it: see
+  [Calls from other threads](#calls-from-other-threads).
 
 <!-- function: examples/mockito/test_refunds.py::test_a_refund_is_saved_then_paid_once -->
 ```python
@@ -100,7 +102,8 @@ assert calls[0].request["json"]["amount"] == 3000
   - `.seq`: its number in the test, from 1.
   - `.stub`: the stub's `name`, or its place in the file (`refund.json#http[0]`); `"moto"` when moto answered;
     `None` when no stub answered.
-  - `.request`, for AWS: the parameters, with typed DynamoDB values (`{"S": "o-1"}`), also with `plain=True`.
+  - `.request`, for AWS: the parameters, with typed DynamoDB values (`{"S": "o-1"}`). This stays typed even when you
+    pass `plain=True` to `verify`; `plain=True` only changes how you write `match`.
   - `.request`, for HTTP: `method` and `path` (text), `query` (a dict of text; a repeated name gives a list),
     `headers` (a dict of text, names in lower case: `["headers"]["idempotency-key"]`), `body` (the body as text)
     and `json` (the parsed body, or `None` when it is not JSON).
@@ -178,7 +181,10 @@ Code often sends a message from a background thread after the function has retur
 
 The request must hold the same items, in any order: no item missing, none extra. Items can be matchers, such as
 `{"$regex": "^r-"}`; mockkit pairs every item with exactly one request item. `$unordered` works anywhere in a
-`match`: AWS parameters, DynamoDB lists (`{"L": {"$unordered": [...]}}`) and HTTP JSON bodies.
+`match`: AWS parameters, DynamoDB lists and HTTP JSON bodies.
+
+- A typed DynamoDB list holds typed items: `{"L": {"$unordered": [{"S": "refund"}, {"S": "customer-initiated"}]}}`.
+- An HTTP JSON body goes under `json`: `"match": {"json": {"tags": {"$unordered": ["refund", "vip"]}}}`.
 
 With `"plain": true` on the stub, write the items as plain values. This matches a list (`L`, what boto3 stores for
 a Python list) or a set (`SS` or `NS`, what it stores for a Python set), in any order:
@@ -200,6 +206,8 @@ To insist on one type, leave out `plain` and write it typed, as in the first exa
   and its calls still count for `verify`.
 - `"times": 2` on a stub is a limit: the stub answers at most 2 calls. It does not check that 2 calls happened,
   unlike Mockito's `times(2)`. For an exact count, use `verify(..., times=2)`.
+- A stub without `times` answers any number of calls. So a bug that sends the same call twice passes, unless a
+  `verify` checks the count.
 - `"name"`: shown in messages and in `mockkit.calls`, and usable as `verify(stub="order o-1")`. Names must be unique
   in a test, across AWS and HTTP stubs.
 
@@ -259,7 +267,7 @@ with no stub in other threads. It is printed even with `--show-capture=no`.
 | Mockito / PowerMock | Why not |
 |---|---|
 | Fixed time and ids (`mockStatic(UUID.class)`) | `freezegun`, `time-machine` and `monkeypatch` do it; `$regex` and `${name}` check ids and times without it |
-| `spy()` on a real HTTP service | it could send real payments from a test; moto answers AWS calls no stub matches |
+| `spy()` on a real HTTP service | it could send real payments from a test. For AWS, [moto](flows.md#moto) can answer the calls no stub matches, if you turn it on; otherwise such a call fails |
 | Skipping import-time code | boto3 clients made at import time are already answered |
 | `when(...).thenReturn(...)` in Python | the JSON stubs do this; `answer` covers computed answers |
 | `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it. Use `verify` with a count for the calls that matter: a second call to a stub without `times` passes, and so does a "no stub" error that your code catches in the test's own thread |

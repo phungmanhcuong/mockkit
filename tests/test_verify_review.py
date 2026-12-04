@@ -562,7 +562,7 @@ def test_a_plain_unordered_mismatch_names_every_type_it_accepts():
 
 
 # == review round 7 ================================================================================================
-def test_in_order_does_not_count_a_call_still_being_answered(monkeypatch):
+def test_in_order_waits_for_a_call_still_being_answered_then_counts_it(monkeypatch):  # R7, changed in R9
     slow_lookup(monkeypatch)
     with Kit() as kit:
         kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
@@ -570,7 +570,7 @@ def test_in_order_does_not_count_a_call_still_being_answered(monkeypatch):
         t.start()
         try:
             time.sleep(0.1)  # logged, but its stub is not found yet
-            with pytest.raises(MockError, match="sqs.SendMessage was never called"):
+            with pytest.raises(MockError, match="dynamodb.GetItem was never called"):
                 kit.in_order("sqs.SendMessage", "dynamodb.GetItem")
         finally:
             t.join()
@@ -613,7 +613,7 @@ def test_a_failure_marks_calls_still_in_flight(monkeypatch):
         try:
             time.sleep(0.1)
             with pytest.raises(MockError, match=r"#1 sqs.SendMessage \(in flight\)"):
-                kit.verify("sqs.SendMessage")
+                kit.verify("sqs.SendMessage", at_least=2)  # no upper limit: it does not wait for the call
         finally:
             t.join()
 
@@ -683,3 +683,67 @@ def test_plain_unordered_regex_matches_a_list_of_numbers_and_text():
     with Kit() as kit:
         kit.load_doc({"aws": [{**put, "match": {"Item": {"v": {"$unordered": [{"$regex": "^\\d+$"}, "ok"]}}}}]})
         ddb().put_item(TableName="t", Item={"v": {"L": [{"N": "10"}, {"S": "ok"}]}})
+
+
+# == review round 9 ================================================================================================
+def test_never_counts_a_call_still_being_answered(monkeypatch):
+    slow_lookup(monkeypatch, 0.4)
+    with Kit() as kit:
+        kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT, "lenient": True}]})
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        t.start()
+        try:
+            time.sleep(0.05)
+            with pytest.raises(MockError, match="wanted no call, got 1"):
+                kit.verify("sqs.SendMessage", times=0, after=0.1)
+        finally:
+            t.join()
+
+
+def test_in_order_waits_for_a_call_still_being_answered(monkeypatch):
+    with Kit() as kit:
+        kit.load_doc(
+            {
+                "aws": [
+                    GET_STUB := {"service": "dynamodb", "operation": "GetItem", "response": {}},
+                    {"service": "sqs", "operation": "SendMessage", "response": SENT},
+                ]
+            }
+        )
+        ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})
+        slow_lookup(monkeypatch)
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        t.start()
+        try:
+            time.sleep(0.1)
+            kit.in_order("dynamodb.GetItem", "sqs.SendMessage")
+        finally:
+            t.join()
+    assert GET_STUB
+
+
+def test_a_match_that_is_not_an_object_is_refused():
+    with Kit() as kit, pytest.raises(MockError, match="match must be an object"):
+        kit.verify("POST /v1/refunds", match="json", times=0)
+
+
+def test_the_note_shows_an_answer_error_the_code_caught_in_the_test_thread():
+    kit = Kit(settle=0)
+    kit.answer("sqs.SendMessage", lambda r: r["Typo"], plain=True)
+    with kit:
+        try:
+            sqs().send_message(QueueUrl=Q, MessageBody="{}")
+        except Exception:
+            pass
+        note = kit.causes()
+        kit.aws.errors.clear()
+    assert "answer sqs.SendMessage raised KeyError: 'Typo'" in note
+
+
+def test_a_plain_regex_mismatch_does_not_ask_for_numbers():
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    kit = Kit()
+    kit.load_doc({"aws": [{**put, "match": {"Item": {"t": {"$unordered": [{"$regex": "^prod-"}]}}}}]})
+    with pytest.raises(MockError) as err, kit:
+        ddb().put_item(TableName="t", Item={"t": {"L": [{"S": "dev-1"}]}})
+    assert "'N'" not in str(err.value)

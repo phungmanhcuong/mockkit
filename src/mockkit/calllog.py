@@ -74,6 +74,15 @@ class CallLog:
         with self._cond:
             return list(self._calls)
 
+    def _listing(self) -> str:
+        """The calls as text, read while the lock is held (call by call they may still change)."""
+        return ", ".join(map(repr, self._calls))
+
+    def wait_settled(self, fits: Callable[[Call], bool], timeout: float) -> None:
+        """Wait until no call that `fits` is still being answered."""
+        with self._cond:
+            self._cond.wait_for(lambda: not any(not c.done and fits(c) for c in self._calls), timeout)
+
     def summary(self) -> str:
         return ", ".join(map(repr, self.calls)) or "none"
 
@@ -118,11 +127,22 @@ class CallLog:
         reached = True
         got: list[Call] = []
         everything: list[Call] = []
+        listing = ""
+
+        def enough() -> bool:  # one look: the count it saw is the count used
+            nonlocal got
+            got = found()
+            return len(got) >= lo
+
+        def settled() -> bool:  # no call of this kind is still being answered
+            fits = select()
+            return not any(not c.done and fits(c) for c in self._calls)
+
         if timeout is not None:  # until the count is reached (Mockito's timeout)
             with self._cond:
-                reached = self._cond.wait_for(lambda: len(found()) >= lo, timeout)
-                if not reached or after is None:  # read now, in the same look: nothing can change in between
-                    got, everything = found(), list(self._calls)
+                reached = self._cond.wait_for(enough, timeout)
+                if not reached:
+                    everything, listing = list(self._calls), self._listing()
             if not reached:
                 waited = f" (waited {timeout:g} s)"
         if after is not None and reached:  # then the whole time, so a late extra call is counted too (Mockito's after)
@@ -130,10 +150,13 @@ class CallLog:
             waited = (
                 f" (waited up to {timeout:g} s, then {after:g} s)" if timeout is not None else f" (after {after:g} s)"
             )
-        if reached and (timeout is None or after is not None):
+        if reached:
             with self._cond:
-                got = found()
-                everything = list(self._calls)
+                if hi is not None:  # 'never' and 'at most' must also count a call that is still being answered
+                    self._cond.wait_for(settled, 5.0)
+                if hi is not None or timeout is None or after is not None:
+                    got = found()
+                everything, listing = list(self._calls), self._listing()
         if len(got) >= lo and (hi is None or len(got) <= hi):
             return got
         if lo == hi:
@@ -144,7 +167,7 @@ class CallLog:
             want = f"at most {hi} call{'s' * (hi != 1)}"
         seqs = f" ({', '.join(f'#{c.seq}' for c in got)})" if got else ""
         text = f"{label}: wanted {want}, got {len(got)}{seqs}{waited}"
-        text += f"\n  calls: {', '.join(map(repr, everything)) or 'none'}"
+        text += f"\n  calls: {listing or 'none'}"
         hint = near(everything) if len(got) < lo else ""  # too many calls: the extra ones are the story
         return self._fail(text + (f"\n{hint}" if hint else ""))
 
