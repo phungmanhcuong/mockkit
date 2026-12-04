@@ -556,3 +556,82 @@ def test_the_story_section_shows_with_show_capture_no(pytester):
     r = pytester.runpytest("-p", "no:cacheprovider", "--show-capture=no")
     r.assert_outcomes(failed=1)
     r.stdout.fnmatch_lines(["*- Story -*", "*Then it fails*"])
+
+
+# -- answer with a function -----------------------------------------------------------------------------------------
+TOTALS = {"o-1": 1000, "o-2": 2000, "o-3": 3000}
+
+
+def get(oid):
+    return ddb().get_item(TableName="orders", Key={"pk": {"S": f"ORDER#{oid}"}})["Item"]
+
+
+def test_one_function_answers_every_order():
+    with Kit() as kit:
+        kit.answer("dynamodb.GetItem", lambda r: {"Item": {"total": TOTALS[r["Key"]["pk"][6:]]}}, plain=True)
+        assert [get(o)["total"] for o in TOTALS] == [{"N": "1000"}, {"N": "2000"}, {"N": "3000"}]
+    assert [c.stub for c in kit.calls] == ["answer dynamodb.GetItem"] * 3
+
+
+def test_without_plain_the_function_sees_and_returns_typed_values():
+    with Kit() as kit:
+        kit.answer("dynamodb.GetItem", lambda r: {"Item": {"pk": r["Key"]["pk"], "n": {"N": "7"}}})
+        assert get("o-1") == {"pk": {"S": "ORDER#o-1"}, "n": {"N": "7"}}
+
+
+def test_the_function_gets_a_copy_of_the_request():
+    def nosy(r):
+        r["Key"]["pk"] = "changed"
+        return {}
+
+    with Kit() as kit:
+        kit.answer("dynamodb.GetItem", nosy, plain=True)
+        ddb().get_item(TableName="orders", Key={"pk": {"S": "ORDER#o-1"}})
+    assert kit.calls[0].request["Key"]["pk"] == {"S": "ORDER#o-1"}
+
+
+def test_an_error_in_the_function_names_it():
+    kit = Kit()
+    kit.answer("dynamodb.GetItem", lambda r: {"Item": {"total": TOTALS[r["Key"]["pk"][6:]]}}, plain=True, name="totals")
+    with pytest.raises(MockError, match=r"answer totals raised KeyError: 'o-9'"), kit:
+        get("o-9")
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_an_error_in_the_function_in_another_thread_fails_the_test():
+    kit = Kit()
+    kit.answer("dynamodb.GetItem", lambda r: 1 / 0, plain=True, lenient=True)
+    with pytest.raises(MockError, match="answer dynamodb.GetItem raised ZeroDivisionError"), kit:
+        worker = threading.Thread(target=lambda: get("o-1"))
+        worker.start()
+        worker.join()
+
+
+def test_what_the_function_returns_is_checked_against_the_botocore_shape():
+    kit = Kit()
+    kit.answer("dynamodb.GetItem", lambda r: {"Item": "not a map"})
+    with pytest.raises(MockError, match="does not fit the botocore shape"), kit:
+        get("o-1")
+
+
+def test_match_times_and_lenient_work_as_for_stubs():
+    kit = Kit()
+    kit.answer("dynamodb.GetItem", lambda r: {}, plain=True, match={"Key": {"pk": "ORDER#o-1"}}, times=1)
+    with kit:
+        get_item = ddb().get_item
+        with pytest.raises(MockError, match=r"match.Key.pk"):
+            get_item(TableName="orders", Key={"pk": {"S": "ORDER#o-2"}})
+        get_item(TableName="orders", Key={"pk": {"S": "ORDER#o-1"}})
+        with pytest.raises(MockError, match="used up"):
+            get_item(TableName="orders", Key={"pk": {"S": "ORDER#o-1"}})
+    unused = Kit(settle=0)
+    unused.answer("dynamodb.GetItem", lambda r: {})
+    with pytest.raises(MockError, match=r"unused stub answer dynamodb.GetItem"), unused:
+        pass
+    with Kit() as kit:
+        kit.answer("dynamodb.GetItem", lambda r: {}, lenient=True)
+
+
+def test_answer_is_for_aws_http_stubs_have_template():
+    with pytest.raises(MockError, match="answer takes an AWS target"):
+        Kit().answer("GET /v1/orders/{id}", lambda r: {})

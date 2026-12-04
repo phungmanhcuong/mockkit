@@ -165,6 +165,38 @@ class Kit:
         if self._moto is None or service not in self.moto:
             raise MockError(f"this needs moto for {service}: @pytest.mark.mockkit(moto=[{service!r}])")
 
+    def answer(
+        self,
+        target: str,
+        fn: Callable[[Any], Any],
+        *,
+        plain: bool = False,
+        match: Any = None,
+        times: int | None = None,
+        lenient: bool = False,
+        name: str | None = None,
+    ) -> None:
+        """Answer an AWS call with a function of its request (Mockito's thenAnswer): one function for many orders
+        instead of one stub each. It gets a copy of the request (plain JSON with plain=True) and returns the
+        response, which is checked against the botocore shape like a stub's. `match`, `times`, `lenient` and
+        `name` work as in a stub; stubs are tried in the order they were added. Keep it stateless: for reads that
+        follow writes, use moto."""
+        kind, label, _ = parse_target(target)
+        if kind != "aws":
+            raise MockError(f"{target!r}: answer takes an AWS target; for HTTP use a stub with template: true")
+        service, op = label.split(".")
+        entry: dict[str, Any] = {"service": service, "operation": op, "plain": plain, "response": {}}
+        for key, value in (("match", match), ("times", times), ("name", name)):
+            if value is not None:
+                entry[key] = value
+        if lenient:
+            entry["lenient"] = True
+        self.load_doc({"aws": [entry]}, "answer")
+        added = self.aws.entries[-1]
+        added["_answer"], added["_label"] = fn, f"answer {name or label}"
+        if name is None:
+            added["_src"] = f"answer {label}"
+
     @property
     def calls(self) -> list[Call]:
         """Every AWS and HTTP call of this test, numbered in the order they happened."""

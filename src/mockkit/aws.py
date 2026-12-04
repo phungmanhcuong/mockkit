@@ -582,6 +582,18 @@ class AwsMock:
             raise MockError(f"{e['_src']}: the response needs ${{{unset}}}, which no earlier call has set") from None
         return {**e, "response": found if e.get("plain") else jsonable(found)}
 
+    def _call_answer(self, e: dict, model: OperationModel, params: dict) -> Any:
+        """Run an answer function (Mockito's thenAnswer) on a copy of the request, outside every lock. Its error
+        names the function and is kept for the end of the test, like a missing stub in another thread."""
+        request = copy.deepcopy(_untyped(model.input_shape, params) if e.get("plain") else params)
+        try:
+            return e["_answer"](request)
+        except Exception as err:
+            text = f"{e['_label']} raised {type(err).__name__}: {err}"
+            with self._lock:
+                self.errors.append((threading.current_thread().name, f"{e['service']}.{e['operation']}", text))
+            raise MockError(text) from err
+
     def _build(self, e: dict, model: OperationModel, params: dict) -> tuple:
         plain = bool(e.get("plain"))
         if "error" in e:
@@ -596,6 +608,8 @@ class AwsMock:
             from .textract import build
 
             body = build(e, model.name, params)
+        elif "_answer" in e:
+            body = self._call_answer(e, model, params)
         else:
             body = copy.deepcopy(e.get("response", {}))
         parsed = wire_response(e, model, body)
