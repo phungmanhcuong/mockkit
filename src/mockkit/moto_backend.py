@@ -3,6 +3,7 @@ Stubs still come first (a throttle, an error), and every other service stays str
 
 from __future__ import annotations
 
+import threading
 import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -24,6 +25,7 @@ def start(services: tuple[str, ...]) -> Any:
 
 
 _HOOKED: weakref.WeakSet[Any] = weakref.WeakSet()
+_LOCK = threading.Lock()
 
 
 def attach(client: Any) -> None:
@@ -32,9 +34,10 @@ def attach(client: Any) -> None:
 
     if client is None or not botocore_stubber.enabled:
         raise MockError("moto is not active, so this call would go to real AWS")
-    if client not in _HOOKED:
-        patch_client(client)
-        _HOOKED.add(client)
+    with _LOCK:
+        if client not in _HOOKED:
+            patch_client(client)
+            _HOOKED.add(client)
 
 
 @contextmanager
@@ -42,11 +45,12 @@ def setup() -> Iterator[None]:
     """Calls that prepare a test are not part of it."""
     from .aws import SETUP
 
+    before = getattr(SETUP, "on", False)
     SETUP.on = True
     try:
         yield
     finally:
-        SETUP.on = False
+        SETUP.on = before
 
 
 def _kind(value: Any) -> str:

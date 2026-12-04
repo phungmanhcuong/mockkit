@@ -492,3 +492,78 @@ def test_f(story, mockkit, how):
         assert rows.get_item(Key={"pk": "a.pdf"})["Item"] and got == ["paid"]
 """)
     r.assert_outcomes(passed=2)
+
+
+# -- round 5 ----------------------------------------------------------------------------------------------------------
+def test_r5_each_thread_gets_the_value_of_its_own_call(monkeypatch):
+    import threading
+    import time
+
+    stub = {
+        "service": "dynamodb",
+        "operation": "UpdateItem",
+        "plain": True,
+        "remember": {"id": "Key.pk"},
+        "response": {"Attributes": {"pk": "${id}"}},
+    }
+    old = AwsMock._build
+
+    def slow(self, *a):
+        time.sleep(0.01)
+        return old(self, *a)
+
+    monkeypatch.setattr(AwsMock, "_build", slow)
+    wrong = []
+    with AwsMock([stub]):
+        client = table()
+        go = threading.Barrier(4)
+
+        def call(pk):
+            go.wait()
+            got = client.update_item(Key={"pk": pk}, ReturnValues="ALL_NEW")["Attributes"]["pk"]
+            if got != pk:
+                wrong.append((pk, got))
+
+        ts = [threading.Thread(target=call, args=(f"p{i}",)) for i in range(4)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+    assert wrong == []
+
+
+def test_r5_preparing_inside_preparing_stays_preparing():
+    from mockkit.aws import SETUP
+    from mockkit.moto_backend import setup
+
+    with setup():
+        with setup():
+            pass
+        assert SETUP.on is True
+    assert SETUP.on is False
+
+
+def test_r5_a_client_made_before_moto_is_hooked_while_preparing():
+    import subprocess
+    import sys
+
+    code = f"""
+import boto3, socket
+old = boto3.resource("dynamodb", region_name="{R}", aws_access_key_id="t", aws_secret_access_key="t")
+def no(*a, **k): raise AssertionError("network")
+socket.getaddrinfo = no
+from mockkit import Kit
+from mockkit.moto_backend import setup
+with Kit(moto=["dynamodb"]) as kit:
+    kit.table("orders", region="{R}")
+    with setup():
+        old.Table("orders").put_item(Item={{"pk": "o-1"}})
+"""
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-600:]
+
+
+def test_r5_the_event_id_is_the_one_the_sender_was_given():
+    entry = {"Source": "s", "DetailType": "T", "Detail": "{}"}
+    (m,) = ev.sent("events", "PutEvents", {"Entries": [entry]}, {"Entries": [{"EventId": "evt-9"}]}, R)
+    assert m.event["id"] == "evt-9"

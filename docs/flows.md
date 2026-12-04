@@ -194,5 +194,6 @@ name. Example: [examples/flows](../examples/flows).
 - A handler's error fails the test, except with `"manual"`, where a Then can check it. AWS would try again.
 - `at_once` is one possible timing. It does not prove the code works for every timing.
 - `at_once` cannot show a handler that runs while the sender is still working in another thread.
+- A web request still running when the test ends is not waited for, so an error in it can go unseen.
 - Async clients cannot use moto here.
 - moto is an imitation of AWS, and stubs are what you wrote. Keep some tests against real services.

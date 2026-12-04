@@ -322,7 +322,13 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
     listen to), so a throttle followed by a success behaves as it does against AWS; the backoff sleep is skipped."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
-    if not active or getattr(SETUP, "on", False):
+    if not active:
+        return None
+    if getattr(SETUP, "on", False):
+        if client is not None and any(model.service_model.service_name in m.moto for m in active):
+            from . import moto_backend
+
+            moto_backend.attach(client)
         return None
     if active[-1].record:
         context["mockkit_record"] = active[-1]
@@ -523,11 +529,22 @@ class AwsMock:
                     self.memory.bind(expected, params, e["_src"])
                     if e.get("remember"):
                         self.memory.remember(e, _untyped(model.input_shape, params) if e.get("plain") else params)
+                    hit = self._filled(e)  # with this call's values, before another thread's call changes them
                     e["_used"] += 1
-                    return e
+                    return hit
                 else:
                     near.append(f"  {e['_src']}: {mismatch(expected, params)}")
         return None
+
+    def _filled(self, e: dict) -> dict:
+        """The entry with remembered values put into its response."""
+        if not self.memory.used_in(e.get("response")):
+            return e
+        try:
+            found = self.memory.resolve(e["response"])
+        except Unset as unset:
+            raise MockError(f"{e['_src']}: the response needs ${{{unset}}}, which no earlier call has set") from None
+        return {**e, "response": found if e.get("plain") else jsonable(found)}
 
     def _build(self, e: dict, model: OperationModel, params: dict) -> tuple:
         plain = bool(e.get("plain"))
@@ -545,14 +562,6 @@ class AwsMock:
             body = build(e, model.name, params)
         else:
             body = copy.deepcopy(e.get("response", {}))
-            if self.memory.used_in(body):
-                try:
-                    body = self.memory.resolve(body)
-                    body = body if plain else jsonable(body)
-                except Unset as unset:
-                    raise MockError(
-                        f"{e['_src']}: the response needs ${{{unset}}}, which no earlier call has set"
-                    ) from None
         parsed = wire_response(e, model, body)
         parsed["ResponseMetadata"] = _meta(200)
         return AWSResponse(None, 200, {}, None), parsed

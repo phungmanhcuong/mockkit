@@ -168,7 +168,10 @@ def sent(service: str, operation: str, p: dict, answer: dict, region: str) -> li
     if call == ("events", "PutEvents"):
         results = answer.get("Entries", [])
         failed_at = {i for i, r in enumerate(results) if r.get("ErrorCode")}
-        return [_bus(e, f"mockkit-{i}", region) for i, e in enumerate(p["Entries"]) if i not in failed_at]
+        event_ids = [r.get("EventId") for r in results] + [None] * len(p["Entries"])
+        return [
+            _bus(e, event_ids[i] or f"mockkit-{i}", region) for i, e in enumerate(p["Entries"]) if i not in failed_at
+        ]
     if call == ("s3", "PutObject"):
         return [_s3(p, str(answer.get("ETag", "")).strip('"'), region)]
     return []
