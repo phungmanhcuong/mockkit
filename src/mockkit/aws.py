@@ -431,7 +431,7 @@ def _answer(
     )
     for m in active:  # kept for the end of the test: another thread, or code that catches every error, hides it
         with m._lock:
-            m.errors.append((threading.current_thread().name, text))
+            m.errors.append((threading.current_thread().name, f"{service}.{op}", text))
     raise MockError(text)
 
 
@@ -485,7 +485,7 @@ class AwsMock:
         self.memory = Memory()
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
-        self.errors: list[tuple[str, str]] = []  # (thread, message) of every call no stub answered
+        self.errors: list[tuple[str, str, str]] = []  # (thread, target, message) of every call no stub answered
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
         self._lock = threading.Lock()
         self.add(entries or [])

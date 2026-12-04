@@ -281,6 +281,18 @@ class Kit:
                 return str(mismatch(heads, req["headers"], "match.headers"))
         return "differs (json_exact or body)"
 
+    def causes(self) -> str:
+        """What mockkit saw that can explain a failed test: HTTP calls no stub answered (a 501 the code turned
+        into another error) and AWS calls with no stub in other threads. Unused stubs are left out: after a
+        failure they are noise."""
+        seq = {id(c.request): c.seq for c in self.log.calls if c.kind == "http"}
+        lines: list[str] = []
+        for r in list(self.http.unmatched):
+            lines.append(f"{r['method']} {r['path']} (#{seq.get(id(r), '?')}): no stub answered")
+            lines += self.http.why.get(id(r), [])
+        lines += [f"{target} had no stub (in thread {t})" for t, target, _ in self.aws.errors if t != self._thread]
+        return "\n".join(lines)
+
     def _wait_for_unused(self) -> None:
         """A stub still unused at the end may be waiting for a call from another thread (an audit message sent
         after the function returned). Wait up to `settle` seconds for it; a test whose stubs are all used does
@@ -294,12 +306,14 @@ class Kit:
     def _end_checks(self) -> None:
         problems = [
             f"an AWS call had no stub (in thread {thread}): {text}"
-            for thread, text in self.aws.errors
+            for thread, _, text in self.aws.errors
             if thread != self._thread  # the test's own thread saw the error; another thread's died unseen
         ]
         problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
         problems += [
-            f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}" + self._paste(r)
+            f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}"
+            + "".join(f"\n{w}" for w in self.http.why.get(id(r), []))
+            + self._paste(r)
             for r in self.http.unmatched
         ]
         problems += [f"request {v}" for v in self.http.contract_violations]

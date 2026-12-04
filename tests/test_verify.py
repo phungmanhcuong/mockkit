@@ -478,3 +478,81 @@ def test_the_plugin_fails_a_thread_without_a_stub_and_reads_mockkit_settle(pytes
     r = pytester.runpytest("-p", "no:cacheprovider", "-W", "ignore::pytest.PytestUnhandledThreadExceptionWarning")
     r.assert_outcomes(passed=3, errors=2)  # a teardown error is counted next to the passed call
     r.stdout.fnmatch_lines(["*an AWS call had no stub (in thread Thread-*", "*unused stub inline#aws[[]0[]]*"])
+
+
+# -- the real cause under the error ---------------------------------------------------------------------------------
+CAUSE = """
+    import threading, boto3, pytest, requests
+
+    R = "ap-southeast-1"
+    Q = f"https://sqs.{R}.amazonaws.com/123456789012/audit"
+    PAY = {"method": "POST", "path": "/v1/refunds", "name": "pay", "times": 1, "json": {"id": "pr_9"},
+           "match": {"headers": {"Idempotency-Key": "r-1"}}}
+
+    def post(kit, key):
+        r = requests.post(f"{kit.url}/v1/refunds", json={}, headers={"Idempotency-Key": key}, timeout=5)
+        r.raise_for_status()
+        return r.json()["id"]
+
+    def test_wrong_header(mockkit):
+        mockkit.load_doc({"http": [PAY]})
+        post(mockkit, "r-2")
+
+    def test_paid_twice(mockkit):
+        mockkit.load_doc({"http": [PAY]})
+        post(mockkit, "r-1")
+        post(mockkit, "r-1")
+
+    def test_needs_a_value(mockkit):
+        stub = {**PAY, "match": {"headers": {"Idempotency-Key": "${rid}"}}}
+        mockkit.load_doc({"http": [stub], "aws": [{"service": "sqs", "operation": "SendMessage", "lenient": True,
+            "match": {"MessageBody": {"$regex": "(?P<rid>r-[0-9]+)"}}, "response": {"MessageId": "m"}}]})
+        post(mockkit, "r-1")
+
+    def test_thread_error_behind_a_failure(mockkit):
+        sqs = boto3.client("sqs", region_name=R)
+        t = threading.Thread(target=lambda: sqs.send_message(QueueUrl=Q, MessageBody="x"))
+        t.start()
+        t.join()
+        assert False, "the code under test noticed nothing"
+"""
+
+
+def test_a_failed_test_shows_the_real_cause_even_with_show_capture_no(pytester):
+    pytester.makepyfile(CAUSE)
+    r = pytester.runpytest(
+        "-p", "no:cacheprovider", "--show-capture=no", "-W", "ignore::pytest.PytestUnhandledThreadExceptionWarning"
+    )
+    r.assert_outcomes(failed=4)
+    r.stdout.fnmatch_lines(
+        [
+            "*- mockkit -*",
+            "*POST /v1/refunds (#1): no stub answered*",
+            "*  pay: match.headers.idempotency-key: stub wants 'r-1', request has 'r-2'*",
+            "*POST /v1/refunds (#2): no stub answered*",
+            "*  pay: used up (times=1)*",
+            "*  pay: needs ${rid}, which no call has set yet*",
+            "*sqs.SendMessage had no stub (in thread Thread-*",
+        ]
+    )
+
+
+def test_a_passing_test_with_an_unanswered_http_call_says_why(write):
+    kit = Kit()
+    kit.load_doc({"http": [{"method": "POST", "path": "/v1/refunds", "name": "pay", "match": {"json": {"amount": 1}}}]})
+    with pytest.raises(MockError) as err, kit:
+        requests.post(f"{kit.url}/v1/refunds", json={"amount": 2}, timeout=5)
+        requests.post(f"{kit.url}/v1/refunds", json={"amount": 1}, timeout=5)
+    assert "pay: match.json.amount: stub wants 1, request has 2" in str(err.value)
+
+
+def test_the_story_section_shows_with_show_capture_no(pytester):
+    pytester.makepyfile("""
+        def test_story(story):
+            story.given("nothing")
+            with story.then("it fails"):
+                assert 1 == 2
+    """)
+    r = pytester.runpytest("-p", "no:cacheprovider", "--show-capture=no")
+    r.assert_outcomes(failed=1)
+    r.stdout.fnmatch_lines(["*- Story -*", "*Then it fails*"])

@@ -89,6 +89,7 @@ class HttpMock:
         self.entries: list[dict] = []
         self.calls: list[dict] = []
         self.unmatched: list[dict] = []
+        self.why: dict[int, list[str]] = {}  # id of an unmatched request -> why each stub for its route said no
         self.contract_violations: list[str] = []
         self.memory = Memory()
         self._lock = threading.Lock()
@@ -188,6 +189,11 @@ class HttpMock:
                     break
             if hit is None:
                 self.unmatched.append(req)
+                self.why[id(req)] = [
+                    f"  {e.get('name', e['_src'])}: {self._why_not(e, req)}"
+                    for e in self.entries
+                    if e.get("method", "GET").upper() == r.method and self._path(e, r.path)
+                ]
             listing = [f"{e['_src']}: {e.get('method', 'GET')} {e['path']}" for e in self.entries]
         if hit is None:
             return Response(
@@ -271,6 +277,21 @@ class HttpMock:
         self.memory.bind({k.lower(): v for k, v in m.get("headers", {}).items()}, req["headers"], e["_src"])
         self.memory.remember(e, {k: req[k] for k in ("json", "query", "path", "headers", "body")})
 
+    def _why_not(self, e: dict, req: dict) -> str:
+        """Why a stub for this route did not answer: used up, a remembered value not set yet, or the first field
+        that differs."""
+        from .aws import mismatch
+
+        if not available(e):
+            return f"used up (times={e['times']})"
+        m = e.get("match", {})
+        if self.memory.used_in(m):
+            try:
+                m = jsonable(self.memory.resolve(m))
+            except Unset as unset:
+                return f"needs ${{{unset}}}, which no call has set yet"
+        return why_http(m, req, mismatch)
+
     def _match(self, e: dict, req: dict) -> bool:
         m = e.get("match", {})
         if self.memory.used_in(m):
@@ -299,3 +320,18 @@ class HttpMock:
                 or json.dumps(m["json_exact"], sort_keys=True) == json.dumps(req["json"], sort_keys=True)
             )
         )
+
+
+def why_http(m: dict, req: dict, mismatch: Any) -> str:
+    """First part of an HTTP `match` that the request does not meet, in words."""
+    for part in ("query", "json"):
+        if part in m and not matches(m[part], req.get(part)):
+            return str(mismatch(m[part], req.get(part), f"match.{part}"))
+    heads = {k.lower(): v for k, v in m.get("headers", {}).items()}
+    if heads and not matches(heads, req["headers"]):
+        return str(mismatch(heads, req["headers"], "match.headers"))
+    if "json_exact" in m:
+        return f"match.json_exact: stub wants {m['json_exact']!r}, request has {req.get('json')!r}"
+    if "body_contains" in m:
+        return f"match.body_contains: {m['body_contains']!r} is not in the body"
+    return "match differs (sigv4_service)"

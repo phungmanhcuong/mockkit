@@ -58,13 +58,18 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
     rep = outcome.get_result()
     if rep.when in ("setup", "call") and not rep.passed:  # failed, skipped or xfailed: not a clean run
         item.stash[_FAILED] = True
+    kit = item.stash.get(_KIT, None)
+    if rep.failed and rep.when == "call" and kit is not None:
+        cause = kit.causes()
+        if cause:
+            _section(rep, "mockkit", cause)
     story = item.stash.get(_STORY, None)
     if story is None and "story" not in getattr(item, "fixturenames", ()):  # also `request.getfixturevalue("story")`
         return
     if rep.failed and story is not None:
         if rep.when == "call":
             story.attribute_late_problems(unused=False)  # e.g. the unmatched HTTP call behind an HTTPError
-        rep.sections.append(("Story", story.transcript()))
+        _section(rep, "Story", story.transcript())
     if item.config.getoption("mockkit_stories"):
         from .stories_doc import KEY, base_record
 
@@ -78,7 +83,18 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
         rep.user_properties.append((KEY, record))
 
 
+def _section(rep: pytest.TestReport, title: str, text: str) -> None:
+    """Text under the failure. On the traceback itself when possible: report sections are hidden by
+    --show-capture=no."""
+    add = getattr(rep.longrepr, "addsection", None)
+    if add is not None:
+        add(title, text)
+    else:
+        rep.sections.append((title, text))
+
+
 _FAILED = pytest.StashKey[bool]()
+_KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
 
 
@@ -113,6 +129,7 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
         settle=settle,
     )
     kit.__enter__()
+    request.node.stash[_KIT] = kit
     try:
         yield kit
     finally:
