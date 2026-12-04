@@ -213,6 +213,16 @@ class Kit:
             return 0, 0
         return paste.append_stubs(self.files[0], {"aws": new_aws, "http": new_http})
 
+    def _url_hint(self) -> list[str]:
+        """The most common first mistake: HTTP stubs that nothing could reach, because the code still calls the real
+        API. Said only when nothing read mockkit.url (also through env={"X": "{url}"})."""
+        if not self.http.unused() or self.http.url_read:
+            return []
+        return [
+            "HTTP stubs were not used and the code never used mockkit's HTTP server: point the code's base URL at "
+            'mockkit.url, e.g. @pytest.mark.mockkit("mocks/x.json", env={"PAY_URL": "{url}"})'
+        ]
+
     def _paste(self, r: dict) -> str:
         known = any(
             e.get("method", "GET").upper() == r["method"] and e["_rx"].fullmatch(r["path"]) for e in self.http.entries
@@ -520,6 +530,7 @@ class Kit:
                 lines.append(f"{said} (in thread {name})")
                 if kind == "no stub":  # why each stub for this operation said no
                     lines += _stub_reasons(text)
+        lines += self._url_hint()
         handler = self.http._errors + self.http._server_errors()
         lines += [f"HTTP stub handler failed: {err!r}" for err in handler]
         lines += [f"request {v}" for v in self.http.contract_violations]
@@ -572,6 +583,7 @@ class Kit:
     def _end_checks(self) -> None:
         problems = self._thread_errors()
         problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
+        problems += self._url_hint()
         problems += [
             f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}"
             + "".join(f"\n{w}" for w in self.http.why.get(id(r), []))

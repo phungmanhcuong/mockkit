@@ -94,6 +94,7 @@ class HttpMock:
         self.memory = Memory()
         self._lock = threading.Lock()
         self._server: HTTPServer | None = None
+        self.url_read = False  # set when anything asks for the server's URL
         self._errors: list[Any] = []  # handler errors of servers already stopped
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.add(entries or [])
@@ -112,6 +113,7 @@ class HttpMock:
 
     @property
     def url(self) -> str:
+        self.url_read = True  # the code was pointed at the server: no "never used the server" hint
         if self._server is None:
             self.start()
         assert self._server is not None

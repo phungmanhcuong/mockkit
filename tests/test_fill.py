@@ -443,3 +443,43 @@ def test_after():
     assert SEEN == ["q-test"]
 """
     envrun(body).assert_outcomes(passed=2)
+
+
+# -- the server URL hint ----------------------------------------------------------------------------------------------
+HINT = "the code never used mockkit's HTTP server"
+STUB = '{"http": [{"method": "GET", "path": "/v1/x", "json": {}}]}'
+
+
+@pytest.fixture
+def hintrun(pytester):
+    pytester.makefile(".json", **{"mocks/h": STUB})
+
+    def run(body):
+        pytester.makepyfile(test_it="import os, pytest, requests\n" + body)
+        return pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider").stdout.str()
+
+    return run
+
+
+def test_the_hint_when_a_failed_test_never_used_the_server(hintrun):
+    out = hintrun(
+        '@pytest.mark.mockkit("mocks/h.json")\ndef test_it():\n    assert False, "the code called the real API"\n'
+    )
+    assert HINT in out.split("- mockkit -", 1)[1]
+
+
+def test_the_hint_at_the_end_of_a_test_that_passed(hintrun):
+    out = hintrun('@pytest.mark.mockkit("mocks/h.json")\ndef test_it():\n    pass\n')
+    assert "unused stub" in out and HINT in out
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '@pytest.mark.mockkit("mocks/h.json")\ndef test_it(mockkit):\n    mockkit.url\n    assert False\n',
+        '@pytest.mark.mockkit("mocks/h.json", env={"API": "{url}"})\ndef test_it():\n    assert False\n',
+        '@pytest.mark.mockkit("mocks/h.json")\ndef test_it(mockkit):\n    mockkit.url\n',
+    ],
+)
+def test_no_hint_when_the_url_was_read(hintrun, body):
+    assert HINT not in hintrun(body)
