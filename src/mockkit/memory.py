@@ -145,7 +145,6 @@ class Memory:
             for a, b in zip(expected, actual, strict=False):
                 self.bind(a, b, src)
 
-    def remember(self, entry: dict, request: Any, convert: Any = None) -> None:
+    def remember(self, entry: dict, request: Any) -> None:
         for name, path in entry.get("remember", {}).items():
-            value = dig(request, path, entry["_src"])
-            self.put(name, convert(value) if convert else value, entry["_src"])
+            self.put(name, dig(request, path, entry["_src"]), entry["_src"])

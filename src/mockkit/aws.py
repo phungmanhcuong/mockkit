@@ -380,7 +380,10 @@ def _answer(
         moto_backend.attach(client)
         return None
     hint = (
-        "" if near else "\n" + paste.text("aws", paste.aws_stub(service, op, request, model.output_shape is not None))
+        ""
+        if near
+        else "\n"
+        + paste.text("aws", paste.aws_stub(service, op, request, model.input_shape, model.output_shape is not None))
     )
     others = sorted({f"{e['service']}.{e['operation']}" for m in active for e in m.entries} - {f"{service}.{op}"})
     raise MockError(
@@ -405,18 +408,26 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
                 fn(message)
 
 
-def _untyped(v: Any) -> Any:
+def _untyped(shape: Shape | None, v: Any) -> Any:
     """Typed DynamoDB values -> what TypeSerializer turns back into exactly the same (Decimal, sets and binary kept)."""
-    if isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ("S", "N", "BOOL", "NULL", "M", "L", "SS", "NS"):
+    if shape is None:
+        return v
+    if shape.name == "AttributeValue" and isinstance(v, dict) and len(v) == 1:
+        kind, value = next(iter(v.items()))
+        if kind == "M":
+            return {k: _untyped(shape, x) for k, x in value.items()}
+        if kind == "L":
+            return [_untyped(shape, x) for x in value]
+        if kind == "B":
+            return base64.b64decode(value) if isinstance(value, str) else json.dumps(value).encode()
+        if kind == "BS":
+            return {base64.b64decode(x) if isinstance(x, str) else json.dumps(x).encode() for x in value}
         return _DE.deserialize(v)
-    if isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ("B", "BS"):
-        raw = next(iter(v.values()))
-        if isinstance(raw, list):
-            return {base64.b64decode(x) for x in raw}
-        return base64.b64decode(raw) if isinstance(raw, str) else raw
     if isinstance(v, dict):
-        return {k: _untyped(x) for k, x in v.items()}
-    return [_untyped(x) for x in v] if isinstance(v, list) else v
+        members = getattr(shape, "members", None)
+        inner = getattr(shape, "value", None)
+        return {k: _untyped(members.get(k) if members is not None else inner, x) for k, x in v.items()}
+    return [_untyped(getattr(shape, "member", None), x) for x in v] if isinstance(v, list) else v
 
 
 class AwsMock:
@@ -509,7 +520,8 @@ class AwsMock:
                 if matches(expected, params):
                     e["_used"] += 1
                     self.memory.bind(expected, params, e["_src"])
-                    self.memory.remember(e, params, _untyped if e.get("plain") else None)
+                    if e.get("remember"):
+                        self.memory.remember(e, _untyped(model.input_shape, params) if e.get("plain") else params)
                     return e
                 else:
                     near.append(f"  {e['_src']}: {mismatch(expected, params)}")

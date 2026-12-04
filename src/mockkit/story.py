@@ -15,11 +15,13 @@ writes the scenarios as a document (see mockkit.stories_doc).
 from __future__ import annotations
 
 import inspect
+import itertools
 import os
 import re
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Generic, ParamSpec, TypeVar, overload
 
@@ -50,7 +52,7 @@ class Fact:
     stub: str | dict | list[str | dict] | None = None
 
 
-@dataclass
+@dataclass(eq=False)
 class Step:
     keyword: str
     text: str
@@ -60,6 +62,7 @@ class Step:
     after: str = ""  # a step run by a message: the step that sent it
     late: bool = False  # the problem was found after later steps ran (teardown checks, an unchecked error)
     marks: tuple[int, int] = (0, 0)  # contract violations and unmatched HTTP calls seen when the step started
+    ended: tuple[int, int] | None = None  # the same counts when it ended (When steps): steps can run inside others
     entries: list[dict] = field(default_factory=list, repr=False)  # the stub entries this step loaded
 
     def as_dict(self) -> dict[str, Any]:
@@ -136,7 +139,9 @@ class Story:
         self._results: list[Result[Any]] = []
         self._consumers: list[Consumer] = []
         self._pending: list[tuple[Message, Consumer]] = []
-        self._running: list[Step] = []  # innermost last: the step a message is sent from
+        self._stack = threading.local()  # per thread, innermost last: the step a message is sent from
+        self._outer: Step | None = None  # the step of the test itself, for messages sent from other threads
+        self._groups = itertools.count(1)
         self._broken: BaseException | None = (
             None  # a consumer's error under "at_once": raised after the sender returned
         )
@@ -166,7 +171,9 @@ class Story:
                 step.stubs.append(self._load(s, f"<inline stub {len(self.steps)}.{i + 1}>"))
                 step.entries += self.kit.aws.entries[before[0] :] + self.kit.http.entries[before[1] :]
             if run is not None:
-                run()
+                with self._inside(step):
+                    run()
+                self._after_when()
         except Exception as e:
             self._fail(step, e)
             raise
@@ -198,9 +205,9 @@ class Story:
         self._results.append(result)
         if action is None:
             return _WhenBlock(self, result)
-        self._running.append(step)
         try:
-            value = action(*args, **kwargs)
+            with self._inside(step):
+                value = action(*args, **kwargs)
         except MockError as e:  # a request no stub matches is a test problem, never the business outcome
             self._fail(step, e)
             raise
@@ -210,8 +217,6 @@ class Story:
             if not isinstance(e, _PASS_THROUGH):
                 self._fail(step, e)
             raise
-        finally:
-            self._running.remove(step)
         if result._error is not None:
             self._after_when()  # messages sent before the error are on their way all the same
             return result
@@ -251,24 +256,39 @@ class Story:
         self._delivery = how
 
     def deliver(self, source: str, *, times: int = 1) -> Result[Any]:
-        """With `delivery = "manual"`: hand the one waiting message from `source` to its consumer, `times` times.
+        """With `delivery = "manual"`: hand the one waiting message from `source` to its consumers, `times` times.
         Returns the last Result, so a Then can check an expected error."""
         __tracebackhide__ = True
+        if times < 1:
+            raise ValueError(f"times must be at least 1, not {times}")
         wanted = source if ":" in source else f"sqs:{source}"
-        waiting = [p for p in self._pending if p[1].source == wanted]
-        if len(waiting) != 1:
-            raise AssertionError(f"{len(waiting)} messages from {source!r} are waiting, expected 1{self._waiting()}")
+        waiting = [(m, c) for m, c in self._pending if c.source == wanted or m.source == wanted]
+        count = len({m.group for m, _ in waiting})
+        if count != 1:
+            raise AssertionError(f"{count} messages from {source!r} are waiting, expected 1{self._waiting()}")
         self.check_results()
-        self._pending.remove(waiting[0])
         result: Result[Any] | None = None
-        for _ in range(times):
-            if result is not None and result._error is not None:
-                result._checked = True  # a failed delivery is followed by another one, as with a real queue
-            result = self._consume(*waiting[0])
-            if result._error is not None:
-                self._results.append(result)
-        assert result is not None, "times must be at least 1"
+        for message, c in waiting:
+            self._pending.remove((message, c))
+            for n in range(times):
+                result = self._consume(message, c)
+                if n + 1 == times:  # an earlier failed delivery is followed by another one, as with a real queue
+                    self._results.append(result)
+        assert result is not None
         return result
+
+    @contextmanager
+    def _inside(self, step: Step) -> Iterator[None]:
+        """Messages sent by this thread now come from `step`."""
+        stack = self._stack.__dict__.setdefault("steps", [])
+        outer, self._outer = self._outer, self._outer or step
+        stack.append(step)
+        try:
+            yield
+        finally:
+            stack.pop()
+            self._outer = outer
+            step.ended = len(self.kit.http.contract_violations), len(self.kit.http.unmatched)
 
     def _waiting(self) -> str:
         return "".join(
@@ -276,18 +296,24 @@ class Story:
         )
 
     def _sent(self, message: Message) -> None:
-        message.producer = self._running[-1].text if self._running else "the test"
+        stack = self._stack.__dict__.get("steps", [])
+        sender = stack[-1] if stack else self._outer
+        message.producer = sender.text if sender else "the test"
+        message.group = next(self._groups)
         for c in self._consumers:
             if not listens(c.source, message.source):
                 continue
-            if self._delivery == "at_once" and self._running:
+            one = replace(message)
+            if self._delivery == "at_once" and sender is not None:
                 if self._broken is None:
                     try:
-                        self._run_now(message, c)
+                        self._run_now(one, c)
+                    except _PASS_THROUGH:
+                        raise
                     except BaseException as e:  # the sender must not see its consumer's error
                         self._broken = e
             else:
-                self._pending.append((message, c))
+                self._pending.append((one, c))
 
     def _run_now(self, message: Message, c: Consumer) -> None:
         result = self._consume(message, c)
@@ -315,9 +341,13 @@ class Story:
         step.after = message.producer
         result: Result[Any] = Result(step, self)
         c.delivered += 1
-        self._running.append(step)
         try:
-            result.value = c.handler(message.deliver(), None)
+            with self._inside(step):
+                value = c.handler(message.deliver(), None)
+            if inspect.iscoroutine(value):
+                value.close()
+                raise MockError("the handler returned a coroutine: AWS Lambda calls a plain function")
+            result.value = value
         except MockError as e:
             self._fail(step, e)
             raise
@@ -327,8 +357,6 @@ class Story:
             if not isinstance(e, _PASS_THROUGH):
                 self._fail(step, e)
             raise
-        finally:
-            self._running.remove(step)
         if result._error is not None and hasattr(result._error, "add_note"):
             result._error.add_note(f"[mockkit story] message from {message.producer!r}: {_short(message.preview)}")
         return result
@@ -384,11 +412,10 @@ class Story:
         http = self.kit.http
 
         def step_at(index: int, which: int) -> Step | None:
-            owner = None
-            for s in self.steps:
-                if s.marks[which] <= index:
-                    owner = s
-            return owner
+            started = [s for s in self.steps if s.marks[which] <= index]
+            running = [s for s in started if s.ended is not None and index < s.ended[which]]
+            found = running or started
+            return found[-1] if found else None
 
         late = [(step_at(i, 0), f"request {v}") for i, v in enumerate(http.contract_violations)]
         late += [
@@ -451,11 +478,12 @@ class _WhenBlock:
         self.story, self.result = story, result
 
     def __enter__(self) -> Result[Any]:
-        self.story._running.append(self.result._step)
+        self._inside = self.story._inside(self.result._step)
+        self._inside.__enter__()
         return self.result
 
     def __exit__(self, kind: type[BaseException] | None, e: BaseException | None, tb: Any) -> bool:
-        self.story._running.remove(self.result._step)
+        self._inside.__exit__(None, None, None)
         if e is None and inspect.iscoroutine(self.result._value):
             self.result._value.close()
             err = TypeError("result.value is a coroutine: did you forget `await`?")

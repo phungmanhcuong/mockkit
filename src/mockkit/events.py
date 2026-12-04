@@ -23,6 +23,7 @@ class Message:
     preview: str
     producer: str = ""
     receives: int = field(default=0)
+    group: int = 0  # the same for every consumer of one message
 
     def deliver(self) -> dict:
         """The event for the next delivery; SQS counts deliveries in ApproximateReceiveCount."""
@@ -119,7 +120,7 @@ def _bus(entry: dict, event_id: str, region: str) -> Message:
 
 def _s3(p: dict, etag: str, region: str) -> Message:
     body = p.get("Body", b"")
-    data = body if isinstance(body, bytes) else str(body).encode()
+    data = bytes(body) if isinstance(body, (bytes, bytearray, memoryview)) else str(body).encode()
     obj = {
         "key": quote_plus(p["Key"], safe="/"),  # S3 sends the key URL-encoded, a space as "+"
         "size": len(data),
@@ -153,8 +154,11 @@ def sent(service: str, operation: str, p: dict, answer: dict, region: str) -> li
         return [_sqs(p["QueueUrl"], p["MessageBody"], p.get("MessageAttributes", {}), mid, region, p)]
     if call == ("sqs", "SendMessageBatch"):  # one call can succeed for some messages and fail for others
         failed = {f["Id"] for f in answer.get("Failed", [])}
+        ids = {s["Id"]: s.get("MessageId") for s in answer.get("Successful", [])}
         return [
-            _sqs(p["QueueUrl"], e["MessageBody"], e.get("MessageAttributes", {}), f"mockkit-{e['Id']}", region, e)
+            _sqs(
+                p["QueueUrl"], e["MessageBody"], e.get("MessageAttributes", {}), ids.get(e["Id"]) or e["Id"], region, e
+            )
             for e in p["Entries"]
             if e["Id"] not in failed
         ]

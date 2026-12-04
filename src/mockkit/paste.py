@@ -7,7 +7,8 @@ import json
 import re
 from typing import Any
 
-from boto3.dynamodb.types import Binary, TypeDeserializer
+from boto3.dynamodb.types import TypeDeserializer
+from botocore.model import Shape
 
 from .memory import jsonable
 
@@ -15,26 +16,35 @@ LIMIT = 400  # longest text kept from a request
 ID = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?<![0-9a-zA-Z])[0-9a-f]{8,}(?![0-9a-zA-Z])"
 )
-SECRET = re.compile(r"secret|token|passw|api[-_]?key|authoriz|credential|cookie|signature|private", re.I)
+_WORDS = "secret|token|passw|api[-_]?key|authoriz|credential|cookie|signature|private"
+SECRET = re.compile(_WORDS, re.I)
+# a secret inside text: JSON or form fields, URL parameters, login headers, user:password@ in a URL
+IN_TEXT = re.compile(
+    rf"(?:{_WORDS})[\w-]*[\"']?\s*[=:]\s*\S|\b(?:bearer|basic)\s+\S{{6,}}|://[^/\s:@]+:[^/\s@]+@", re.I
+)
 TODO = {"$todo": "fill in what the service answers"}
 _DE = TypeDeserializer()
-_TYPES = {"S", "N", "BOOL", "NULL", "M", "L", "SS", "NS", "BS", "B"}
 
 
-def plain(v: Any) -> Any:
+def plain(shape: Shape | None, v: Any) -> Any:
     """Typed DynamoDB values -> plain JSON; what plain JSON cannot hold (sets, binary) only says it was there."""
-    if isinstance(v, dict) and len(v) == 1 and next(iter(v)) in _TYPES:
-        if next(iter(v)) in ("SS", "NS", "BS", "B"):
+    if shape is None:
+        return v
+    if shape.name == "AttributeValue" and isinstance(v, dict) and len(v) == 1:
+        kind, value = next(iter(v.items()))
+        if kind in ("SS", "NS", "BS", "B"):
             return {"$exists": True}
-        if next(iter(v)) == "M":
-            return {k: plain(x) for k, x in v["M"].items()}
-        if next(iter(v)) == "L":
-            return [plain(x) for x in v["L"]]
-        got = _DE.deserialize(v)
-        return {"$exists": True} if isinstance(got, Binary) else jsonable(got)
+        if kind == "M":
+            return {k: plain(shape, x) for k, x in value.items()}
+        if kind == "L":
+            return [plain(shape, x) for x in value]
+        return jsonable(_DE.deserialize(v))
     if isinstance(v, dict):
-        return {k: plain(x) for k, x in v.items()}
-    return [plain(x) for x in v] if isinstance(v, list) else v
+        members = getattr(shape, "members", None)
+        return {
+            k: plain(members.get(k) if members is not None else getattr(shape, "value", None), x) for k, x in v.items()
+        }
+    return [plain(getattr(shape, "member", None), x) for x in v] if isinstance(v, list) else v
 
 
 def tidy(v: Any, key: str = "") -> Any:
@@ -49,9 +59,7 @@ def tidy(v: Any, key: str = "") -> Any:
     if isinstance(v, bytes):
         return {"$exists": True}
     if isinstance(v, str):
-        if v[:1] in "{[" and SECRET.search(v):  # JSON text that names a secret
-            return {"$exists": True}
-        if len(v) > LIMIT:
+        if len(v) > LIMIT or IN_TEXT.search(v):
             return {"$exists": True}
         if ID.search(v):
             out, at = "", 0
@@ -62,9 +70,9 @@ def tidy(v: Any, key: str = "") -> Any:
     return v
 
 
-def aws_stub(service: str, operation: str, request: dict, has_answer: bool) -> dict:
+def aws_stub(service: str, operation: str, request: dict, shape: Shape | None, has_answer: bool) -> dict:
     is_ddb = service == "dynamodb"
-    match = tidy(plain(request) if is_ddb else request)
+    match = tidy(plain(shape, request) if is_ddb else request)
     stub: dict = {"service": service, "operation": operation, "match": match}
     if is_ddb:
         stub["plain"] = True
@@ -74,7 +82,7 @@ def aws_stub(service: str, operation: str, request: dict, has_answer: bool) -> d
 
 
 def http_stub(method: str, path: str, query: dict, body: Any) -> dict:
-    match = {k: tidy(v) for k, v in (("query", query), ("json", body)) if v}
+    match = {k: tidy(v) for k, v in (("query", query or None), ("json", body)) if v is not None}
     stub: dict = {"method": method, "path": path}
     if match:
         stub["match"] = match
