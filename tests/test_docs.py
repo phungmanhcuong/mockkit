@@ -54,12 +54,13 @@ def test_readme_code_blocks_equal_the_files_they_show():
             assert code == gen_docs.functions(ROOT / file)[name], ref
 
 
-def test_flow_guide_shows_the_real_example():
-    (ref, code) = re.search(
-        r"<!-- function: ([^ ]+) -->\n```python\n(.*?)\n```", (ROOT / "docs/flows.md").read_text(), re.S
-    ).groups()
-    file, name = ref.split("::")
-    assert code == gen_docs.functions(ROOT / file)[name]
+@pytest.mark.parametrize("page", ["docs/flows.md", "docs/mockito.md"])
+def test_guides_show_the_real_examples(page):
+    quoted = re.findall(r"<!-- function: ([^ ]+) -->\n```python\n(.*?)\n```", (ROOT / page).read_text(), re.S)
+    assert quoted
+    for ref, code in quoted:
+        file, name = ref.split("::")
+        assert code == gen_docs.functions(ROOT / file)[name], ref
 
 
 def test_message_quoted_in_the_docs_is_real(monkeypatch):

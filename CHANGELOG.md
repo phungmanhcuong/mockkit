@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-04
+
+Checks borrowed from Mockito. We planted 10 bugs in a refund service and made 3 harmless changes. A careful 0.4 test
+caught all 10 bugs, but it also failed on all 3 harmless changes. A test written with `verify` and `in_order` catches
+all 10 bugs and stays green on the harmless changes ([guide](docs/mockito.md)).
+
+### Added
+- `mockkit.verify(target, times=..., match=..., timeout=..., after=...)`: how often a call happened. No count means
+  exactly once, as in Mockito. `timeout` waits for calls from other threads; `after` waits the whole time.
+- `mockkit.in_order(...)`: the order of calls, across AWS and HTTP.
+- `mockkit.calls`: every AWS and HTTP call of the test, numbered in the order they happened.
+- `{"$unordered": [...]}`: a list with the same items in any order.
+- `"lenient": true` (the stub may stay unused) and `"name"` on stubs.
+- `mockkit.answer("dynamodb.GetItem", fn)`: one function answers many calls.
+- A note under a failed test names the real cause: which HTTP stub did not answer, and why.
+- ini `mockkit_settle`: the end check waits up to 1 second for late calls while a stub is unused.
+
+### Fixed
+- An AWS call with no stub in another thread let the test pass (pytest only warned). Now the test fails.
+- The Story section was hidden by `--show-capture=no`.
+
 ## [0.4.0] - 2026-12-04
 
 Whole-flow tests and easier writing. Measured on 15 planted hand-off bugs: the best 0.3.0 test caught 13, a flow test
@@ -72,7 +93,8 @@ proxy_mock and pytest-recording ([comparison](docs/comparison.md)). Each behavio
 - Recording from real AWS with redaction; OpenAI fake data cached in files (experimental).
 - pytest plugin with strict teardown checks; CLI `mockkit check | openapi | fake`.
 
-[0.4.0]: https://github.com/phungmanhcuong/mockkit/compare/5b49a32...main
+[0.5.0]: https://github.com/phungmanhcuong/mockkit/compare/ad58e9e...main
+[0.4.0]: https://github.com/phungmanhcuong/mockkit/compare/5b49a32...ad58e9e
 [0.3.0]: https://github.com/phungmanhcuong/mockkit/compare/a72a2ee...5b49a32
 [0.2.0]: https://github.com/phungmanhcuong/mockkit/compare/9fc66e4...a72a2ee
 [0.1.0]: https://github.com/phungmanhcuong/mockkit/tree/9fc66e4

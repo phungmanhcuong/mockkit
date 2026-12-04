@@ -36,6 +36,7 @@ and no network.
 | 📖 **Tests as documentation** | `story.given / when / then` in plain pytest; the suite writes a [living document](docs/stories.md) |
 | 🔗 **Whole flows** | Place → pack → ship in one test; messages arrive late, at once or twice; a broken link is [named](docs/flows.md) |
 | 📋 **Stubs to paste** | A call without a stub prints one: the request is filled in, secrets are hidden |
+| 🔍 **Mockito-style checks** | `verify("POST /v1/refunds")`, `in_order(...)`, waits for calls from other threads, [and more](docs/mockito.md) |
 
 ## Installation
 
@@ -153,6 +154,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 |---|---|
 | [Getting started](docs/getting-started.md) | Install, first test, project layout |
 | [Testing a whole flow](docs/flows.md) | Steps that depend on each other: messages, timing, memory, moto |
+| [Coming from Mockito](docs/mockito.md) | How often and in what order calls happened; lists in any order; answer functions |
 | [Writing stories](docs/writing-stories.md) | Given / When / Then tests and the living document |
 | [Cookbook](docs/cookbook.md) | 26 tested recipes, each with the bug its test catches |
 | [Reference](docs/reference.md) | Every JSON key, the CLI and the pytest options |

@@ -1,0 +1,3 @@
+{"aws": [{"service": "dynamodb", "operation": "GetItem", "plain": true,
+          "match": {"Key": {"pk": "ORDER#o-2"}},
+          "response": {"Item": {"pk": "ORDER#o-2", "status": "cancelled", "total_cents": 5000}}}]}

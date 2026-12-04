@@ -1,0 +1,28 @@
+{
+  "aws": [
+    {"service": "dynamodb", "operation": "GetItem", "plain": true,
+     "match": {"TableName": "orders", "Key": {"pk": "ORDER#o-1"}},
+     "response": {"Item": {"pk": "ORDER#o-1", "status": "paid", "total_cents": 5000}}},
+    {"service": "dynamodb", "operation": "PutItem",
+     "match": {"TableName": "orders", "Item": {
+        "pk": {"S": {"$regex": "^REFUND#(?P<refund_id>r-[0-9a-f]{12})$"}},
+        "order_id": {"S": "o-1"}, "amount_cents": {"N": "3000"}, "status": {"S": "pending"},
+        "created_at": {"S": {"$regex": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ$"}},
+        "tags": {"SS": {"$unordered": ["customer-initiated", "refund"]}}}},
+     "response": {}},
+    {"service": "dynamodb", "operation": "UpdateItem",
+     "match": {"TableName": "orders", "Key": {"pk": {"S": "REFUND#${refund_id}"}},
+               "ExpressionAttributeValues": {":s": {"S": "done"}, ":p": {"S": "pr_9"}}},
+     "response": {}},
+    {"service": "sqs", "operation": "SendMessage",
+     "match": {"QueueUrl": {"$regex": "/audit$"},
+               "MessageBody": {"$json": {"refund_id": "${refund_id}", "order_id": "o-1", "amount_cents": 3000}}},
+     "response": {"MessageId": "m-1", "MD5OfMessageBody": "x"}}
+  ],
+  "http": [
+    {"method": "POST", "path": "/v1/refunds",
+     "match": {"json_exact": {"amount": 3000, "currency": "SGD", "order": "o-1"},
+               "headers": {"Idempotency-Key": "${refund_id}"}},
+     "status": 201, "json": {"id": "pr_9"}}
+  ]
+}

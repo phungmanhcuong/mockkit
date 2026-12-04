@@ -27,6 +27,8 @@ allowed ones.
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
 | `from_document` + `features` | path + list | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`, `GetDocumentTextDetection` built from a .docx or PDF |
 | `remember` | object | Name → path in the request; later stubs use `${name}` ([flows](flows.md#own-stubs)) |
+| `lenient` | bool | `true`: the stub may stay unused; `times` still applies ([Mockito](mockito.md#lenient-and-name)) |
+| `name` | string | Shown in messages and `mockkit.calls`; `verify(stub=name)`; unique in a test |
 | `description` | string | Free text |
 
 Use exactly one of `response`, `error`, `from_document`, `response_file`.
@@ -49,7 +51,7 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 | `delay` | number | Seconds before answering (client timeouts) |
 | `fault` | string | `connection_reset` (TCP reset) or `empty_response`: the client sees a connection error |
 | `template` | bool | Fill `{{path.x}}`, `{{query.x}}`, `{{json.a.b}}` from the request; a string that is one placeholder keeps the value's type |
-| `times`, `response_file` + `merge`, `remember`, `description` | | As for AWS stubs |
+| `times`, `response_file` + `merge`, `remember`, `lenient`, `name`, `description` | | As for AWS stubs |
 
 Point your code at `mockkit.url` (from the fixture) through its configuration or environment. Gzip request bodies
 (`Content-Encoding: gzip`) are unpacked before matching.
@@ -64,6 +66,7 @@ Point your code at `mockkit.url` (from the fixture) through its configuration or
 | `{"$json": {...}}` | the string holds JSON that matches |
 | `"${name}"` | equal to what an earlier stub remembered |
 | `{"$exists": false}` | the key is absent (`true`: present) |
+| `{"$unordered": [x, y]}` | the list has the same items in any order, each paired with one request item; with `plain`, strings mean a string set (`SS`), numbers a number set (`NS`) |
 | `true` | `true` only; `1` does not match |
 
 Requests are compared in JSON form: bytes as JSON or base64, datetimes as ISO strings. A call with no matching stub
@@ -74,7 +77,8 @@ fails with the first difference for each candidate stub.
 | Item | Meaning |
 |---|---|
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
-| `mockkit` fixture | The active `Kit`: `.url`, `.aws.calls`, `.http.calls`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)` |
+| `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)` |
+| ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
 
 ## Python API
@@ -83,7 +87,11 @@ fails with the first difference for each candidate stub.
 |---|---|
 | `AwsMock(entries, record=False)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
-| `Kit(*files, base=".", record=False, strict=True)` | Both, from files; `verify()` runs the teardown checks |
+| `Kit(*files, base=".", record=False, strict=True, settle=1.0)` | Both, from files; `verify()` with no arguments runs the teardown checks |
+| `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order |
+| `kit.verify(target, *, stub=None, times=None, at_least=None, at_most=None, match=None, plain=False, timeout=None, after=None)` | How often a call happened; no count = exactly once; returns the calls ([Mockito](mockito.md#verify-how-often)) |
+| `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
+| `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `MockError` | Raised for every stub problem (subclass of `AssertionError`) |
 
 ## Stubs to paste
