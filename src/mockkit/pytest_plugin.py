@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from . import Kit
+from . import Kit, MockError
 from .spec import env_flag
 from .story import Story
 
@@ -123,7 +123,9 @@ _UNDO = pytest.StashKey[Callable[[], None]]()
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
-        "markers", "mockkit(*files, strict=True, moto=[]): mock files (paths relative to the test file), moto services"
+        "markers",
+        "mockkit(*files, strict=True, moto=[], env={}): mock files (paths relative to the test file), moto services, "
+        'environment variables ("{url}" = the HTTP server)',
     )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
     if config.getoption("mockkit_fill") and config.getoption("mockkit_record"):
@@ -210,6 +212,7 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
         pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
     settle = float(request.config.getini("mockkit_settle"))
     fill = bool(request.config.getoption("mockkit_fill"))
+    env = _env(request)  # checked before the mocks start, so a mistake cannot leave them on
     kit = Kit(
         *files,
         base=Path(request.node.path).parent,
@@ -220,6 +223,14 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
         fill=fill,
     )
     kit.__enter__()
+    mp = pytest.MonkeyPatch()
+    try:
+        for k, v in env.items():
+            mp.setenv(k, v.replace("{url}", kit.url) if "{url}" in v else v)
+    except BaseException:
+        mp.undo()
+        kit.__exit__(None, None, None)
+        raise
     request.node.stash[_KIT] = kit
     request.node.stash[_FAILED] = False  # a rerun of the same test (pytest-rerunfailures) starts clean
     try:
@@ -231,8 +242,23 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
             kit.__exit__(AssertionError if failed else None, None, None)
         finally:
             del request.node.stash[_KIT]  # a rerun of the test must not see this kit
+            mp.undo()  # after the end-of-test wait: a late thread still sees the test's values
             if fill:  # after the end-of-test wait, so a late call from another thread is included
                 _fill(request, kit)
+
+
+def _env(request: pytest.FixtureRequest) -> dict[str, str]:
+    """`env={...}` from the mockkit markers, the closest marker winning. "{url}" is replaced with the HTTP server URL
+    once it runs (plain text replace, so other braces are kept)."""
+    env: dict[str, str] = {}
+    for m in reversed(list(request.node.iter_markers("mockkit"))):
+        if "env" not in m.kwargs:
+            continue
+        given = m.kwargs["env"]
+        if not isinstance(given, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in given.items()):
+            raise MockError(f'env= takes a dict of names to text, e.g. env={{"PAY_URL": "{{url}}"}}; got {given!r}')
+        env.update(given)
+    return env
 
 
 def _fill(request: pytest.FixtureRequest, kit: Kit) -> None:

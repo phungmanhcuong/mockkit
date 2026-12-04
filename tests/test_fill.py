@@ -359,3 +359,87 @@ def test_offline_puts_everything_back_after_the_run(offline):
     offline(REFUSE).assert_outcomes(passed=1)
     assert botocore.endpoint.Endpoint._send is send
     assert os.environ["AWS_PROFILE"] == "prod" and "AWS_ACCESS_KEY_ID" not in os.environ
+
+
+# -- env= on the marker -----------------------------------------------------------------------------------------------
+@pytest.fixture
+def envrun(pytester, monkeypatch):
+    for k, v in {"AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x", "AWS_DEFAULT_REGION": R}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("PAY_URL", "http://before")
+    pytester.makeini("[pytest]\nmockkit_settle = 0.5")
+
+    def run(body):
+        pytester.makepyfile(test_it="import os, threading, time, boto3, pytest, requests\n" + body)
+        return pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider")
+
+    return run
+
+
+def test_env_sets_values_and_the_server_url_then_puts_them_back(envrun):
+    import os
+
+    body = """
+@pytest.mark.mockkit(env={"PAY_URL": "{url}/v1", "TABLE": "orders", "JSON": '{"a": 1}'})
+def test_it(mockkit):
+    assert os.environ["PAY_URL"] == mockkit.url + "/v1"
+    assert os.environ["TABLE"] == "orders" and os.environ["JSON"] == '{"a": 1}'
+"""
+    envrun(body).assert_outcomes(passed=1)
+    assert os.environ["PAY_URL"] == "http://before" and "TABLE" not in os.environ
+
+
+def test_env_needs_only_the_marker(envrun):
+    body = """
+@pytest.mark.mockkit(env={"TABLE": "orders"})
+def test_it():
+    assert os.environ["TABLE"] == "orders"
+"""
+    envrun(body).assert_outcomes(passed=1)
+
+
+def test_env_the_closest_marker_wins(envrun):
+    body = """
+pytestmark = pytest.mark.mockkit(env={"TABLE": "module", "QUEUE": "q"})
+
+@pytest.mark.mockkit(env={"TABLE": "test"})
+def test_it():
+    assert os.environ["TABLE"] == "test" and os.environ["QUEUE"] == "q"
+"""
+    envrun(body).assert_outcomes(passed=1)
+
+
+@pytest.mark.parametrize("bad", ["None", "['TABLE=orders']", "{1: 'x'}", "{'TABLE': 5}"])
+def test_a_bad_env_is_refused_before_the_mocks_start(envrun, bad):
+    body = f"""
+@pytest.mark.mockkit(env={bad})
+def test_bad():
+    pass
+
+def test_next_has_no_mocks_left():
+    import mockkit.aws as a
+    assert not a._ACTIVE
+"""
+    out = envrun(body)
+    out.assert_outcomes(passed=1, errors=1)
+    assert "env= takes a dict of names to text" in out.stdout.str()
+
+
+def test_a_late_thread_still_sees_env_during_the_end_wait(envrun):
+    body = """
+SEEN = []
+
+@pytest.mark.mockkit(env={"QUEUE": "q-test"})
+def test_it(mockkit):
+    mockkit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "match": {"QueueUrl": "q-test"},
+                               "response": {"MessageId": "m"}}]})
+    def late():
+        time.sleep(0.2)
+        SEEN.append(os.environ.get("QUEUE"))
+        boto3.client("sqs", region_name="ap-southeast-1").send_message(QueueUrl=os.environ["QUEUE"], MessageBody="x")
+    threading.Thread(target=late).start()
+
+def test_after():
+    assert SEEN == ["q-test"]
+"""
+    envrun(body).assert_outcomes(passed=2)
