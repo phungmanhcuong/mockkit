@@ -34,6 +34,7 @@ class Kit:
         self.base, self.record, self.strict = Path(base), record, strict
         self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
         self._thread = 0  # id of the thread that entered the Kit (the test's thread)
+        self._busy_left = 0  # AWS calls still being answered when the mocks stopped
         self.moto, self._moto = tuple(moto), None
         self.aws = AwsMock(record=record)
         self.aws.moto = self.moto
@@ -125,6 +126,11 @@ class Kit:
                     self._stop_moto()
         if exc_type is None:  # a failing test keeps its own error
             self.http.raise_handler_errors()
+            if self._busy_left:
+                raise MockError(
+                    f"{self._busy_left} AWS call(s) in another thread were still being answered after "
+                    f"{max(self.settle, 1.0):g} s; wait for your threads before the test ends"
+                )
         if self.record:
             problems = self._thread_errors() if exc_type is None else []
             if problems:  # another thread failed: the recording would be incomplete
@@ -264,12 +270,16 @@ class Kit:
         """The calls happened in this order (Mockito's inOrder). A step is a target, or a call that verify returned.
         A target that matches several calls fails: pass the call you mean, so a convenient later call cannot
         make a wrong order pass."""
+        if len(steps) < 2:
+            raise MockError(f"in_order needs at least 2 steps, got {len(steps)}")
         picked: list[tuple[str, list[Call]]] = []
         snapshot = [c for c in self.log.calls if c.done]  # one view for every step; a call being answered waits
         for s in steps:
             if isinstance(s, Call):
                 picked.append((repr(s), [s]))
             elif isinstance(s, list) and all(isinstance(c, Call) for c in s):
+                if not s:
+                    raise MockError("in_order got an empty list: the verify before it found no call")
                 if len(s) != 1:
                     raise MockError(f"a list in in_order must hold one call; pass calls[0], got {len(s)} calls")
                 picked.append((repr(s[0]), list(s)))
@@ -442,9 +452,17 @@ class Kit:
             self.log.wait_for_more(seen, end - time.monotonic())
         # last: an answer still being worked out in another thread (checked after the stubs, so a call that took
         # its stub just now is still waited for); bounded, and done even with settle=0
-        busy_end = time.monotonic() + max(self.settle, 1.0)  # its own time, after the wait above
-        while self.aws.busy and time.monotonic() < busy_end:
+        self._busy_left = self.drain()
+
+    def drain(self) -> int:
+        """Wait (up to `settle`, at least 1 s) for AWS calls other threads are still answering; return how many are
+        left."""
+        import time
+
+        end = time.monotonic() + max(self.settle, 1.0)
+        while self.aws.busy and time.monotonic() < end:
             time.sleep(0.01)
+        return int(self.aws.busy)
 
     def _thread_errors(self) -> list[str]:
         """Errors in other threads: the test's own thread saw its errors; another thread's died unseen."""
@@ -453,7 +471,7 @@ class Kit:
         return [
             f"an AWS call had no stub (in thread {name}): {text}" if kind == "no stub" else f"{text} (in thread {name})"
             for (ident, name), _, kind, text in errors
-            if ident != self._thread
+            if ident != self._thread or kind == "answer"  # a bug in an answer function counts in any thread
         ]
 
     def _end_checks(self) -> None:

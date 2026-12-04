@@ -112,7 +112,14 @@ def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
     (NS), since sets are the only DynamoDB values without an order; anything else is a list (L) in any order."""
     if plain and shape is not None and shape.name == "AttributeValue":
         # a Python list is stored as a list (L), a set as SS or NS: plain $unordered matches either
-        as_list = {"L": {"$unordered": [to_wire(shape, i, plain) for i in items]}}
+        # in a list a $regex item may meet a number ({"N": "10"}) or text ({"S": "ok"})
+        as_list = {
+            "L": {
+                "$unordered": [
+                    {"$either": [{"S": i}, {"N": i}]} if _regex(i) else to_wire(shape, i, plain) for i in items
+                ]
+            }
+        }
         options = []
         if items and all(_number(i) or _regex(i) for i in items):
             numbers = [str(_decimals(i)) if _number(i) else i for i in items]
@@ -129,6 +136,15 @@ def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
 
 def _matcher(v: Any) -> bool:
     return isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ("$regex", "$json")
+
+
+def _shown(item: Any) -> Any:
+    """A stub item as the user wrote it: mockkit's own {"$either": [{"S": x}, {"N": x}]} becomes x."""
+    if isinstance(item, dict) and set(item) == {"$either"}:
+        inner = [next(iter(o.values())) for o in item["$either"] if isinstance(o, dict) and len(o) == 1]
+        if inner and all(i == inner[0] for i in inner):
+            return inner[0]
+    return item
 
 
 def _left_over(option: dict, actual: dict) -> int:
@@ -230,7 +246,7 @@ def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
         if not isinstance(actual, list):
             return f"{path}: $unordered wants a list, request has {actual!r}"
         lone, extra = pairing(want, actual)
-        parts = [f"no request item for {[want[i] for i in lone]!r}"] if lone else []
+        parts = [f"no request item for {[_shown(want[i]) for i in lone]!r}"] if lone else []
         parts += [f"extra request items {[actual[j] for j in extra]!r}"] if extra else []
         return f"{path}: $unordered: " + "; ".join(parts or [f"stub has {len(want)} items, request {len(actual)}"])
     if isinstance(expected, dict) and set(expected) == {"$regex"}:
@@ -285,7 +301,7 @@ def service_model(name: str) -> ServiceModel:
         return _SESSION.get_service_model(name)
     except UnknownServiceError:
         close = difflib.get_close_matches(name, _SESSION.get_available_services(), n=3)
-        raise MockError(f"unknown AWS service {name!r}; did you mean {close}?") from None
+        raise MockError(f"unknown AWS service {name!r}" + (f"; did you mean {close}?" if close else "")) from None
 
 
 def wire_response(e: dict, model: OperationModel, body: dict) -> dict:

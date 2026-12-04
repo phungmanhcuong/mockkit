@@ -308,7 +308,7 @@ def test_in_order_takes_one_call_per_list():
         sqs().send_message(QueueUrl=Q, MessageBody="{}")
         calls = kit.verify("sqs.SendMessage", times=2)
         with pytest.raises(MockError, match=r"a list in in_order must hold one call; pass calls\[0\]"):
-            kit.in_order(calls)
+            kit.in_order(calls, "dynamodb.GetItem")
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
@@ -571,7 +571,7 @@ def test_in_order_does_not_count_a_call_still_being_answered(monkeypatch):
         try:
             time.sleep(0.1)  # logged, but its stub is not found yet
             with pytest.raises(MockError, match="sqs.SendMessage was never called"):
-                kit.in_order("sqs.SendMessage")
+                kit.in_order("sqs.SendMessage", "dynamodb.GetItem")
         finally:
             t.join()
 
@@ -589,7 +589,7 @@ def test_nan_and_infinity_are_refused(kw):
 
 def test_in_order_with_no_calls_says_none():
     with Kit() as kit, pytest.raises(MockError, match="calls: none"):
-        kit.in_order("sqs.SendMessage")
+        kit.in_order("sqs.SendMessage", "dynamodb.GetItem")
 
 
 def test_a_plain_unordered_mismatch_compares_with_the_closest_list():
@@ -599,4 +599,87 @@ def test_a_plain_unordered_mismatch_compares_with_the_closest_list():
     kit.load_doc({"aws": [{**put, "match": {"Item": {"t": rx}}}]})
     with pytest.raises(MockError) as err, kit:
         ddb().put_item(TableName="t", Item={"t": {"L": [{"S": "prod-1"}, {"S": "eu-1"}]}})
-    assert "{'S': {'$regex': '^us-'}}" in str(err.value) and "'N'" not in str(err.value)
+    text = str(err.value)
+    assert "no request item for [{'$regex': '^us-'}]" in text and "'N'" not in text and "$either" not in text
+
+
+# == review round 8 ================================================================================================
+def test_a_failure_marks_calls_still_in_flight(monkeypatch):
+    slow_lookup(monkeypatch)
+    with Kit() as kit:
+        kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        t.start()
+        try:
+            time.sleep(0.1)
+            with pytest.raises(MockError, match=r"#1 sqs.SendMessage \(in flight\)"):
+                kit.verify("sqs.SendMessage")
+        finally:
+            t.join()
+
+
+def test_in_order_needs_two_steps_and_says_so_for_an_empty_list():
+    with Kit() as kit:
+        with pytest.raises(MockError, match="in_order needs at least 2 steps"):
+            kit.in_order("sqs.SendMessage")
+        with pytest.raises(MockError, match="an empty list") as err:
+            kit.in_order([], "sqs.SendMessage")
+    assert "calls[0]" not in str(err.value)
+
+
+def test_no_empty_did_you_mean():
+    with Kit() as kit, pytest.raises(MockError) as err:
+        kit.verify("dynamodb.Zzz", times=0)
+    assert "did you mean" not in str(err.value)
+
+
+def test_an_answer_error_the_code_catches_in_the_test_thread_still_fails():
+    kit = Kit()
+    kit.answer("sqs.SendMessage", lambda r: r["missing"], plain=True)
+    with pytest.raises(MockError, match="answer sqs.SendMessage raised KeyError"), kit:
+        try:
+            sqs().send_message(QueueUrl=Q, MessageBody="{}")
+        except Exception:
+            pass  # Lambda code often catches every error
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_call_still_answered_after_the_wait_fails_the_test():
+    kit = Kit(settle=0)
+    kit.answer("sqs.SendMessage", lambda r: time.sleep(2) or {"MessageId": "m"}, lenient=True)
+    t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+    try:
+        with pytest.raises(MockError, match="still being answered"), kit:
+            t.start()
+            time.sleep(0.05)
+    finally:
+        t.join()
+
+
+def test_the_note_waits_for_an_answer_that_is_still_running(pytester):
+    pytester.makepyfile("""
+        import threading, time, boto3
+
+        Q = "https://sqs.ap-southeast-1.amazonaws.com/123456789012/audit"
+
+        def slow(r):
+            time.sleep(0.3)
+            raise RuntimeError("late")
+
+        def test_it(mockkit):
+            mockkit.answer("sqs.SendMessage", slow, lenient=True)
+            sqs = boto3.client("sqs", region_name="ap-southeast-1")
+            threading.Thread(target=lambda: sqs.send_message(QueueUrl=Q, MessageBody="{}")).start()
+            time.sleep(0.05)
+            assert False, "the test fails first"
+    """)
+    r = pytester.runpytest("-p", "no:cacheprovider", "-W", "ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    r.assert_outcomes(failed=1)
+    r.stdout.fnmatch_lines(["*- mockkit -*", "*answer sqs.SendMessage raised RuntimeError: late*"])
+
+
+def test_plain_unordered_regex_matches_a_list_of_numbers_and_text():
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    with Kit() as kit:
+        kit.load_doc({"aws": [{**put, "match": {"Item": {"v": {"$unordered": [{"$regex": "^\\d+$"}, "ok"]}}}}]})
+        ddb().put_item(TableName="t", Item={"v": {"L": [{"N": "10"}, {"S": "ok"}]}})

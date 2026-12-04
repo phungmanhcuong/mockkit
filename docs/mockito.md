@@ -8,8 +8,8 @@ below say what your code must have sent.
 |---|---|---|
 | `verify(mock).pay()` | `mockkit.verify("POST /v1/refunds")` | exactly once |
 | `verify(mock, times(2))`, `never()`, `atLeast(1)`, `atMost(3)` | `times=2`, `times=0`, `at_least=1`, `at_most=3` | |
-| `verify(mock, timeout(2000))` | `timeout=2` | waits for a call from another thread |
-| `verify(mock, after(200))` | `after=0.2` | waits the whole time, so it can prove "never" or "at most" |
+| `verify(mock, timeout(2000))` | `timeout=2` | waits for a call from another thread; **seconds**, not milliseconds |
+| `verify(mock, after(200))` | `after=0.2` | waits the whole time, so it can prove "never" or "at most"; seconds |
 | `inOrder(a, b).verify(...)` | `mockkit.in_order("dynamodb.PutItem", "POST /v1/refunds")` | across AWS and HTTP |
 | `ArgumentCaptor`, `assertArg` | the list that `verify` returns, `mockkit.calls` | each call has `.request` |
 | argument matchers | `match=` (the stub match language) and `{"$unordered": [...]}` | |
@@ -33,11 +33,23 @@ below say what your code must have sent.
 
 A refund service ([examples/mockito](../examples/mockito)) reads the order, saves a pending refund, calls the
 payment service, marks the refund done, and sends an audit message from a background thread. Its
-[conftest.py](../examples/mockito/conftest.py) points the payment URL at `mockkit.url`, the local server that answers
-the HTTP stubs (`monkeypatch.setenv("PAY_URL", mockkit.url)`; the code then calls `f"{PAY_URL}/v1/refunds"`). The stub
-file [mocks/refund.json](../examples/mockito/mocks/refund.json) has an `"aws"` list and an `"http"` list; the
-[reference](reference.md#top-level) lists every key. The audit thread makes one call and then ends, so waiting for that call with `verify` is enough
-here (see [Calls from other threads](#calls-from-other-threads) for threads that keep running).
+[conftest.py](../examples/mockito/conftest.py) sends the payment calls to `mockkit.url`, the local server that
+answers the HTTP stubs:
+
+```python
+@pytest.fixture(autouse=True)
+def env(monkeypatch, mockkit):
+    monkeypatch.setenv("PAY_URL", mockkit.url)
+```
+
+- The code reads `PAY_URL` each time it calls (`f"{os.environ['PAY_URL']}/v1/refunds"`). Code that reads it once,
+  at import time, would keep the real URL.
+- This fixture is `autouse` only inside `examples/mockito`, where every test uses mockkit.
+- `"mocks/refund.json"` in the marker is a path from the test file's folder. The file has an `"aws"` list and an
+  `"http"` list; the [reference](reference.md#top-level) lists every key.
+- The audit thread makes one call and then ends. `refund` starts it, so the test cannot join it. `verify(...,
+  timeout=2, after=0.2)` waits for that call, then 0.2 s more, so the thread has finished its only call before the
+  test ends. A thread that keeps running needs more: see [Calls from other threads](#calls-from-other-threads).
 
 <!-- function: examples/mockito/test_refunds.py::test_a_refund_is_saved_then_paid_once -->
 ```python
@@ -75,6 +87,8 @@ assert calls[0].request["json"]["amount"] == 3000
   `match={"query": {...}}`.
 - `stub=` takes the same counts and options as a target, and can be combined with one. Give only one of `times`,
   `at_least` and `at_most`.
+- `verify(stub="pay", times=0)` passes, but the end of the test then fails because the stub was never used. Mark
+  such a stub `"lenient": true`.
 - A misspelt AWS name fails at once (`dynamodb.PutItm: did you mean ['PutItem']?`), and so do a misspelt
   `${name}` and a misspelt `stub=` name. A misspelt HTTP path is not caught: `verify("POST /v1/refnds", times=0)`
   passes. Copy the path from your stub.
@@ -82,10 +96,14 @@ assert calls[0].request["json"]["amount"] == 3000
   AWS, add `plain=True` to write the DynamoDB values in `match` as plain JSON.
 - `${refund_id}` is a value an earlier stub remembered, here from a named group in the stub's `$regex`
   (`(?P<refund_id>...)`; see [stub memory](flows.md#remember-what-earlier-steps-saved)).
-- `verify` returns the matching calls, oldest first. Each has `.seq`, `.target`, `.stub` and `.request`.
-  - AWS: `.request` holds the parameters with typed DynamoDB values (`{"S": "o-1"}`), also with `plain=True`.
-  - HTTP: `.request` holds `method`, `path`, `query`, `json`, `headers` and `body`. Header names are in lower case:
-    `.request["headers"]["idempotency-key"]`.
+- `verify` returns the matching calls, oldest first. Each call has:
+  - `.seq`: its number in the test, from 1.
+  - `.stub`: the stub's `name`, or its place in the file (`refund.json#http[0]`); `"moto"` when moto answered;
+    `None` when no stub answered.
+  - `.request`, for AWS: the parameters, with typed DynamoDB values (`{"S": "o-1"}`), also with `plain=True`.
+  - `.request`, for HTTP: `method` and `path` (text), `query` (a dict of text; a repeated name gives a list),
+    `headers` (a dict of text, names in lower case: `["headers"]["idempotency-key"]`), `body` (the body as text)
+    and `json` (the parsed body, or `None` when it is not JSON).
 - `mockkit.calls` lists every AWS and HTTP call of the test, numbered in the order they happened. A call that no
   stub answered is listed too, with `.stub` set to `None`.
 - `verify(target)` counts every call to that target, also one that no stub answered. `verify(stub="pay")` counts
@@ -128,8 +146,10 @@ Code often sends a message from a background thread after the function has retur
   mockkit refuses `timeout` with `times=0` or `at_most`.
 - **No AWS stub in another thread:** that call raises an error inside the thread, where your test cannot see it.
   In 0.4 the test passed with a warning; now it fails at the end and names the thread, even with `strict=False`.
-- **No AWS stub in the test's own thread:** the error is raised in your test. If your code catches it, the test
-  can pass, so use `verify(..., times=0)` for calls that must not happen.
+- **No AWS stub in the test's own thread:** your code gets a `MockError` (`from mockkit import MockError`). It is
+  a kind of `AssertionError`, not a botocore error, so `except ClientError` does not catch it, but `except
+  Exception` does. If your code catches it, the test can pass, so use `verify(..., times=0)` for calls that must
+  not happen.
 - **No HTTP stub, in any thread:** the code gets a 501 answer, and the test fails at the end.
 - `strict=False` on the marker (`@pytest.mark.mockkit("shared.json", strict=False)`) turns off the end checks:
   unused stubs, and HTTP calls no stub answered in any thread. Only AWS calls with no stub in other threads still
@@ -195,8 +215,8 @@ def test_one_function_answers_every_order(mockkit):
 
 Four stubs (12 lines of JSON) become one function.
 
-- `plain=True` works both ways: the function gets the request as plain JSON and returns plain JSON. Without it,
-  both use typed DynamoDB values.
+- `plain=True` applies to everything: the function gets the request as plain JSON, returns plain JSON, and
+  `match=` is written in plain JSON too. Without it, all three use typed DynamoDB values.
 - What it returns is checked against the botocore shape, like a stub's response.
 - `match`, `times`, `lenient` and `name` work as in a stub. Like a stub, an answer that is never used fails the
   test, unless `lenient=True`. A call it answers counts for `verify`, also when the function raises an AWS error.

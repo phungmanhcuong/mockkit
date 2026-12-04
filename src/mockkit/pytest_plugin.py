@@ -60,6 +60,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
         item.stash[_FAILED] = True
     kit = item.stash.get(_KIT, None)
     if rep.failed and rep.when in ("setup", "call") and kit is not None:
+        kit.drain()  # an answer still running in another thread may be the cause
         cause = kit.causes()
         if cause:
             _section(rep, "mockkit", cause)
@@ -136,7 +137,10 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
     finally:
         # a failed test: report that failure, not "unused stub" noise, and never write a recording
         failed = request.node.stash.get(_FAILED, False)
-        kit.__exit__(AssertionError if failed else None, None, None)
+        try:
+            kit.__exit__(AssertionError if failed else None, None, None)
+        finally:
+            del request.node.stash[_KIT]  # a rerun of the test must not see this kit
 
 
 @pytest.fixture

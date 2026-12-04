@@ -36,6 +36,8 @@ class Call:
     done: bool = False  # True once mockkit knows which stub answered (or that none did)
 
     def __repr__(self) -> str:
+        if not self.done:
+            return f"#{self.seq} {self.target} (in flight)"
         return f"#{self.seq} {self.target}" + (f" ({self.stub})" if self.stub else "")
 
 
@@ -200,5 +202,6 @@ def parse_target(target: str) -> tuple[str, str, Any]:
     names = service_model(service).operation_names
     if op not in names:
         close = difflib.get_close_matches(op, names, n=3)
-        raise MockError(f"{target!r}: {service} has no operation {op!r}; did you mean {close}?")
+        hint = f"; did you mean {close}?" if close else ""
+        raise MockError(f"{target!r}: {service} has no operation {op!r}{hint}")
     return "aws", f"{service}.{op}", None
