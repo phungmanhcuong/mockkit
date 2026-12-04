@@ -81,13 +81,11 @@ class CallLog:
         given = [k for k, v in (("times", times), ("at_least", at_least), ("at_most", at_most)) if v is not None]
         if len(given) > 1:
             raise MockError(f"{label}: give one of times, at_least, at_most (got {', '.join(given)})")
-        if timeout is not None and after is not None:
-            raise MockError(f"{label}: give timeout= or after=, not both")
         if not given:
             times = 1  # Mockito: verify(mock).f() is verify(mock, times(1)).f()
         lo = times if times is not None else (at_least or 0)
         hi = times if times is not None else at_most
-        if timeout is not None and hi is not None and (times == 0 or times is None):
+        if timeout is not None and after is None and hi is not None and (times == 0 or times is None):
             raise MockError(
                 f"{label}: timeout= stops waiting as soon as the count is reached, so it cannot prove "
                 f"'no call' or 'at most'; use after= (waits the whole time)"
@@ -97,13 +95,15 @@ class CallLog:
             return [c for c in self._calls if select(c)]
 
         waited = ""
-        if timeout is not None:
+        if timeout is not None:  # until the count is reached (Mockito's timeout)
             with self._cond:
                 self._cond.wait_for(lambda: len(found()) >= lo, timeout)
             waited = f" (waited {timeout:g} s)"
-        elif after is not None:
+        if after is not None:  # then the whole time, so a late extra call is counted too (Mockito's after)
             time.sleep(after)
-            waited = f" (after {after:g} s)"
+            waited = (
+                f" (waited up to {timeout:g} s, then {after:g} s)" if timeout is not None else f" (after {after:g} s)"
+            )
         with self._cond:
             got = found()
             everything = list(self._calls)

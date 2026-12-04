@@ -635,3 +635,35 @@ def test_match_times_and_lenient_work_as_for_stubs():
 def test_answer_is_for_aws_http_stubs_have_template():
     with pytest.raises(MockError, match="answer takes an AWS target"):
         Kit().answer("GET /v1/orders/{id}", lambda r: {})
+
+
+def test_timeout_and_after_together_wait_for_the_call_then_watch_for_more():
+    """One line for 'exactly once, from another thread': wait up to timeout for it, then after seconds more."""
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+
+        def twice():
+            time.sleep(0.2)
+            sqs().send_message(QueueUrl=Q, MessageBody="{}")
+            time.sleep(0.1)
+            sqs().send_message(QueueUrl=Q, MessageBody="{}")
+
+        worker = threading.Thread(target=twice)
+        worker.start()
+        try:
+            with pytest.raises(MockError, match=r"wanted exactly 1 call, got 2 .*\(waited up to 2 s, then 0.5 s\)"):
+                kit.verify("sqs.SendMessage", timeout=2, after=0.5)
+        finally:
+            worker.join()
+
+
+def test_timeout_and_after_pass_for_one_late_call():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        late = threading.Timer(0.2, lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        late.start()
+        try:
+            kit.verify("sqs.SendMessage", timeout=2, after=0.2)
+        finally:
+            late.cancel()
+            late.join()

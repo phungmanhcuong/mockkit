@@ -220,7 +220,8 @@ class Kit:
         `target` is "dynamodb.PutItem" or "POST /v1/refunds/{id}"; `stub` names the stub that answered. No count
         means exactly once; `times=0` means never. `match` uses the stub match language. `timeout` waits until
         the count is reached (for calls from other threads); `after` waits the whole time first, so it can prove
-        "never" or "at most". With no target and no stub: the end-of-test checks (unused stubs, unmatched calls)."""
+        "never" or "at most". Both: wait up to `timeout` for the calls, then `after` seconds more for extra ones.
+        With no target and no stub: the end-of-test checks (unused stubs, unmatched calls)."""
         if target is None and stub is None:
             self._end_checks()
             return []
