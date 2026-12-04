@@ -17,7 +17,7 @@ Then you need:
 A **stub** is a saved answer for one call your code makes, such as a DynamoDB read or a web API request. Stubs live
 in a JSON file next to your test. mockkit writes these files for you; you only type the answers.
 
-## 1. One setting instead of a conftest
+## 1. One setting instead of a setup file
 
 Put this in `pytest.ini` in the folder you run `pytest` from:
 
@@ -39,7 +39,8 @@ With this line, every test run gets:
 - the region `us-east-1` if none is set;
 - a refusal for any call that would leave your machine for real AWS.
 
-It also covers boto3 clients that your code makes at import time. Calls to a local address (LocalStack, a moto
+It also covers boto3 clients that your code makes at import time (when Python first loads the file, before any
+test runs). Calls to a local address (LocalStack, a moto
 server) still go through. (LocalStack and moto are fake AWS services that run on your own machine.) `--mockkit-record` (recording real AWS answers) turns this setting off.
 
 > [!NOTE]
@@ -52,8 +53,9 @@ server) still go through. (LocalStack and moto are fake AWS services that run on
 Name a mock file that does not exist yet. Put the environment variables your code reads in `env=`. They are set
 when the test starts. So your code has to read them inside its functions. If your code reads a setting at the top of
 a module, set that value in `conftest.py` (a file pytest reads before your tests) or in your shell instead. `{url}`
-works only inside `env=`, so a web API address must be read inside a function. Where your code
-needs the base URL of an HTTP API, write `{url}`: mockkit replaces it with the address of its local HTTP server.
+works only inside `env=`. A test can also take `mockkit` as an argument and read the address from `mockkit.url`. Where your code
+needs the base URL of a web API, write `{url}`: mockkit replaces it with the address of its local HTTP server, such
+as `http://127.0.0.1:53211`, with no `/` at the end. You can add a path after it: `"{url}/v1"`.
 
 The file path is relative to the test file. `--mockkit-fill` creates the file and its folder.
 
@@ -135,7 +137,8 @@ lists:
 
 ## 4. Fill in the answer and run again
 
-Replace the whole `{"$todo": ...}` object with the answer your test needs:
+Replace the whole `{"$todo": ...}` object with the answer your test needs. You only need the fields your code reads;
+leave out the others (this example has no `MD5OfBody`):
 
 ```json
 "response": {
@@ -181,8 +184,8 @@ Without the flag, two messages help when a test fails:
   `mockkit.url` in a test that takes `mockkit` as an argument; pytest calls such an argument a fixture), mockkit says your code may not be
   calling its server. Your code is probably still calling the real API.
 
-Every stub mockkit offers is ready for the next run. Without the flag it is printed for you to paste; with the flag
-it is written to the file:
+Once you fill in its answer, a stub that mockkit offers keeps matching on later runs. Without the flag it is printed
+for you to paste; with the flag it is written to the file. This is how it handles values that change:
 - a time like `2026-12-04T10:55:29Z` becomes `{"$regex": ...}`, a pattern that matches any time, because the time
   is different on every run;
 - a random id becomes a pattern for the same reason;

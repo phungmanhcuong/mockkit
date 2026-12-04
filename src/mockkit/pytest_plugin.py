@@ -141,6 +141,11 @@ _OFFLINE_ON = pytest.StashKey[bool]()
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    record = config.getoption("mockkit_record")
+    if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):  # plugin loaded late: refuse here too
+        raise pytest.UsageError(
+            "--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)"
+        )
     # plugins loaded by hand (PYTEST_DISABLE_PLUGIN_AUTOLOAD, pytest_plugins = [...]) miss the early hook: start here,
     # later, so the tests are still covered (code that runs while the root conftest is imported is not)
     if (

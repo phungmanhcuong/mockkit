@@ -367,3 +367,14 @@ def test_a_path_part_with_a_file_type_stays_exact():
         == "/files/550e8400-e29b-41d4-a716-446655440000.json"
     )
     assert http_path("/orders/o-3f2a9c1b/items") == "/orders/{id}/items"
+
+
+# -- R8 ---------------------------------------------------------------------------------------------------------------
+def test_record_in_ci_is_refused_at_start_also_when_plugins_are_loaded_by_hand(proj, monkeypatch):
+    monkeypatch.setenv("CI", "1")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("MOCKKIT_ALLOW_RECORD", raising=False)
+    proj.makeconftest('pytest_plugins = ["mockkit.pytest_plugin"]')  # loaded late: the early hook is not called
+    proj.makepyfile(test_it="def test_it():\n    pass\n")
+    res = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-record")
+    assert res.ret == pytest.ExitCode.USAGE_ERROR
