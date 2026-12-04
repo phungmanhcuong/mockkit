@@ -35,6 +35,14 @@ def stop(t):
     t.join()
 
 
+def until(check, seconds=5.0):
+    """Wait until `check()` is true: a thread's first call can take a while on a slow machine (making its client)."""
+    end = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < end, "timed out waiting for the other thread"
+        time.sleep(0.01)
+
+
 # -- verify / in_order ------------------------------------------------------------------------------------------
 def test_verify_by_stub_with_timeout_returns_once_the_stub_answered():
     with Kit() as kit:
@@ -353,7 +361,7 @@ def test_settle_0_still_waits_for_an_answer_that_is_running():
     try:
         with pytest.raises(MockError, match="raised ValueError: late"), kit:
             t.start()
-            time.sleep(0.05)
+            until(lambda: kit.aws.busy > 0)
     finally:
         t.join()
 
@@ -569,7 +577,7 @@ def test_in_order_waits_for_a_call_still_being_answered_then_counts_it(monkeypat
         t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
         t.start()
         try:
-            time.sleep(0.1)  # logged, but its stub is not found yet
+            until(lambda: kit.calls)  # logged, but its stub is not found yet
             with pytest.raises(MockError, match="dynamodb.GetItem was never called"):
                 kit.in_order("sqs.SendMessage", "dynamodb.GetItem")
         finally:
@@ -611,7 +619,7 @@ def test_a_failure_marks_calls_still_in_flight(monkeypatch):
         t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
         t.start()
         try:
-            time.sleep(0.1)
+            until(lambda: kit.calls)
             with pytest.raises(MockError, match=r"#1 sqs.SendMessage \(in flight\)"):
                 kit.verify("sqs.SendMessage", at_least=2)  # no upper limit: it does not wait for the call
         finally:
@@ -651,7 +659,7 @@ def test_a_call_still_answered_after_the_wait_fails_the_test():
     try:
         with pytest.raises(MockError, match="still being answered"), kit:
             t.start()
-            time.sleep(0.05)
+            until(lambda: kit.aws.busy > 0)
     finally:
         t.join()
 
@@ -670,7 +678,9 @@ def test_the_note_waits_for_an_answer_that_is_still_running(pytester):
             mockkit.answer("sqs.SendMessage", slow, lenient=True)
             sqs = boto3.client("sqs", region_name="ap-southeast-1")
             threading.Thread(target=lambda: sqs.send_message(QueueUrl=Q, MessageBody="{}")).start()
-            time.sleep(0.05)
+            end = time.monotonic() + 5
+            while not mockkit.aws.busy and time.monotonic() < end:  # the call has started
+                time.sleep(0.01)
             assert False, "the test fails first"
     """)
     r = pytester.runpytest("-p", "no:cacheprovider", "-W", "ignore::pytest.PytestUnhandledThreadExceptionWarning")
@@ -693,7 +703,7 @@ def test_never_counts_a_call_still_being_answered(monkeypatch):
         t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
         t.start()
         try:
-            time.sleep(0.05)
+            until(lambda: kit.calls)
             with pytest.raises(MockError, match="wanted no call, got 1"):
                 kit.verify("sqs.SendMessage", times=0, after=0.1)
         finally:
@@ -715,7 +725,7 @@ def test_in_order_waits_for_a_call_still_being_answered(monkeypatch):
         t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
         t.start()
         try:
-            time.sleep(0.1)
+            until(lambda: len(kit.calls) == 2)
             kit.in_order("dynamodb.GetItem", "sqs.SendMessage")
         finally:
             t.join()
@@ -757,7 +767,7 @@ def test_never_by_stub_name_waits_for_a_call_still_being_answered(monkeypatch):
         t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
         t.start()
         try:
-            time.sleep(0.05)
+            until(lambda: kit.calls)
             with pytest.raises(MockError, match="wanted no call, got 1"):
                 kit.verify(stub="audit", times=0)
         finally:
