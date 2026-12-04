@@ -3,6 +3,10 @@ Stubs still come first (a throttle, an error), and every other service stays str
 
 from __future__ import annotations
 
+import weakref
+from collections.abc import Iterator
+from contextlib import contextmanager
+from decimal import Decimal
 from typing import Any
 
 from .spec import MockError
@@ -19,27 +23,55 @@ def start(services: tuple[str, ...]) -> Any:
     return m
 
 
+_HOOKED: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
 def attach(client: Any) -> None:
     """A client created before moto was imported has no moto hook: its call would go to real AWS. Give it the hook."""
     from moto.core.models import botocore_stubber, patch_client
 
-    if not botocore_stubber.enabled:
+    if client is None or not botocore_stubber.enabled:
         raise MockError("moto is not active, so this call would go to real AWS")
-    patch_client(client)
+    if client not in _HOOKED:
+        patch_client(client)
+        _HOOKED.add(client)
+
+
+@contextmanager
+def setup() -> Iterator[None]:
+    """Calls that prepare a test are not part of it."""
+    from .aws import SETUP
+
+    SETUP.on = True
+    try:
+        yield
+    finally:
+        SETUP.on = False
+
+
+def _kind(value: Any) -> str:
+    if isinstance(value, (bytes, bytearray)):
+        return "B"
+    return "N" if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) else "S"
 
 
 def table(name: str, items: tuple[dict, ...], key: str, sort: str | None, region: str | None) -> Any:
     import boto3
 
+    from .aws import _decimals
+
     keys = [(key, "HASH")] + ([(sort, "RANGE")] if sort else [])
-    t = boto3.resource("dynamodb", region_name=region).create_table(
-        TableName=name,
-        KeySchema=[{"AttributeName": k, "KeyType": kind} for k, kind in keys],
-        AttributeDefinitions=[{"AttributeName": k, "AttributeType": "S"} for k, _ in keys],
-        BillingMode="PAY_PER_REQUEST",
-    )
-    for item in items:
-        t.put_item(Item=item)
+    first = items[0] if items else {}
+    t = boto3.resource("dynamodb", region_name=region).Table(name)
+    with setup():
+        t.meta.client.create_table(
+            TableName=name,
+            KeySchema=[{"AttributeName": k, "KeyType": kind} for k, kind in keys],
+            AttributeDefinitions=[{"AttributeName": k, "AttributeType": _kind(first.get(k, ""))} for k, _ in keys],
+            BillingMode="PAY_PER_REQUEST",
+        )
+        for item in items:
+            t.put_item(Item=_decimals(item))
     return t
 
 
@@ -47,5 +79,6 @@ def queue(name: str, region: str | None) -> str:
     import boto3
 
     extra = {"Attributes": {"FifoQueue": "true"}} if name.endswith(".fifo") else {}
-    url: str = boto3.client("sqs", region_name=region).create_queue(QueueName=name, **extra)["QueueUrl"]
+    with setup():
+        url: str = boto3.client("sqs", region_name=region).create_queue(QueueName=name, **extra)["QueueUrl"]
     return url

@@ -5,9 +5,10 @@ import json
 
 import boto3
 import pytest
+import requests
 from test_flow import SENT, Q, R, fake_aws, project  # noqa: F401
 
-from mockkit import AwsMock, MockError, paste
+from mockkit import AwsMock, HttpMock, Kit, MockError, paste
 from mockkit import events as ev
 
 TOPIC = {"TopicArn": f"arn:aws:sns:{R}:1:orders", "Message": "hi"}
@@ -207,3 +208,160 @@ def test_f(story, how):
     assert all(s.after in ("", "Ann orders 40 times") for s in story.steps), {s.after for s in story.steps}
 """)
     r.assert_outcomes(passed=2)
+
+
+# -- round 3, second review (stub memory, HTTP, moto) ---------------------------------------------------------------
+def table(name="t"):
+    return boto3.resource("dynamodb", region_name=R).Table(name)
+
+
+def put(**kw):
+    return {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}, **kw}
+
+
+def test_r3b_one_stub_list_can_be_used_by_two_http_mocks():
+    stubs = [{"path": "/x", "times": 1, "json": {}}]
+    for _ in range(2):
+        with HttpMock(stubs) as h:
+            assert requests.get(h.url + "/x").status_code == 200
+    assert set(stubs[0]) == {"path", "times", "json"}
+
+
+def test_r3b_nested_and_binary_values_are_remembered_exactly():
+    item = {"pk": "a", "meta": {"city": "SG", "sig": b"\x01\x02"}, "N": "north"}
+    stubs = [
+        put(remember={"all": "Item", "city": "Item.meta.city"}),
+        {"service": "dynamodb", "operation": "GetItem", "plain": True, "response": {"Item": "${all}"}},
+    ]
+    with AwsMock(stubs) as m:
+        table().put_item(Item=item)
+        got = table().get_item(Key={"pk": "a"})["Item"]
+        assert got["meta"]["sig"].value == b"\x01\x02" and got["N"] == "north" and m.memory.values["city"] == "SG"
+
+
+def test_r3b_changing_an_answer_does_not_change_the_memory():
+    stubs = [
+        put(remember={"all": "Item"}),
+        {"service": "dynamodb", "operation": "GetItem", "plain": True, "response": {"Item": {"$from": "all"}}},
+    ]
+    with AwsMock(stubs):
+        table().put_item(Item={"pk": "a", "l": ["x"]})
+        table().get_item(Key={"pk": "a"})["Item"]["l"].append("y")
+        assert table().get_item(Key={"pk": "a"})["Item"]["l"] == ["x"]
+
+
+def test_r3b_from_with_an_unknown_name_is_an_error():
+    stub = {"service": "dynamodb", "operation": "GetItem", "plain": True, "response": {"Item": {"$from": "typo"}}}
+    with AwsMock([stub]), pytest.raises(MockError, match="no stub remembers 'typo'"):
+        table().get_item(Key={"pk": "a"})
+
+
+@pytest.mark.parametrize(
+    "match, ok",
+    [
+        ({"query": {"id": "${n}"}}, "?id=42"),
+        ({"headers": {"X-Id": "${n}"}}, ""),
+        ({"body_contains": "${n}"}, ""),
+    ],
+)
+def test_r3b_a_remembered_number_matches_text_parts(match, ok):
+    stubs = [
+        {"method": "POST", "path": "/a", "remember": {"n": "json.n"}, "json": {}},
+        {"method": "POST", "path": "/b", "match": match, "json": {}},
+    ]
+    with HttpMock(stubs) as h:
+        requests.post(h.url + "/a", json={"n": 42})
+        assert requests.post(h.url + "/b" + ok, headers={"X-Id": "42"}, data="n=42").status_code == 200
+        assert requests.post(h.url + "/b?id=43", headers={"X-Id": "43"}, data="n=43").status_code == 501
+
+
+def test_r3b_a_remembered_value_can_be_part_of_a_path():
+    stubs = [
+        {"method": "POST", "path": "/orders", "remember": {"oid": "json.id"}, "json": {}},
+        {"path": "/orders/${oid}", "json": {"ok": True}},
+    ]
+    with HttpMock(stubs) as h:
+        assert requests.get(h.url + "/orders/o-1").status_code == 501
+        requests.post(h.url + "/orders", json={"id": "o-1"})
+        assert requests.get(h.url + "/orders/o-1").status_code == 200
+        assert requests.get(h.url + "/orders/o-2").status_code == 501
+
+
+def test_r3b_numbers_and_bytes_from_dynamodb_fit_json():
+    from decimal import Decimal
+
+    kit = Kit(strict=False)
+    kit.load_doc(
+        {
+            "aws": [
+                put(remember={"price": "Item.price", "sig": "Item.sig"}),
+                {
+                    "service": "sqs",
+                    "operation": "SendMessage",
+                    "match": {"MessageBody": {"$json": {"price": "${price}"}}},
+                    "response": SENT,
+                },
+            ],
+            "http": [{"path": "/p", "json": {"price": "${price}", "sig": "${sig}"}}],
+        }
+    )
+    with kit:
+        table().put_item(Item={"pk": "a", "price": Decimal("19.99"), "sig": b"\x01"})
+        boto3.client("sqs", region_name=R).send_message(QueueUrl=Q + "x", MessageBody='{"price": 19.99}')
+        assert requests.get(kit.url + "/p").json() == {"price": 19.99, "sig": "AQ=="}
+
+
+def test_r3b_an_answer_uses_what_was_known_when_the_call_matched():
+    import threading
+
+    stubs = [
+        {"method": "POST", "path": "/set", "remember": {"v": "json.v"}, "json": {}},
+        {"path": "/slow", "delay": 0.3, "json": {"v": "${v}"}},
+    ]
+    with HttpMock(stubs) as h:
+        url, got = h.url, []
+        requests.post(url + "/set", json={"v": 1})
+        t = threading.Thread(target=lambda: got.append(requests.get(url + "/slow").json()))
+        t.start()
+        __import__("time").sleep(0.1)
+        requests.post(url + "/set", json={"v": 2})
+        t.join()
+    assert got == [{"v": 1}]
+
+
+def test_r3b_moto_tables_take_number_keys_and_floats_and_skip_user_stubs():
+    from decimal import Decimal
+
+    kit = Kit(moto=["dynamodb"], strict=False)
+    kit.aws.add([put()])
+    with kit:
+        kit.table("t", {"id": 7, "price": 1.5}, key="id")
+        assert kit.aws.calls == [] and kit.aws.entries[0]["_used"] == 0
+        assert table().get_item(Key={"id": 7})["Item"] == {"id": 7, "price": Decimal("1.5")}
+
+
+def test_r3b_a_handler_error_is_still_known_after_the_server_stopped():
+    with HttpMock([{"path": "/x", "remember": {"a": "json.nope"}, "json": {}}]) as h:
+        requests.get(h.url + "/x")
+    with pytest.raises(MockError, match="handler failed"):
+        h.raise_handler_errors()
+
+
+def test_r3b_a_call_that_fails_in_remember_is_not_counted_as_answered():
+    with AwsMock([put(remember={"a": "Item.nope"})]) as m:
+        with pytest.raises(MockError):
+            table().put_item(Item={"pk": "a"})
+        assert m.unused()
+
+
+def test_r3b_one_client_is_given_the_moto_hook_once(monkeypatch):
+    import moto.core.models as mm
+
+    seen = []
+    monkeypatch.setattr(mm, "patch_client", lambda c: seen.append(c))
+    with Kit(moto=["dynamodb"]) as kit:
+        t = kit.table("t", {"pk": "a"})
+        before = len(seen)
+        for _ in range(5):
+            t.get_item(Key={"pk": "a"})
+    assert len(seen) - before <= 1

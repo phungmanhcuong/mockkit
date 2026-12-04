@@ -4,6 +4,7 @@ unchanged: requests, httpx, urllib3, opensearch-py. mockkit adds only the JSON m
 from __future__ import annotations
 
 import base64
+import copy
 import gzip
 import json
 import logging
@@ -91,11 +92,15 @@ class HttpMock:
         self.memory = Memory()
         self._lock = threading.Lock()
         self._server: HTTPServer | None = None
+        self._errors: list[Any] = []  # handler errors of servers already stopped
         self.add(entries or [])
 
     def add(self, entries: list[dict]) -> None:
         n = len(self.entries)
         for i, e in enumerate(entries):
+            e = {k: v if k == "_spec" else copy.deepcopy(v) for k, v in e.items()}  # a stub list can be reused
+            if "_src" in e:
+                e["_used"] = 0
             prepare(e, "http", f"inline#http[{n + i}]")
             e["_rx"] = path_regex(e["path"])
             self.memory.declare(e)
@@ -120,11 +125,17 @@ class HttpMock:
 
     def raise_handler_errors(self) -> None:
         """An exception inside a stub handler reaches the client only as a 500; surface it in the test."""
-        if self._server is not None and self._server.handler_errors:
-            raise MockError(f"HTTP stub handler failed: {self._server.handler_errors[0]!r}")
+        errors = self._errors + self._server_errors()
+        if errors:
+            raise MockError(f"HTTP stub handler failed: {errors[0]!r}")
+
+    def _server_errors(self) -> list[Any]:
+        """pytest-httpserver keeps an AssertionError (so also MockError) apart from other handler errors."""
+        return [*self._server.assertions, *self._server.handler_errors] if self._server is not None else []
 
     def stop(self) -> None:
         if self._server is not None:
+            self._errors += self._server_errors()
             self._server.clear()
             self._server.stop()
             self._server = None
@@ -162,13 +173,13 @@ class HttpMock:
             for e in self.entries:
                 if (
                     e.get("method", "GET").upper() == r.method
-                    and e["_rx"].fullmatch(r.path)
+                    and self._path(e, r.path)
                     and available(e)
                     and self._match(e, req)
                 ):
-                    e["_used"] += 1
                     self._keep(e, req)
-                    hit = e
+                    e["_used"] += 1
+                    hit = {**e, **{k: self._fill(e[k], e) for k in ("json", "text") if k in e}}  # as known now
                     break
             if hit is None:
                 self.unmatched.append(req)
@@ -204,15 +215,14 @@ class HttpMock:
         }
         has_type = any(k.lower() == "content-type" for k in headers)
         if "json" in hit:
-            body_out = self._fill(hit["json"], hit)
-            body_out = render(body_out, hit, req) if hit.get("template") else body_out
+            body_out = render(hit["json"], hit, req) if hit.get("template") else hit["json"]
             data = json.dumps(body_out).encode()
             if not has_type:
                 headers["Content-Type"] = "application/json"
         elif "body_b64" in hit:
             data = base64.b64decode(hit["body_b64"])
         else:
-            text = str(self._fill(hit.get("text", ""), hit))
+            text = str(hit.get("text", ""))
             data = (render(text, hit, req) if hit.get("template") else text).encode()
             if not has_type:
                 headers["Content-Type"] = "text/plain; charset=utf-8"
@@ -229,6 +239,14 @@ class HttpMock:
         else:  # close the descriptor itself: Werkzeug's file wrappers would otherwise keep the connection open
             os.close(sock.detach())
         return Response(b"", status=200)  # never reaches the client
+
+    def _path(self, e: dict, path: str) -> bool:
+        if not self.memory.used_in(e["path"]):
+            return e["_rx"].fullmatch(path) is not None
+        try:
+            return path_regex(str(self.memory.resolve(e["path"]))).fullmatch(path) is not None
+        except Unset:
+            return False
 
     def _fill(self, value: Any, e: dict) -> Any:
         """Put remembered values into a response."""
@@ -253,6 +271,11 @@ class HttpMock:
         if self.memory.used_in(m):
             try:
                 m = jsonable(self.memory.resolve(m))
+                for part in ("query", "headers"):  # text in a request, whatever type was remembered
+                    if part in m:
+                        m[part] = {k: str(v) if isinstance(v, (int, float)) else v for k, v in m[part].items()}
+                if "body_contains" in m:
+                    m["body_contains"] = str(m["body_contains"])
             except Unset:
                 return False
         heads = {k.lower(): v for k, v in m.get("headers", {}).items()}

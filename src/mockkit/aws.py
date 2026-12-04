@@ -36,7 +36,7 @@ from botocore.utils import parse_timestamp
 from botocore.validate import ParamValidator
 
 from . import events, paste
-from .memory import Memory, Unset, refers
+from .memory import Memory, Unset, jsonable, refers
 from .spec import MockError, available, matches, prepare, read_json, unused
 
 _SER = TypeSerializer()
@@ -277,6 +277,7 @@ def _meta(status: int) -> dict:
 
 
 _ACTIVE: list[AwsMock] = []  # innermost last
+SETUP = threading.local()  # .on: this thread prepares moto; its calls skip stubs, call lists and messages
 _STATE: dict[str, Any] = {"patch": None, "clients": weakref.WeakSet(), "lock": threading.RLock()}
 
 
@@ -321,7 +322,7 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
     listen to), so a throttle followed by a success behaves as it does against AWS; the backoff sleep is skipped."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
-    if not active:
+    if not active or getattr(SETUP, "on", False):
         return None
     if active[-1].record:
         context["mockkit_record"] = active[-1]
@@ -400,7 +401,7 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
         rec._keep(http_response, parsed, model, context)
     with _STATE["lock"]:
         listeners = [fn for m in _ACTIVE for fn in m.listeners]
-    if listeners and http_response.status_code < 300:
+    if listeners and not getattr(SETUP, "on", False) and http_response.status_code < 300:
         region = context.get("client_region") or "us-east-1"
         params = context.get("mockkit_params", {})
         for message in events.sent(model.service_model.service_name, model.name, params, parsed, region):
@@ -513,15 +514,16 @@ class AwsMock:
                     continue
                 if self.memory.used_in(e.get("match")):
                     try:
-                        expected = self._normal(e, self.memory.resolve(e["match"]))
+                        found = self.memory.resolve(e["match"])
+                        expected = self._normal(e, found if e.get("plain") else jsonable(found))
                     except Unset as unset:
                         near.append(f"  {e['_src']}: needs ${{{unset}}}, which no earlier call has set")
                         continue
                 if matches(expected, params):
-                    e["_used"] += 1
                     self.memory.bind(expected, params, e["_src"])
                     if e.get("remember"):
                         self.memory.remember(e, _untyped(model.input_shape, params) if e.get("plain") else params)
+                    e["_used"] += 1
                     return e
                 else:
                     near.append(f"  {e['_src']}: {mismatch(expected, params)}")
@@ -546,6 +548,7 @@ class AwsMock:
             if self.memory.used_in(body):
                 try:
                     body = self.memory.resolve(body)
+                    body = body if plain else jsonable(body)
                 except Unset as unset:
                     raise MockError(
                         f"{e['_src']}: the response needs ${{{unset}}}, which no earlier call has set"

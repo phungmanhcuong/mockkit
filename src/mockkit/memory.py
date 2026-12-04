@@ -9,9 +9,11 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 import json
 import re
+import threading
 from decimal import Decimal
 from typing import Any
 
@@ -52,6 +54,12 @@ def refers(v: Any) -> bool:
     return isinstance(v, list) and any(map(refers, v))
 
 
+def has_from(v: Any) -> bool:
+    if isinstance(v, dict):
+        return "$from" in v or any(map(has_from, v.values()))
+    return isinstance(v, list) and any(map(has_from, v))
+
+
 def dig(value: Any, path: str, src: str) -> Any:
     """Follow `Item.pk` or `MessageBody.order_id` (text that holds JSON is read on the way)."""
     for part in path.split("."):
@@ -75,6 +83,8 @@ def jsonable(v: Any) -> Any:
         return int(v) if v == v.to_integral_value() else float(v)
     if isinstance(v, dict):
         return {k: jsonable(x) for k, x in v.items()}
+    if isinstance(v, (bytes, bytearray)):
+        return base64.b64encode(v).decode()
     if isinstance(v, (set, frozenset)):
         return sorted(map(jsonable, v))
     return [jsonable(x) for x in v] if isinstance(v, list) else v
@@ -87,17 +97,19 @@ class Memory:
         self.names: set[str] = set()
         self.values: dict[str, Any] = {}
         self.origin: dict[str, str] = {}
+        self._lock = threading.RLock()  # AWS calls and HTTP server threads share one memory
 
     def declare(self, entry: dict) -> None:
         self.names |= names_in(entry)
 
     def used_in(self, v: Any) -> bool:
-        return bool(self.names) and refers(v)
+        return (bool(self.names) and refers(v)) or has_from(v)
 
     def get(self, name: str) -> Any:
-        if name not in self.values:
-            raise Unset(name)
-        return copy.deepcopy(self.values[name])
+        with self._lock:
+            if name not in self.values:
+                raise Unset(name)
+            return copy.deepcopy(self.values[name])
 
     def resolve(self, v: Any) -> Any:
         if isinstance(v, str):
@@ -117,8 +129,9 @@ class Memory:
         return [self.resolve(x) for x in v] if isinstance(v, list) else v
 
     def put(self, name: str, value: Any, src: str) -> None:
-        self.values[name] = copy.deepcopy(value)
-        self.origin[name] = src
+        with self._lock:
+            self.values[name] = copy.deepcopy(value)
+            self.origin[name] = src
 
     def bind(self, expected: Any, actual: Any, src: str) -> None:
         """Keep the named groups of every `$regex` that matched. One name holds one value per test."""
@@ -146,5 +159,6 @@ class Memory:
                 self.bind(a, b, src)
 
     def remember(self, entry: dict, request: Any) -> None:
-        for name, path in entry.get("remember", {}).items():
-            self.put(name, dig(request, path, entry["_src"]), entry["_src"])
+        found = {name: dig(request, path, entry["_src"]) for name, path in entry.get("remember", {}).items()}
+        for name, value in found.items():  # all paths exist: keep all of them
+            self.put(name, value, entry["_src"])
