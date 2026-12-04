@@ -321,3 +321,49 @@ def test_offline_hides_aws_credential_file(proj, monkeypatch):
     proj.makeini("[pytest]\nmockkit_offline = true")
     proj.makepyfile(test_it="import os\ndef test_it():\n    assert 'AWS_CREDENTIAL_FILE' not in os.environ\n")
     proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=1)
+
+
+# -- R7 ---------------------------------------------------------------------------------------------------------------
+def test_fill_does_not_copy_an_unfinished_stub_from_a_second_mock_file(proj):
+    (proj.path / "mocks").mkdir()
+    proj.makepyfile(
+        test_it='import pytest, rv_app\n@pytest.mark.mockkit("mocks/a.json")\ndef test_it():\n    rv_app.get("a")\n'
+    )
+    proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill")  # writes the GetItem stub into a.json
+    (proj.path / "mocks/a.json").rename(proj.path / "mocks/shared.json")
+    (proj.path / "mocks/a.json").write_text("{}")
+    proj.makepyfile(
+        test_it='import pytest, rv_app\n@pytest.mark.mockkit("mocks/a.json", "mocks/shared.json")\n'
+        'def test_it():\n    rv_app.get("a")\n'
+    )
+    proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill")
+    assert json.loads((proj.path / "mocks/a.json").read_text()) == {}
+
+
+def test_the_fill_note_counts_todo_in_the_file_at_the_end(proj):
+    (proj.path / "mocks").mkdir()
+    (proj.path / "mocks/x.json").write_text("{}")
+    body = 'import pytest, rv_app\n@pytest.mark.mockkit("mocks/x.json")\ndef test_{k}():\n    rv_app.get("{k}")\n'
+    proj.makepyfile(test_a=body.format(k="a"), test_b=body.format(k="b"))
+    out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill", "-n", "2").stdout.str()
+    assert "added 2 stubs to mocks/x.json (2 $todo left)" in out
+
+
+def test_offline_also_works_when_plugins_are_loaded_by_hand(proj, monkeypatch):
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("AWS_PROFILE", "prod")
+    proj.makeini("[pytest]\nmockkit_offline = true")
+    proj.makeconftest('pytest_plugins = ["mockkit.pytest_plugin"]')
+    proj.makepyfile(test_it="import os\ndef test_it():\n    assert 'AWS_PROFILE' not in os.environ\n")
+    proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=1)
+    assert os.environ["AWS_PROFILE"] == "prod"
+
+
+def test_a_path_part_with_a_file_type_stays_exact():
+    from mockkit.paste import http_path
+
+    assert (
+        http_path("/files/550e8400-e29b-41d4-a716-446655440000.json")
+        == "/files/550e8400-e29b-41d4-a716-446655440000.json"
+    )
+    assert http_path("/orders/o-3f2a9c1b/items") == "/orders/{id}/items"

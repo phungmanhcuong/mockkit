@@ -19,11 +19,17 @@ in a JSON file next to your test. mockkit writes these files for you; you only t
 
 ## 1. One setting instead of a conftest
 
-Put this in `pytest.ini` in the folder you run `pytest` from (or under `[tool.pytest.ini_options]` in
-`pyproject.toml`):
+Put this in `pytest.ini` in the folder you run `pytest` from:
 
 ```ini
 [pytest]
+mockkit_offline = true
+```
+
+Or, if you keep pytest settings in `pyproject.toml`:
+
+```toml
+[tool.pytest.ini_options]
 mockkit_offline = true
 ```
 
@@ -34,7 +40,7 @@ With this line, every test run gets:
 - a refusal for any call that would leave your machine for real AWS.
 
 It also covers boto3 clients that your code makes at import time. Calls to a local address (LocalStack, a moto
-server) still go through. `--mockkit-record` (recording real AWS answers) turns this setting off.
+server) still go through. (LocalStack and moto are fake AWS services that run on your own machine.) `--mockkit-record` (recording real AWS answers) turns this setting off.
 
 > [!NOTE]
 > This setting is about AWS only. A project that calls only web APIs (no AWS) does not need it. A call to a web API
@@ -45,7 +51,8 @@ server) still go through. `--mockkit-record` (recording real AWS answers) turns 
 
 Name a mock file that does not exist yet. Put the environment variables your code reads in `env=`. They are set
 when the test starts. So your code has to read them inside its functions. If your code reads a setting at the top of
-a module, set that value in `conftest.py` or in your shell instead. Where your code
+a module, set that value in `conftest.py` (a file pytest reads before your tests) or in your shell instead. `{url}`
+works only inside `env=`, so a web API address must be read inside a function. Where your code
 needs the base URL of an HTTP API, write `{url}`: mockkit replaces it with the address of its local HTTP server.
 
 The file path is relative to the test file. `--mockkit-fill` creates the file and its folder.
@@ -84,7 +91,8 @@ def test_book():
 uv run pytest test_worker.py --mockkit-fill
 ```
 
-The test fails, because nothing answers the first call yet. At the end of the run, mockkit says what it wrote:
+The test fails, because nothing answers the first call yet: an AWS call raises `MockError`, and a web API call gets
+the HTTP error 501. At the end of the run, mockkit says what it wrote:
 
 ```text
 --------------------------------- mockkit fill ---------------------------------
@@ -159,17 +167,18 @@ When no `$todo` is left, plain `uv run pytest` passes. Commit the test and its m
 | Never | Why it matters |
 |---|---|
 | Change a stub that is already in the file | Your answers and edits are safe on every run |
-| Let a test pass while a `$todo` is left | Without the flag, a file that still holds a `$todo` does not load, so the test fails |
-| Lose a stub when tests run in parallel | With pytest-xdist, workers that share a file take turns writing it |
-| Miss a call that a background thread makes within 1 second | With the flag, it waits 1 second at the end of each test. For a slower thread, set `mockkit_settle = 5` (seconds) in `pytest.ini` |
+| Let a test pass while a `$todo` is left | A stub that still holds a `$todo` never answers a call |
+| Lose a stub when tests run in parallel | When tests run at the same time (pytest-xdist), they take turns writing a shared file |
+| Miss a call that a background thread makes within 1 second | With the flag, it waits 1 second at the end of every test. (Without it, it waits up to 1 second only while a stub is still unused.) For a slower thread, set `mockkit_settle = 5` (seconds) in `pytest.ini` |
 
 ## Help in a normal run
 
 Without the flag, two messages help when a test fails:
 
-- **A web API call that no stub answered:** a stub you can paste is shown under the failed test.
+- **A call that no stub answered:** a stub you can paste is shown under the failed test, for AWS calls and web API
+  calls.
 - **Web API stubs that were never used:** if nothing asked for mockkit's server address (`{url}` in `env=`, or
-  `mockkit.url` in a test that takes the `mockkit` fixture as an argument), mockkit says your code may not be
+  `mockkit.url` in a test that takes `mockkit` as an argument; pytest calls such an argument a fixture), mockkit says your code may not be
   calling its server. Your code is probably still calling the real API.
 
 Every stub mockkit offers is ready for the next run. Without the flag it is printed for you to paste; with the flag

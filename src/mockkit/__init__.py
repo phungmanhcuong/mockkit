@@ -211,6 +211,9 @@ class Kit:
                 st["$todo"] = "check the request above, then delete this line"
         if not self.files:
             return 0, 0
+        known = {paste.call_key(st) for st in self._other_stubs()}  # already in another file (maybe unfinished)
+        new_aws = [st for st in new_aws if paste.call_key(st) not in known]
+        new_http = [st for st in new_http if paste.call_key(st) not in known]
         if not (new_aws or new_http):  # nothing new; say how many $todo the file still holds
             import json
 
@@ -227,6 +230,20 @@ class Kit:
             "HTTP stubs were not used and nothing asked for mockkit's server address: if the code calls an HTTP API, "
             'point its base URL at mockkit.url, e.g. @pytest.mark.mockkit("mocks/x.json", env={"PAY_URL": "{url}"})'
         ]
+
+    def _other_stubs(self) -> list[dict]:
+        """Every stub in the test's other mock files, as written (unfinished ones too)."""
+        import json
+
+        out: list[dict] = []
+        for p in self.files[1:]:
+            try:
+                doc = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(doc, dict):
+                out += [st for section in ("aws", "http") for st in doc.get(section, []) if isinstance(st, dict)]
+        return out
 
     def _paste(self, r: dict) -> str:
         known = any(

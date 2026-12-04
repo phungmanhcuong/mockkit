@@ -154,7 +154,7 @@ def http_path(path: str) -> str:
     taken = {seg[1:-1] for seg in segs if seg.startswith("{") and seg.endswith("}")}
     out, n = [], 0
     for seg in segs:
-        if seg and not seg.startswith("{") and ID.search(seg):
+        if seg and not seg.startswith("{") and "." not in seg and ID.search(seg):  # "x.json": keep the file type
             while True:
                 n += 1
                 name = "id" if n == 1 else f"id{n}"
@@ -187,9 +187,9 @@ def append_stubs(path: Path, new: dict[str, list[dict]]) -> tuple[int, int]:
         added = 0
         for section, stubs in new.items():
             have = doc.setdefault(section, [])
-            seen = {_call_key(x) for x in have}
+            seen = {call_key(x) for x in have}
             for st in stubs:
-                text = _call_key(st)
+                text = call_key(st)
                 if text not in seen:
                     seen.add(text)
                     have.append(st)
@@ -218,7 +218,7 @@ def todo_left(doc: dict) -> int:
     return sum(1 for section in ("aws", "http") for st in doc.get(section, []) if unfinished(st))
 
 
-def _call_key(stub: dict) -> str:
+def call_key(stub: dict) -> str:
     """Which call a stub is for: the operation or route and its match. A stub the user has started to edit (a name
     added, one field filled) is still the same call. As JSON text, so true and 1 are different values."""
     keys = ("service", "operation", "method", "path", "match")

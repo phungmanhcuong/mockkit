@@ -58,6 +58,7 @@ def pytest_load_initial_conftests(early_config: pytest.Config, parser: pytest.Pa
         )
     if early_config.getini("mockkit_offline") and not record:
         early_config.add_cleanup(_offline())  # runs even when the root conftest fails to import
+        early_config.stash[_OFFLINE_ON] = True
 
 
 # environment variables through which boto3 could find real credentials or a real account
@@ -136,7 +137,19 @@ _FAKE = {
 }
 
 
+_OFFLINE_ON = pytest.StashKey[bool]()
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    # plugins loaded by hand (PYTEST_DISABLE_PLUGIN_AUTOLOAD, pytest_plugins = [...]) miss the early hook: start here,
+    # later, so the tests are still covered (code that runs while the root conftest is imported is not)
+    if (
+        config.getini("mockkit_offline")
+        and not config.getoption("mockkit_record")
+        and not config.stash.get(_OFFLINE_ON, False)
+    ):
+        config.add_cleanup(_offline())
+        config.stash[_OFFLINE_ON] = True
     config.addinivalue_line(
         "markers",
         "mockkit(*files, strict=True, moto=[], env={}): mock files (paths relative to the test file), moto services, "
