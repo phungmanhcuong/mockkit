@@ -15,6 +15,11 @@ from .story import Story
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.getgroup("mockkit").addoption(
+        "--mockkit-fill",
+        action="store_true",
+        help="write a stub to start from into the mock file for each call no stub answered (answers stay $todo)",
+    )
+    parser.getgroup("mockkit").addoption(
         "--mockkit-record",
         action="store_true",
         help="send AWS calls to real AWS and write them into the test's mock file",
@@ -40,6 +45,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers", "mockkit(*files, strict=True, moto=[]): mock files (paths relative to the test file), moto services"
     )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
+    if config.getoption("mockkit_fill") and config.getoption("mockkit_record"):
+        raise pytest.UsageError("--mockkit-fill and --mockkit-record both write the mock file: use one at a time")
     out = config.getoption("mockkit_stories")
     if out and not hasattr(config, "workerinput"):  # pytest-xdist workers send records; the controller writes
         from .stories_doc import Collector
@@ -121,6 +128,7 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
     if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):
         pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
     settle = float(request.config.getini("mockkit_settle"))
+    fill = bool(request.config.getoption("mockkit_fill"))
     kit = Kit(
         *files,
         base=Path(request.node.path).parent,
@@ -128,6 +136,7 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
         strict=strict is not False,
         moto=moto,
         settle=settle,
+        fill=fill,
     )
     kit.__enter__()
     request.node.stash[_KIT] = kit
@@ -141,6 +150,48 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
             kit.__exit__(AssertionError if failed else None, None, None)
         finally:
             del request.node.stash[_KIT]  # a rerun of the test must not see this kit
+            if fill:  # after the end-of-test wait, so a late call from another thread is included
+                _fill(request, kit)
+
+
+def _fill(request: pytest.FixtureRequest, kit: Kit) -> None:
+    """The message goes with the test report (so pytest-xdist workers send it too) and is printed at the end of the
+    run: a warning would become an error under `filterwarnings = error`."""
+    if not kit.files:
+        if kit.aws.suggested or kit.http.unmatched:
+            note = f"{request.node.nodeid}: --mockkit-fill needs a mock file in the marker to write to"
+            request.node.user_properties.append((_FILL, note))
+        return
+    added, left = kit.write_suggestions()
+    if added:
+        try:
+            name = kit.files[0].relative_to(Path(request.node.path).parent).as_posix()
+        except ValueError:
+            name = str(kit.files[0])
+        note = f"added {added} stub{'s' if added != 1 else ''} to {name} ({left} $todo left)"
+        request.node.user_properties.append((_FILL, note))
+
+
+_FILL = "mockkit-fill"
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    notes = [str(v) for k, v in report.user_properties if k == _FILL]
+    if notes and report.when == "teardown":
+        _NOTES.extend(notes)
+
+
+_NOTES: list[str] = []
+
+
+def pytest_terminal_summary(terminalreporter: Any) -> None:
+    if not _NOTES:
+        return
+    terminalreporter.write_sep("-", "mockkit fill")
+    for note in dict.fromkeys(_NOTES):
+        terminalreporter.write_line(note)
+    terminalreporter.write_line("Fill in each $todo in these files, then run again.")
+    _NOTES.clear()
 
 
 @pytest.fixture

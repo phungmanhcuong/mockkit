@@ -103,6 +103,8 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     if "_src" in e:
         return e
     allowed = AWS_KEYS if section == "aws" else HTTP_KEYS
+    if "$todo" in e:  # --mockkit-fill marks a call with no answer this way: say that, not "unknown key"
+        raise MockError(f"{src}: a `$todo` is left; check the request, then delete the `$todo` line")
     bad = set(e) - allowed
     if bad:
         raise MockError(f"{src}: unknown key(s) {sorted(bad)}; allowed {sorted(allowed)}")

@@ -4,13 +4,19 @@ that still holds `$todo` does not load: an unfinished stub can never make a test
 from __future__ import annotations
 
 import json
+import os
 import re
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from boto3.dynamodb.types import TypeDeserializer
 from botocore.model import Shape
 
 from .memory import jsonable
+from .spec import MockError
 
 LIMIT = 400  # longest text kept from a request
 ID = re.compile(
@@ -132,3 +138,51 @@ def http_stub(method: str, path: str, query: dict, body: Any) -> dict:
 def text(section: str, stub: dict) -> str:
     body = json.dumps({section: [stub]}, indent=2, ensure_ascii=False)
     return f"a stub to start from (check the request, it may hold the bug; then fill in the answer):\n{body}"
+
+
+def append_stubs(path: Path, new: dict[str, list[dict]]) -> tuple[int, int]:
+    """Add the stubs that are not in the file yet; never change the others. Safe when pytest-xdist workers write the
+    same file: a lock file around read-change-write, and the new text replaces the old one in a single step.
+    Returns (stubs added, `$todo` left in the file)."""
+    from .spec import unfinished
+
+    with _locked(path):
+        doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        added = 0
+        for section, stubs in new.items():
+            for st in stubs:
+                have = doc.setdefault(section, [])
+                if st not in have:
+                    have.append(st)
+                    added += 1
+        for section in [k for k, v in doc.items() if v == [] and k in new]:
+            del doc[section]
+        if added:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            os.replace(tmp, path)
+    left = sum(1 for section in ("aws", "http") for st in doc.get(section, []) if unfinished(st))
+    return added, left
+
+
+@contextmanager
+def _locked(path: Path, wait: float = 30.0) -> Iterator[None]:
+    lock = path.with_name(f".{path.name}.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    end = time.monotonic() + wait
+    while True:
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            if time.monotonic() > end:
+                raise MockError(
+                    f"{lock} is still there after {wait:.0f} s; delete it if no test run is writing"
+                ) from None
+            time.sleep(0.02)
+    try:
+        yield
+    finally:
+        os.close(fd)
+        os.unlink(lock)

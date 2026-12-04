@@ -513,22 +513,17 @@ def _answer_one(
             log.answered(c, "moto")
         moto_backend.attach(client)
         return None
-    hint = (
-        ""
-        if near
-        else "\n"
-        + paste.text(
-            "aws",
-            paste.aws_stub(
-                service,
-                op,
-                request,
-                model.input_shape,
-                model.output_shape is not None,
-                paste.field_names(model.output_shape),
-            ),
-        )
+    stub = paste.aws_stub(
+        service,
+        op,
+        request,
+        model.input_shape,
+        model.output_shape is not None,
+        paste.field_names(model.output_shape),
     )
+    with active[-1]._lock:
+        active[-1].suggested.append(stub)  # for --mockkit-fill, also when a stub for this operation said no
+    hint = "" if near else "\n" + paste.text("aws", stub)
     others = sorted({f"{e['service']}.{e['operation']}" for m in active for e in m.entries} - {f"{service}.{op}"})
     text = (
         f"no stub for {service}.{op}\n  params: {request}\n"
@@ -587,6 +582,7 @@ class AwsMock:
         self.record = record
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
+        self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
         self.memory = Memory()
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls

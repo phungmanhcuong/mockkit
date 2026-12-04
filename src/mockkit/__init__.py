@@ -26,12 +26,14 @@ class Kit:
         strict: bool = True,
         moto: tuple[str, ...] | list[str] = (),
         settle: float = 1.0,
+        fill: bool = False,
     ):
         if record and moto:
             raise MockError("record mode writes real answers; do not combine it with moto")
         if isinstance(moto, str):
             raise MockError(f"moto takes a list of services, e.g. moto=[{moto!r}]")
         self.base, self.record, self.strict = Path(base), record, strict
+        self.fill = fill  # --mockkit-fill: a missing mock file is fine, write_suggestions() creates it
         self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
         self._thread = 0  # id of the thread that entered the Kit (the test's thread)
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
@@ -48,9 +50,30 @@ class Kit:
 
     def load(self, file: str | Path) -> dict:
         p = self.base / file
-        doc = load(p)
+        if self.fill and not self.files and not p.exists():  # a new test: its first file is written at the end
+            self.files.append(p)
+            return {}
+        doc = load(p) if not self.fill else self._load_skipping_todo(p)
         self.files.append(p)
         return self._add(doc, p.parent)
+
+    @staticmethod
+    def _load_skipping_todo(p: Path) -> dict:
+        """--mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the
+        test. Another test that shares the file (pytest-xdist) may have just added it."""
+        import json
+
+        from .spec import unfinished
+
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise MockError(f"mock file {p}: {e}") from None
+        if isinstance(raw, dict):
+            for section in ("aws", "http"):
+                if isinstance(raw.get(section), list):
+                    raw[section] = [e for e in raw[section] if not (isinstance(e, dict) and unfinished(e))]
+        return prepare_doc(raw, p.name, p.parent)
 
     def load_doc(self, doc: dict, name: str = "inline") -> dict:
         """Add a mock document built in Python (same format and checks as a file)."""
@@ -170,6 +193,25 @@ class Kit:
         from . import moto_backend
 
         return moto_backend.queue(name, region)
+
+    def write_suggestions(self) -> tuple[int, int]:
+        """--mockkit-fill: add a stub to start from for every call no stub answered to the first mock file.
+        Stubs already in the file are never changed. Answers stay `$todo`, and a call with no answer gets a `$todo` on
+        the stub itself, so the file refuses to load until the user has looked at each one.
+        Returns (stubs added, `$todo` left in the file)."""
+        from . import paste
+
+        with self.aws._lock:
+            new_aws = [dict(st) for st in self.aws.suggested]
+        with self.http._lock:
+            unmatched = list(self.http.unmatched)
+        new_http = [paste.http_stub(r["method"], r["path"], r["query"], r["json"]) for r in unmatched]
+        for st in new_aws:
+            if "response" not in st:
+                st["$todo"] = "check the request above, then delete this line"
+        if not (new_aws or new_http) or not self.files:
+            return 0, 0
+        return paste.append_stubs(self.files[0], {"aws": new_aws, "http": new_http})
 
     def _paste(self, r: dict) -> str:
         known = any(
@@ -490,6 +532,11 @@ class Kit:
         import time
 
         start = time.monotonic()
+        if self.fill:  # building a test: note a late call from another thread even when every stub was used
+            end = start + self.settle
+            while (left := end - time.monotonic()) > 0:
+                self.log.wait_for_more(self.log.rev, left)
+            return
         end = start + (self.settle if self.strict and not self.record and not failed else 0.0)
         while time.monotonic() < end:
             seen = self.log.rev
