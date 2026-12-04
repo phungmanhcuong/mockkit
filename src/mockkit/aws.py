@@ -330,9 +330,6 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
 
             moto_backend.attach(client)
         return None
-    if active[-1].record:
-        context["mockkit_record"] = active[-1]
-        return None
     # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
     request = to_json(model.input_shape, context.get("mockkit_params", {}))
     attempts = 1

@@ -22,6 +22,8 @@ now. Three harmless code changes stay green.
 
 ### Fixed
 - An error inside the HTTP stub server (a `MockError`) could be lost, so a test could pass.
+- A `response_file` that holds a list is returned as a list (it became `{}`).
+- Calls are listed in `.aws.calls` while recording.
 - One HTTP stub list can be used by several mocks.
 - An expected error read through `result.value` in a Then no longer marks the When as broken.
 

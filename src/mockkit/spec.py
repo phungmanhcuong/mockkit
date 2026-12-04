@@ -115,8 +115,6 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     rem = e.get("remember", {})
     if not isinstance(rem, dict) or not all(isinstance(v, str) and v for v in rem.values()):
         raise MockError(f'{src}: `remember` maps names to paths in the request, e.g. {{"order": "Item"}}')
-    if unfinished(e):
-        raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
     times = e.get("times")
     if times is not None and (isinstance(times, bool) or not isinstance(times, int) or times < 1):
         raise MockError(f"{src}: `times` must be a positive integer (an upper bound), got {times!r}")
@@ -126,9 +124,11 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
             loaded = json.loads((base / e["response_file"]).read_text(encoding="utf-8"))
         except (OSError, ValueError) as err:
             raise MockError(f"{src}: response_file: {err}") from None
-        e[rf] = merge_patch(loaded, e.get("merge", {}))
+        e[rf] = merge_patch(loaded, e["merge"]) if "merge" in e else loaded
     elif "merge" in e:
         raise MockError(f"{src}: `merge` needs `response_file`")
+    if unfinished(e):  # also in what a response_file holds
+        raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
     e["_src"], e["_dir"], e["_used"] = src, base, 0
     return e
 
@@ -139,12 +139,15 @@ def unfinished(v: Any) -> bool:
     return isinstance(v, list) and any(map(unfinished, v))
 
 
+NOT_JSON = object()
+
+
 def read_json(text: Any) -> Any:
-    """Text that holds JSON -> its value; anything else -> None."""
+    """Text that holds JSON -> its value; text that does not -> NOT_JSON, which matches nothing."""
     try:
         return json.loads(text) if isinstance(text, (str, bytes)) else text
     except ValueError:
-        return None
+        return NOT_JSON
 
 
 def matches(expected: Any, actual: Any) -> bool:

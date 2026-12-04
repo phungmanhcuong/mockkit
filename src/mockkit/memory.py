@@ -17,7 +17,7 @@ import threading
 from decimal import Decimal
 from typing import Any
 
-from .spec import MockError
+from .spec import MockError, read_json
 
 REF = re.compile(r"\$\{(\w+)\}")
 GROUP = re.compile(r"\(\?P<(\w+)>")
@@ -148,10 +148,7 @@ class Memory:
                         )
                     self.put(name, text, src)
         elif isinstance(expected, dict) and set(expected) == {"$json"}:
-            try:
-                self.bind(expected["$json"], json.loads(actual), src)
-            except (TypeError, ValueError):
-                pass
+            self.bind(expected["$json"], read_json(actual), src)
         elif isinstance(expected, dict) and isinstance(actual, dict):
             for k, v in expected.items():
                 self.bind(v, actual.get(k), src)

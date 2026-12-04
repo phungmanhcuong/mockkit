@@ -567,3 +567,59 @@ def test_r5_the_event_id_is_the_one_the_sender_was_given():
     entry = {"Source": "s", "DetailType": "T", "Detail": "{}"}
     (m,) = ev.sent("events", "PutEvents", {"Entries": [entry]}, {"Entries": [{"EventId": "evt-9"}]}, R)
     assert m.event["id"] == "evt-9"
+
+
+# -- round 6 ----------------------------------------------------------------------------------------------------------
+def test_r6_calls_are_listed_while_recording(monkeypatch):
+    from botocore.awsrequest import AWSResponse
+    from botocore.endpoint import Endpoint
+
+    monkeypatch.setattr(
+        Endpoint,
+        "make_request",
+        lambda *a, **k: (AWSResponse("u", 200, {}, None), {"QueueUrls": [], "ResponseMetadata": {}}),
+    )
+    with AwsMock(record=True) as m:
+        boto3.client("sqs", region_name=R).list_queues()
+    assert [c["operation"] for c in m.calls] == ["ListQueues"] and len(m.recorded) == 1
+
+
+def test_r6_a_name_inside_json_bytes_is_remembered():
+    stub = {
+        "service": "lambda",
+        "operation": "Invoke",
+        "match": {"Payload": {"$json": {"id": {"$regex": "^(?P<oid>o-[0-9]+)$"}}}},
+        "response": {},
+    }
+    with AwsMock([stub]) as m:
+        boto3.client("lambda", region_name=R).invoke(FunctionName="f", Payload=b'{"id": "o-1"}')
+    assert m.memory.values == {"oid": "o-1"}
+
+
+def test_r6_an_unfinished_response_file_does_not_load(tmp_path):
+    (tmp_path / "r.json").write_text('{"id": {"$todo": "fill"}}')
+    (tmp_path / "m.json").write_text('{"http": [{"path": "/x", "response_file": "r.json"}]}')
+    with pytest.raises(MockError, match=r"\$todo"):
+        Kit("m.json", base=tmp_path)
+    (tmp_path / "m.json").write_text('{"http": [{"path": "/x", "response_file": "r.json", "merge": {"id": 1}}]}')
+    Kit("m.json", base=tmp_path)
+
+
+def test_r6_text_that_is_not_json_is_not_null():
+    from mockkit.spec import matches
+
+    assert not matches({"$json": None}, "not-json")
+    assert matches({"$json": None}, "null")
+
+
+def test_r6_a_list_in_a_response_file_stays_a_list(tmp_path):
+    (tmp_path / "r.json").write_text('[{"id": 1}]')
+    (tmp_path / "m.json").write_text('{"http": [{"path": "/x", "response_file": "r.json"}]}')
+    with Kit("m.json", base=tmp_path) as kit:
+        assert requests.get(kit.url + "/x").json() == [{"id": 1}]
+
+
+def test_r6_http_stubs_loaded_inside_the_kit_are_served():
+    with Kit() as kit:
+        kit.load_doc({"http": [{"path": "/x", "json": {"ok": True}}]})
+        assert requests.get(kit.url + "/x").json() == {"ok": True}
