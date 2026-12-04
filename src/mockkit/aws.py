@@ -36,6 +36,7 @@ from botocore.utils import parse_timestamp
 from botocore.validate import ParamValidator
 
 from . import events, paste
+from .calllog import CallLog
 from .memory import Memory, Unset, jsonable, refers
 from .spec import MockError, available, matches, pairing, prepare, read_json, unused
 
@@ -392,6 +393,7 @@ def _answer(
     for m in active:
         with m._lock:
             m.calls.append(call)
+    logged = [(m.log, m.log.add("aws", f"{service}.{op}", request)) for m in active if m.log is not None]
     if len(active[-1].calls) > active[-1].max_calls:
         raise MockError(
             f"more than {active[-1].max_calls} AWS calls in one test: a pagination or retry loop "
@@ -404,10 +406,14 @@ def _answer(
             return None
         hit = m._find(model, request, near)
         if hit is not None:
+            for log, c in logged:
+                log.answered(c, hit.get("name", hit["_src"]))
             return m._build(hit, model, request)
     if any(service in m.moto for m in active):
         from . import moto_backend
 
+        for log, c in logged:
+            log.answered(c, "moto")
         moto_backend.attach(client)
         return None
     hint = (
@@ -474,6 +480,7 @@ class AwsMock:
         self.recorded: list[dict] = []
         self.memory = Memory()
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
+        self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
         self._lock = threading.Lock()
         self.add(entries or [])

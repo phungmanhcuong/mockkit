@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from .aws import AwsMock, write_recording
+from .calllog import Call, CallLog, parse_target
 from .http import HttpMock
 from .spec import MockError, load, prepare_doc
 
-__all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "load"]
+__all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "Call", "load"]
 
 
 class Kit:
@@ -33,6 +35,7 @@ class Kit:
         self.aws.moto = self.moto
         self.http = HttpMock()
         self.memory = self.http.memory = self.aws.memory  # one memory for AWS and HTTP stubs
+        self.log = self.aws.log = self.http.log = CallLog()  # one numbered list of AWS and HTTP calls
         self.files: list[Path] = []
         for f in files:
             self.load(f)
@@ -103,7 +106,7 @@ class Kit:
                 write_recording(self.files[0], self.aws.recorded)
             return
         if exc_type is None and self.strict:
-            self.verify()
+            self._end_checks()
 
     def _stop_moto(self) -> None:
         if self._moto is not None:
@@ -154,7 +157,123 @@ class Kit:
         if self._moto is None or service not in self.moto:
             raise MockError(f"this needs moto for {service}: @pytest.mark.mockkit(moto=[{service!r}])")
 
-    def verify(self) -> None:
+    @property
+    def calls(self) -> list[Call]:
+        """Every AWS and HTTP call of this test, numbered in the order they happened."""
+        return self.log.calls
+
+    def verify(
+        self,
+        target: str | None = None,
+        *,
+        stub: str | None = None,
+        times: int | None = None,
+        at_least: int | None = None,
+        at_most: int | None = None,
+        match: Any = None,
+        plain: bool = False,
+        timeout: float | None = None,
+        after: float | None = None,
+    ) -> list[Call]:
+        """Check how often a call happened (Mockito's verify) and return those calls, oldest first.
+
+        `target` is "dynamodb.PutItem" or "POST /v1/refunds/{id}"; `stub` names the stub that answered. No count
+        means exactly once; `times=0` means never. `match` uses the stub match language. `timeout` waits until
+        the count is reached (for calls from other threads); `after` waits the whole time first, so it can prove
+        "never" or "at most". With no target and no stub: the end-of-test checks (unused stubs, unmatched calls)."""
+        if target is None and stub is None:
+            self._end_checks()
+            return []
+        select, label, near = self._selector(target, stub, match, plain)
+        return self.log.verify(select, label, times, at_least, at_most, timeout, after, near)
+
+    def in_order(self, *steps: str | Call | list[Call]) -> None:
+        """The calls happened in this order (Mockito's inOrder). A step is a target, or a call that verify returned.
+        A target that matches several calls fails: pass the call you mean, so a convenient later call cannot
+        make a wrong order pass."""
+        picked: list[tuple[str, list[Call]]] = []
+        for s in steps:
+            if isinstance(s, Call):
+                picked.append((repr(s), [s]))
+            elif isinstance(s, list) and all(isinstance(c, Call) for c in s):
+                picked.append((", ".join(map(repr, s)) or "[]", list(s)))
+            elif isinstance(s, str):
+                select, label, _ = self._selector(s, None, None, False)
+                picked.append((label, [c for c in self.log.calls if select(c)]))
+            else:
+                raise MockError(f"in_order takes targets or calls from verify, got {s!r}")
+        self.log.in_order(picked)
+
+    def _selector(self, target: str | None, stub: str | None, match: Any, plain: bool) -> tuple[Any, str, Any]:
+        from .aws import mismatch
+
+        tests: list[Callable[[Call], bool]] = []
+        label = ""
+        kind, name, rx = parse_target(target) if target is not None else (None, None, None)
+        if target is not None:
+            label = name or ""
+            if kind == "aws":
+                tests.append(lambda c: c.target == name)
+            else:
+                method = (name or "").split(" ")[0]
+
+                def same_route(c: Call) -> bool:
+                    if c.kind != "http":
+                        return False
+                    verb, path = c.target.split(" ", 1)
+                    return verb == method and rx is not None and rx.fullmatch(path) is not None
+
+                tests.append(same_route)
+        if stub is not None:
+            known = sorted(e["name"] for e in self.aws.entries + self.http.entries if "name" in e)
+            if stub not in known:
+                raise MockError(f"no stub is named {stub!r}; names: {', '.join(known) or 'none'}")
+            tests.append(lambda c: c.stub == stub)
+            label = f"{label} (stub {stub})" if label else f"stub {stub}"
+        want = None
+        if match is not None:
+            from .memory import Unset
+
+            try:
+                want = self.memory.resolve(match) if self.memory.used_in(match) else match
+            except Unset as unset:
+                raise MockError(f"{label}: match needs ${{{unset}}}, which no call has set yet") from None
+            if plain and kind == "aws":
+                service, op = (name or ".").split(".")
+                want = AwsMock._normal({"service": service, "operation": op, "plain": True}, want)
+            label += f" matching {match}"
+            tests.append(lambda c: self._fits(c, want))
+
+        def near(calls: list[Call]) -> str:
+            if want is None:
+                return ""
+            close = [c for c in calls if all(t(c) for t in tests[:-1])]
+            return "\n".join(f"  #{c.seq}: {self._why(c, want, mismatch)}" for c in close[:5])
+
+        return (lambda c: all(t(c) for t in tests)), label, near
+
+    def _fits(self, c: Call, want: Any) -> bool:
+        if c.kind == "aws":
+            from .spec import matches
+
+            return matches(want, c.request)
+        return self.http._match({"match": want}, c.request)
+
+    @staticmethod
+    def _why(c: Call, want: Any, mismatch: Any) -> str:
+        if c.kind == "aws":
+            return str(mismatch(want, c.request))
+        req = c.request
+        for part in ("json", "query"):
+            if part in want and not _matches(want[part], req.get(part)):
+                return str(mismatch(want[part], req.get(part), f"match.{part}"))
+        if "headers" in want:
+            heads = {k.lower(): v for k, v in want["headers"].items()}
+            if not _matches(heads, req["headers"]):
+                return str(mismatch(heads, req["headers"], "match.headers"))
+        return "differs (json_exact or body)"
+
+    def _end_checks(self) -> None:
         problems = [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
         problems += [
             f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}" + self._paste(r)
@@ -163,3 +282,9 @@ class Kit:
         problems += [f"request {v}" for v in self.http.contract_violations]
         if problems:
             raise MockError("\n".join(problems))
+
+
+def _matches(expected: Any, actual: Any) -> bool:
+    from .spec import matches
+
+    return matches(expected, actual)

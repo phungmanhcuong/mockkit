@@ -1,0 +1,163 @@
+"""One numbered list of the AWS and HTTP calls of a test, and the checks on it: verify (how often) and in_order.
+
+Ideas from Mockito: verify(mock).f() means exactly once; timeout() passes as soon as the calls are there;
+after() waits the whole time, so it can prove "never" or "not more than". in_order takes calls, and a target that
+matches several calls must be narrowed down, so it cannot pass by pairing with a convenient later call."""
+
+from __future__ import annotations
+
+import difflib
+import itertools
+import re
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from .spec import MockError
+
+TARGET = re.compile(r"(?P<method>[A-Za-z]+) (?P<path>\S+)|(?P<service>[\w-]+)\.(?P<op>[A-Za-z0-9]+)")
+
+
+@dataclass(eq=False)
+class Call:
+    """One AWS or HTTP call: its number in the test, "dynamodb.PutItem" or "POST /v1/refunds", the stub that
+    answered it (its name, or file#index; None when none did) and the request as the stubs saw it."""
+
+    seq: int
+    kind: str
+    target: str
+    request: Any
+    stub: str | None = None
+    thread: str = field(default_factory=lambda: threading.current_thread().name)
+
+    def __repr__(self) -> str:
+        return f"#{self.seq} {self.target}" + (f" ({self.stub})" if self.stub else "")
+
+
+class CallLog:
+    def __init__(self) -> None:
+        self._calls: list[Call] = []
+        self._cond = threading.Condition(threading.Lock())
+        self._seq = itertools.count(1)
+
+    def add(self, kind: str, target: str, request: Any) -> Call:
+        with self._cond:  # number and list in one step, so the order of numbers is the order of the list
+            call = Call(next(self._seq), kind, target, request)
+            self._calls.append(call)
+            self._cond.notify_all()
+            return call
+
+    def answered(self, call: Call, stub: str | None) -> None:
+        with self._cond:
+            call.stub = stub
+
+    @property
+    def calls(self) -> list[Call]:
+        with self._cond:
+            return list(self._calls)
+
+    def summary(self) -> str:
+        return ", ".join(map(repr, self.calls)) or "none"
+
+    # -- verify -------------------------------------------------------------------------------------------------
+    def verify(
+        self,
+        select: Callable[[Call], bool],
+        label: str,
+        times: int | None,
+        at_least: int | None,
+        at_most: int | None,
+        timeout: float | None,
+        after: float | None,
+        near: Callable[[list[Call]], str],
+    ) -> list[Call]:
+        given = [k for k, v in (("times", times), ("at_least", at_least), ("at_most", at_most)) if v is not None]
+        if len(given) > 1:
+            raise MockError(f"{label}: give one of times, at_least, at_most (got {', '.join(given)})")
+        if timeout is not None and after is not None:
+            raise MockError(f"{label}: give timeout= or after=, not both")
+        if not given:
+            times = 1  # Mockito: verify(mock).f() is verify(mock, times(1)).f()
+        lo = times if times is not None else (at_least or 0)
+        hi = times if times is not None else at_most
+        if timeout is not None and hi is not None and (times == 0 or times is None):
+            raise MockError(
+                f"{label}: timeout= stops waiting as soon as the count is reached, so it cannot prove "
+                f"'no call' or 'at most'; use after= (waits the whole time)"
+            )
+
+        def found() -> list[Call]:
+            return [c for c in self._calls if select(c)]
+
+        waited = ""
+        if timeout is not None:
+            with self._cond:
+                self._cond.wait_for(lambda: len(found()) >= lo, timeout)
+            waited = f" (waited {timeout:g} s)"
+        elif after is not None:
+            time.sleep(after)
+            waited = f" (after {after:g} s)"
+        with self._cond:
+            got = found()
+            everything = list(self._calls)
+        if len(got) >= lo and (hi is None or len(got) <= hi):
+            return got
+        if lo == hi:
+            want = "no call" if lo == 0 else f"exactly {lo} call{'s' * (lo != 1)}"
+        elif hi is None:
+            want = f"at least {lo} call{'s' * (lo != 1)}"
+        else:
+            want = f"at most {hi} call{'s' * (hi != 1)}"
+        seqs = f" ({', '.join(f'#{c.seq}' for c in got)})" if got else ""
+        text = f"{label}: wanted {want}, got {len(got)}{seqs}{waited}"
+        text += f"\n  calls: {', '.join(map(repr, everything)) or 'none'}"
+        hint = near(everything)
+        return self._fail(text + (f"\n{hint}" if hint else ""))
+
+    @staticmethod
+    def _fail(text: str) -> list[Call]:
+        raise MockError(text)
+
+    # -- in_order -----------------------------------------------------------------------------------------------
+    def in_order(self, picked: list[tuple[str, list[Call]]]) -> None:
+        chosen: list[tuple[str, Call]] = []
+        for label, calls in picked:
+            if not calls:
+                raise MockError(f"not in order: {label} was never called\n  calls: {self.summary()}")
+            if len(calls) > 1:
+                raise MockError(
+                    f"{label} was called {len(calls)} times ({', '.join(f'#{c.seq}' for c in calls)}); pass the call "
+                    f"you mean, e.g. mockkit.verify({label!r}, times={len(calls)})[0], or narrow it with match=\n"
+                    f"  calls: {self.summary()}"
+                )
+            chosen.append((label, calls[0]))
+        for (la, a), (lb, b) in itertools.pairwise(chosen):
+            if b.seq < a.seq:
+                raise MockError(f"not in order: {la} (#{a.seq}) came after {lb} (#{b.seq})\n  calls: {self.summary()}")
+
+
+# -- targets ------------------------------------------------------------------------------------------------------
+def parse_target(target: str) -> tuple[str, str, Any]:
+    """ "dynamodb.PutItem" -> ("aws", "dynamodb.PutItem", None); "post /v1/refunds/{id}" -> ("http",
+    "POST /v1/refunds/{id}", path regex). Unknown services and operations fail here, so a typo cannot make
+    times=0 pass."""
+    m = TARGET.fullmatch(target.strip()) if isinstance(target, str) else None
+    if m is None:
+        raise MockError(f"{target!r}: a target is 'service.Operation' or 'METHOD /path', e.g. 'dynamodb.PutItem'")
+    if m.group("method"):
+        method, path = m.group("method").upper(), m.group("path")
+        if not path.startswith("/"):
+            raise MockError(f"{target!r}: a path starts with /, e.g. 'POST /v1/refunds'")
+        from .http import path_regex
+
+        return "http", f"{method} {path.split('?')[0]}", path_regex(path.split("?")[0])
+    from .aws import service_model
+
+    service, op = m.group("service"), m.group("op")
+    names = service_model(service).operation_names
+    if op not in names:
+        close = difflib.get_close_matches(op, names, n=3)
+        raise MockError(f"{target!r}: {service} has no operation {op!r}; did you mean {close}?")
+    return "aws", f"{service}.{op}", None

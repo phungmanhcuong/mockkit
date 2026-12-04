@@ -138,3 +138,238 @@ def test_two_stubs_with_one_name_fail_when_loaded_even_across_aws_and_http():
 def test_a_name_must_be_a_non_empty_string():
     with pytest.raises(MockError, match="`name` must be a non-empty string"):
         Kit().load_doc({"aws": [{**GET, "name": ""}]})
+
+
+# -- one call list, verify, in_order --------------------------------------------------------------------------------
+import threading  # noqa: E402
+import time  # noqa: E402
+
+SENT = {"MessageId": "m-1", "MD5OfMessageBody": "x"}
+Q = f"https://sqs.{R}.amazonaws.com/123456789012/audit"
+
+
+def refund_stubs():
+    return {
+        "aws": [
+            {**GET, "name": "order", "lenient": True},
+            {"service": "sqs", "operation": "SendMessage", "response": SENT, "lenient": True},
+        ],
+        "http": [
+            {
+                "method": "POST",
+                "path": "/v1/refunds",
+                "status": 201,
+                "json": {"id": "pr_9"},
+                "name": "pay",
+                "lenient": True,
+            }
+        ],
+    }
+
+
+def sqs():
+    return boto3.client("sqs", region_name=R)
+
+
+def pay(kit, key="r-1", amount=3000):
+    return requests.post(f"{kit.url}/v1/refunds", json={"amount": amount}, headers={"Idempotency-Key": key}, timeout=5)
+
+
+def test_aws_and_http_calls_share_one_numbered_list():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})
+        pay(kit)
+        sqs().send_message(QueueUrl=Q, MessageBody="{}")
+    assert [(c.seq, c.target) for c in kit.calls] == [
+        (1, "dynamodb.GetItem"),
+        (2, "POST /v1/refunds"),
+        (3, "sqs.SendMessage"),
+    ]
+    assert [c.stub for c in kit.calls] == ["order", "pay", "inline#aws[1]"]
+    assert kit.calls[1].request["headers"]["idempotency-key"] == "r-1"
+
+
+def test_verify_means_exactly_once_like_mockito():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        pay(kit)
+        assert [c.seq for c in kit.verify("POST /v1/refunds")] == [1]
+        pay(kit)
+        with pytest.raises(MockError) as err:
+            kit.verify("POST /v1/refunds")
+    msg = str(err.value)
+    assert "POST /v1/refunds: wanted exactly 1 call, got 2 (#1, #2)" in msg
+    assert "calls: #1 POST /v1/refunds (pay), #2 POST /v1/refunds (pay)" in msg
+
+
+def test_verify_counts_never_at_least_and_at_most():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        kit.verify("POST /v1/refunds", times=0)
+        pay(kit)
+        pay(kit)
+        kit.verify("POST /v1/refunds", at_least=2)
+        kit.verify("POST /v1/refunds", at_most=2)
+        with pytest.raises(MockError, match="wanted at most 1 call, got 2"):
+            kit.verify("POST /v1/refunds", at_most=1)
+        with pytest.raises(MockError, match="wanted no call, got 2"):
+            kit.verify("POST /v1/refunds", times=0)
+        with pytest.raises(MockError, match="give one of times, at_least, at_most"):
+            kit.verify("POST /v1/refunds", times=1, at_least=1)
+
+
+def test_verify_match_uses_the_stub_match_language():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        pay(kit, key="r-1", amount=3000)
+        pay(kit, key="r-2", amount=500)
+        (call,) = kit.verify("POST /v1/refunds", match={"headers": {"Idempotency-Key": "r-2"}, "json": {"amount": 500}})
+        assert call.seq == 2
+        with pytest.raises(MockError) as err:
+            kit.verify("POST /v1/refunds", match={"json": {"amount": 999}})
+    assert "matching" in str(err.value) and "got 0" in str(err.value)
+    assert "#1: match.json.amount: stub wants 999, request has 3000" in str(err.value)
+
+
+def test_verify_match_on_aws_typed_and_plain():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})
+        kit.verify("dynamodb.GetItem", match={"Key": {"pk": {"S": "1"}}})
+        kit.verify("dynamodb.GetItem", match={"Key": {"pk": "1"}}, plain=True)
+
+
+def test_verify_match_reads_remembered_values_and_says_when_one_is_missing():
+    rid = {"Idempotency-Key": {"$regex": "^(?P<rid>r-.+)$"}}
+    doc = {"http": [{"method": "POST", "path": "/v1/refunds", "match": {"headers": rid}}]}
+    with Kit() as kit:
+        kit.load_doc(doc)
+        with pytest.raises(MockError, match=r"needs \$\{rid\}, which no call has set yet"):
+            kit.verify("POST /v1/refunds", match={"headers": {"Idempotency-Key": "${rid}"}})
+        pay(kit, key="r-7")
+        kit.verify("POST /v1/refunds", match={"headers": {"Idempotency-Key": "${rid}"}})
+
+
+def test_verify_by_stub_name():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        pay(kit)
+        kit.verify(stub="pay")
+        kit.verify(stub="order", times=0)
+        with pytest.raises(MockError, match="no stub is named 'pya'; names: order, pay"):
+            kit.verify(stub="pya")
+
+
+@pytest.mark.parametrize(
+    "target, says",
+    [
+        ("dynamodb.PutItm", "did you mean"),
+        ("dynamo.PutItem", "unknown AWS service"),
+        ("POST", "a target is 'service.Operation' or 'METHOD /path'"),
+        ("POST v1/refunds", "a path starts with /"),
+    ],
+)
+def test_a_wrong_target_fails_at_once_so_times_0_cannot_pass_by_mistake(target, says):
+    with Kit() as kit, pytest.raises(MockError, match=says):
+        kit.verify(target, times=0)
+
+
+def test_http_targets_ignore_method_case_and_accept_path_placeholders():
+    with Kit() as kit:
+        kit.load_doc({"http": [{"method": "GET", "path": "/v1/refunds/{rid}", "json": {}}]})
+        requests.get(f"{kit.url}/v1/refunds/r-1?x=1", timeout=5)
+        kit.verify("get /v1/refunds/{id}")
+        kit.verify("GET /v1/refunds/r-1")
+
+
+def test_timeout_waits_for_a_call_from_another_thread():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        late = threading.Timer(0.3, lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        late.start()
+        try:
+            start = time.monotonic()
+            kit.verify("sqs.SendMessage", timeout=3)
+            assert time.monotonic() - start < 2
+        finally:
+            late.join()  # never let a thread outlive the mocks: its call would go to real AWS
+
+
+def test_timeout_fails_with_the_count_when_the_call_never_comes():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        with pytest.raises(MockError, match=r"sqs.SendMessage: wanted exactly 1 call, got 0 \(waited 0.2 s\)"):
+            kit.verify("sqs.SendMessage", timeout=0.2)
+
+
+def test_timeout_cannot_prove_never_or_at_most_use_after():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        with pytest.raises(MockError, match="use after="):
+            kit.verify("sqs.SendMessage", times=0, timeout=1)
+
+
+def test_after_waits_the_whole_time_and_catches_a_late_second_call():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+
+        def twice():
+            sqs().send_message(QueueUrl=Q, MessageBody="{}")
+            time.sleep(0.2)
+            sqs().send_message(QueueUrl=Q, MessageBody="{}")
+
+        worker = threading.Thread(target=twice)
+        worker.start()
+        try:
+            kit.verify("sqs.SendMessage", timeout=2)  # passes as soon as the first call is there
+            with pytest.raises(MockError, match="wanted exactly 1 call, got 2"):
+                kit.verify("sqs.SendMessage", after=0.5)
+        finally:
+            worker.join()
+
+
+def test_in_order_across_aws_and_http():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})
+        pay(kit)
+        kit.in_order("dynamodb.GetItem", "POST /v1/refunds")
+        with pytest.raises(MockError) as err:
+            kit.in_order("POST /v1/refunds", "dynamodb.GetItem")
+    assert "not in order: POST /v1/refunds (#2) came after dynamodb.GetItem (#1)" in str(err.value)
+
+
+def test_in_order_does_not_pick_the_convenient_one_of_two_calls():
+    """POST, GET, POST: in_order(GET, POST) must not pass by pairing GET with the second POST."""
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        pay(kit)
+        ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})
+        pay(kit)
+        with pytest.raises(MockError, match=r"POST /v1/refunds was called 2 times \(#1, #3\); pass the call you mean"):
+            kit.in_order("dynamodb.GetItem", "POST /v1/refunds")
+        first, second = kit.verify("POST /v1/refunds", times=2)
+        kit.in_order("dynamodb.GetItem", second)
+        with pytest.raises(MockError, match="not in order"):
+            kit.in_order("dynamodb.GetItem", first)
+
+
+def test_in_order_says_which_call_never_happened():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        pay(kit)
+        with pytest.raises(MockError, match="dynamodb.GetItem was never called"):
+            kit.in_order("dynamodb.GetItem", "POST /v1/refunds")
+
+
+def test_calls_from_many_threads_get_unique_numbers():
+    with Kit() as kit:
+        kit.load_doc(refund_stubs())
+        threads = [threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}")) for _ in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        kit.verify("sqs.SendMessage", times=20)
+    assert sorted(c.seq for c in kit.calls) == list(range(1, 21))

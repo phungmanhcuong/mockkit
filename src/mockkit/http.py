@@ -19,6 +19,7 @@ from typing import Any
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
+from .calllog import CallLog
 from .memory import Memory, Unset, jsonable
 from .spec import MockError, available, matches, prepare, unused
 
@@ -93,6 +94,7 @@ class HttpMock:
         self._lock = threading.Lock()
         self._server: HTTPServer | None = None
         self._errors: list[Any] = []  # handler errors of servers already stopped
+        self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.add(entries or [])
 
     def add(self, entries: list[dict]) -> None:
@@ -168,6 +170,7 @@ class HttpMock:
             "body": raw.decode("utf-8", "replace"),
         }
         hit = None
+        logged = self.log.add("http", f"{r.method} {r.path}", req) if self.log is not None else None
         with self._lock:
             self.calls.append(req)
             for e in self.entries:
@@ -180,6 +183,8 @@ class HttpMock:
                     self._keep(e, req)
                     e["_used"] += 1
                     hit = {**e, **{k: self._fill(e[k], e) for k in ("json", "text") if k in e}}  # as known now
+                    if logged is not None and self.log is not None:
+                        self.log.answered(logged, e.get("name", e["_src"]))
                     break
             if hit is None:
                 self.unmatched.append(req)
