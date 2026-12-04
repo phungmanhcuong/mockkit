@@ -4,7 +4,10 @@ This page shows the fastest way to go from no tests to a passing test. Install m
 
 ```bash
 uv add --dev "mockkit @ git+https://github.com/phungmanhcuong/mockkit"
+# or: pip install "mockkit @ git+https://github.com/phungmanhcuong/mockkit"
 ```
+
+This page writes `uv run pytest`. Without uv, run `pytest` the way you usually do.
 
 Then you need three things:
 - one setting in `pytest.ini`;
@@ -33,16 +36,20 @@ It also covers boto3 clients that your code makes at import time. Calls to a loc
 server) still go through. `--mockkit-record` (recording real AWS answers) turns this setting off.
 
 > [!NOTE]
-> This setting blocks AWS calls only. A call to another web API still goes out if your code uses its real address,
-> so point those at mockkit's server with `{url}` (step 2).
+> This setting is about AWS only. A project that calls only web APIs (no AWS) does not need it. A call to a web API
+> still goes out if your code uses the API's real address, so point your code at mockkit's server with `{url}`
+> (step 2).
 
 ## 2. Write the test
 
 Name a mock file that does not exist yet. Put the environment variables your code reads in `env=`. They are set
-when the test starts, so your code must read them when it runs, not when its module is imported. Where your code
+when the test starts. So your code has to read them inside its functions; a value read at the top of a module, when
+the module is imported, is read too early. Where your code
 needs the base URL of an HTTP API, write `{url}`: mockkit replaces it with the address of its local HTTP server.
 
 The file path is relative to the test file. `--mockkit-fill` creates the file and its folder.
+
+`test_worker.py`, for code that uses AWS:
 
 <!-- function: examples/setup/test_worker.py::test_one_job -->
 ```python
@@ -58,6 +65,8 @@ The file path is relative to the test file. `--mockkit-fill` creates the file an
 def test_one_job():
     assert worker.run_once() == 1
 ```
+
+`test_shipping.py`, for code that calls a web API:
 
 <!-- function: examples/setup/test_shipping.py::test_book -->
 ```python
@@ -101,11 +110,16 @@ Fill in each $todo in these files, then run again.
 }
 ```
 
-An HTTP call gets a stub like this one, where `json` is the body the API returns:
+A web API call gets a stub in an `http` list, where `json` is the body the API returns. One file can hold both
+lists:
 
 ```json
-{"method": "POST", "path": "/v1/labels", "match": {"json": {"order": "o-1", "weight_g": 500}},
- "status": 200, "json": {"$todo": "fill in what the service answers"}}
+{
+  "http": [
+    {"method": "POST", "path": "/v1/labels", "match": {"json": {"order": "o-1", "weight_g": 500}},
+     "status": 200, "json": {"$todo": "fill in what the service answers"}}
+  ]
+}
 ```
 
 ## 4. Fill in the answer and run again
@@ -121,7 +135,8 @@ Replace the whole `{"$todo": ...}` object with the answer your test needs:
 For an HTTP call, replace the `{"$todo": ...}` under `"json"` with the body the API returns; `"status"` is already
 there (200), so change it if the API answers otherwise.
 
-Then run `uv run pytest test_worker.py --mockkit-fill` again. The code gets one call further each time, and mockkit adds the next stub.
+Then run `uv run pytest test_worker.py --mockkit-fill` again. The code gets one call further each time, and mockkit
+adds the next stub.
 
 > [!NOTE]
 > A call that returns nothing, such as SQS `DeleteMessage`, has no answer to fill in. Its stub gets the line
@@ -138,23 +153,23 @@ When no `$todo` is left, plain `uv run pytest` passes. Commit the test and its m
 | Change a stub that is already in the file | Your answers and edits are safe on every run |
 | Let a test pass while a `$todo` is left | A stub that still holds `$todo` refuses to load in a normal run |
 | Lose a stub when tests run in parallel | With pytest-xdist, workers that share a file take turns writing it |
-| Miss a call made by a background thread | It waits 1 second at the end of each test (ini `mockkit_settle` changes it) |
+| Miss a call that a background thread makes within 1 second | It waits 1 second at the end of each test. For a slower thread, set `mockkit_settle = 5` (seconds) in `pytest.ini` |
 
 ## Help in a normal run
 
 Without the flag, two messages help when a test fails:
 
-- **An HTTP call nothing answered:** the stub to paste is shown under the failed test. Before 0.6 it was shown
-  only when the test otherwise passed.
-- **HTTP stubs that were never used:** when nothing asked for mockkit's server address (`{url}` in `env=`, or
-  `mockkit.url` in a test that takes the `mockkit` fixture as an argument), mockkit says that your code may not be
-  calling its server. Your code is probably still
-  calling the real API.
+- **A web API call that no stub answered:** a stub you can paste is shown under the failed test.
+- **Web API stubs that were never used:** if nothing asked for mockkit's server address (`{url}` in `env=`, or
+  `mockkit.url` in a test that takes the `mockkit` fixture as an argument), mockkit says your code may not be
+  calling its server. Your code is probably still calling the real API.
 
-Suggested stubs are also easier to use:
-- a timestamp becomes a pattern, so the next run still matches;
-- JSON text, such as an SQS message body, becomes `{"$json": ...}`, which matches the JSON inside the text;
-- random ids become a pattern, as before.
+A stub that mockkit writes for you, with or without the flag, is ready for the next run:
+- a time like `2026-12-04T10:55:29Z` becomes `{"$regex": ...}`, a pattern that matches any time, because the time
+  is different on every run;
+- a random id becomes a pattern for the same reason;
+- JSON inside a text field, such as an SQS message body, becomes `{"$json": {...}}`, which compares the JSON
+  inside the text instead of the exact text.
 
 ## How much it saves
 
@@ -166,8 +181,9 @@ We set up three small apps from an empty folder to a passing test, typing the sa
 | Shipping (two HTTP calls) | 3 → 3 | 16 → 16 |
 | Worker (SQS, S3, DynamoDB) | 6 → 6 | 87 → 27 |
 
-For the shipping app the total stays at 16: fill wrote both HTTP stubs, but the two lines of `pytest.ini` are new,
-and these stubs were short to write by hand anyway.
+For the shipping app the total stays at 16: fill wrote both stubs, but these stubs were short to write by hand
+anyway, and the count includes the two lines of `pytest.ini`. The shipping app calls no AWS, so it does not need
+that file; without it, the count is 14.
 
 The number of runs stays almost the same. Each run stops at the first call that has no answer, because your code
 needs a real answer before it can make the next call. What goes away is the copying:
