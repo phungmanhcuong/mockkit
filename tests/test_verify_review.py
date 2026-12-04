@@ -747,3 +747,54 @@ def test_a_plain_regex_mismatch_does_not_ask_for_numbers():
     with pytest.raises(MockError) as err, kit:
         ddb().put_item(TableName="t", Item={"t": {"L": [{"S": "dev-1"}]}})
     assert "'N'" not in str(err.value)
+
+
+# == review round 10 ===============================================================================================
+def test_never_by_stub_name_waits_for_a_call_still_being_answered(monkeypatch):
+    slow_lookup(monkeypatch, 0.4)
+    with Kit() as kit:
+        kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT, "name": "audit"}]})
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        t.start()
+        try:
+            time.sleep(0.05)
+            with pytest.raises(MockError, match="wanted no call, got 1"):
+                kit.verify(stub="audit", times=0)
+        finally:
+            t.join()
+
+
+def test_a_non_object_match_is_refused_before_names_are_read():
+    with Kit() as kit, pytest.raises(MockError, match="match must be an object"):
+        kit.verify("POST /v1/refunds", match="${order_id}", times=0)
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_stuck_call_does_not_hide_another_threads_error():
+    kit = Kit(settle=0)
+    kit.answer("dynamodb.GetItem", lambda r: time.sleep(2) or {}, lenient=True)
+    stuck = threading.Thread(target=lambda: ddb().get_item(TableName="t", Key={"pk": {"S": "1"}}))
+    lost = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+    try:
+        with pytest.raises(MockError) as err, kit:
+            stuck.start()
+            lost.start()
+            lost.join()
+    finally:
+        stuck.join()
+    assert "still being answered" in str(err.value) and "an AWS call had no stub" in str(err.value)
+
+
+def test_the_note_shows_http_handler_errors():
+    with Kit(settle=0) as kit:
+        kit.http._errors.append(RuntimeError("template broke"))
+        note = kit.causes()
+        kit.http._errors.clear()
+    assert "HTTP stub handler failed: RuntimeError('template broke')" in note
+
+
+def test_a_plain_regex_matches_a_number_on_its_own_too():
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    with Kit() as kit:
+        kit.load_doc({"aws": [{**put, "match": {"Item": {"n": {"$regex": "^10$"}}}}]})
+        ddb().put_item(TableName="t", Item={"n": {"N": "10"}})

@@ -149,6 +149,13 @@ class Memory:
                     self.put(name, text, src)
         elif isinstance(expected, dict) and set(expected) == {"$json"}:
             self.bind(expected["$json"], read_json(actual), src)
+        elif isinstance(expected, dict) and set(expected) == {"$either"}:  # plain $regex: text or a number
+            from .spec import matches
+
+            for option in expected["$either"]:
+                if matches(option, actual):
+                    self.bind(option, actual, src)
+                    break
         elif isinstance(expected, dict) and isinstance(actual, dict):
             for k, v in expected.items():
                 self.bind(v, actual.get(k), src)

@@ -45,7 +45,8 @@ def env(monkeypatch, mockkit):
 - The code reads `PAY_URL` each time it calls (`f"{os.environ['PAY_URL']}/v1/refunds"`). Code that reads it once,
   at import time, would keep the real URL.
 - Asking for `mockkit` in an `autouse` fixture turns the mocks on for every test in that folder. That is fine in
-  `examples/mockito`, where every test uses mockkit. In a folder that mixes tests, leave out `autouse=True`.
+  `examples/mockito`, where every test uses mockkit. In a folder that mixes tests, leave out `autouse=True`, and
+  ask for the fixture in each test that needs it: `def test_refund(mockkit, env):`.
 - `"mocks/refund.json"` in the marker is a path from the test file's folder. The file has an `"aws"` list and an
   `"http"` list; the [reference](reference.md#top-level) lists every key.
 - The audit thread makes one call and then ends. `refund` starts it, so the test cannot join it.
@@ -100,6 +101,7 @@ assert calls[0].request["json"]["amount"] == 3000
   (`(?P<refund_id>...)`; see [stub memory](flows.md#remember-what-earlier-steps-saved)).
 - `verify` returns the matching calls, oldest first. Each call has:
   - `.seq`: its number in the test, from 1.
+  - `.kind`: `"aws"` or `"http"`; `.target`: `"dynamodb.PutItem"` or `"POST /v1/refunds"`.
   - `.stub`: the stub's `name`, or its place in the file (`refund.json#http[0]`); `"moto"` when moto answered;
     `None` when no stub answered.
   - `.request`, for AWS: the parameters, with typed DynamoDB values (`{"S": "o-1"}`). This stays typed even when you
@@ -110,7 +112,8 @@ assert calls[0].request["json"]["amount"] == 3000
 - `mockkit.calls` lists every AWS and HTTP call of the test, numbered in the order they happened. A call that no
   stub answered is listed too, with `.stub` set to `None`.
 - `verify(target)` counts every call to that target, also one that no stub answered. `verify(stub="pay")` counts
-  only the calls that the stub named `pay` answered.
+  only the calls that the stub named `pay` answered. So `verify(target)` can pass on a call that got a 501 or a
+  `MockError`; to check that a stub really answered, use `stub=`.
 
 A failure lists every call:
 
@@ -140,7 +143,8 @@ mockkit.in_order("dynamodb.PutItem", second)
 
 Code often sends a message from a background thread after the function has returned.
 
-- **Wait for it:** `verify(..., timeout=2)` waits until the call is there.
+- **Wait for it:** `verify(..., timeout=2)` waits until the call is there. With no count, it still means exactly
+  once: if two calls are already there, it fails. To only wait for at least one, write `at_least=1, timeout=2`.
 - **Exactly once:** `verify(..., timeout=2, after=0.2)` waits for the call, then 0.2 s more, so a second call is
   counted too. `timeout` alone stops waiting as soon as the count is reached: with `times=2`, a third call that
   comes later is missed unless you add `after`.
@@ -149,6 +153,8 @@ Code often sends a message from a background thread after the function has retur
   mockkit refuses `timeout` with `times=0` or `at_most`.
 - **No AWS stub in another thread:** that call raises an error inside the thread, where your test cannot see it.
   In 0.4 the test passed with a warning; now it fails at the end and names the thread, even with `strict=False`.
+  This also happens when the error does reach your test, for example through `future.result()` inside
+  `pytest.raises(MockError)`: mockkit cannot tell. Give such calls a stub.
 - **No AWS stub in the test's own thread:** your code gets a `MockError` (`from mockkit import MockError`). It is
   a kind of `AssertionError`, not a botocore error, so `except ClientError` does not catch it, but `except
   Exception` does. If your code catches it, the test can pass, so use `verify(..., times=0)` for calls that must
@@ -161,7 +167,7 @@ Code often sends a message from a background thread after the function has retur
   `verify(..., timeout=...)`.
 - **The end check waits:** while a stub that is not `lenient` is still unused at the end of the test, mockkit waits
   up to 1 second for a late call before it fails. A test whose stubs are all used does not wait. Change the time
-  in seconds in `pyproject.toml` (`0` turns the wait off):
+  in seconds in your pytest settings (`0` turns the wait off). In `pyproject.toml` that is:
 
   ```toml
   [tool.pytest.ini_options]
@@ -229,7 +235,8 @@ Four stubs (12 lines of JSON) become one function.
 - `match`, `times`, `lenient` and `name` work as in a stub. Like a stub, an answer that is never used fails the
   test, unless `lenient=True`. A call it answers counts for `verify`, also when the function raises an AWS error.
 - The first stub that matches answers. Stubs from the `@pytest.mark.mockkit` files come before an `answer` added in
-  the test, so an `answer` does not replace a stub for the same call (in Mockito the last stubbing wins).
+  the test, so an `answer` does not replace a stub for the same call (in Mockito the last stubbing wins). Among
+  several answers, add the narrow ones (with `match=`) before a general one.
 - To answer with an AWS error, raise a `ClientError` or any other botocore error (`BotoCoreError`, such as
   `ReadTimeoutError`). It reaches your code as it would from AWS:
 

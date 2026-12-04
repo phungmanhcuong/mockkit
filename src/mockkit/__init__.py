@@ -119,8 +119,10 @@ class Kit:
             self._wait_for_unused(failed=exc_type is not None)
         finally:
             try:
-                self.http.stop()  # first: a request still being handled ends while AWS is still mocked
-                self._busy_left = self.drain()  # then a call it let a thread start, before the AWS mocks stop
+                try:
+                    self.http.stop()  # first: a request still being handled ends while AWS is still mocked
+                finally:
+                    self._busy_left = self.drain()  # then a call it let a thread start, before the AWS mocks stop
             finally:
                 try:
                     self.aws.__exit__(exc_type, *rest)
@@ -129,10 +131,11 @@ class Kit:
         if exc_type is None:  # a failing test keeps its own error
             self.http.raise_handler_errors()
             if self._busy_left:
-                raise MockError(
+                stuck = (
                     f"{self._busy_left} AWS call(s) in another thread were still being answered after "
                     f"{max(self.settle, 1.0):g} s; wait for your threads before the test ends"
                 )
+                raise MockError("\n".join([stuck, *self._thread_errors()]))
         if self.record:
             problems = self._thread_errors() if exc_type is None else []
             if problems:  # another thread failed: the recording would be incomplete
@@ -264,8 +267,8 @@ class Kit:
                 raise MockError("verify needs a target or stub= (e.g. verify('sqs.SendMessage', times=0))")
             self._end_checks()
             return []
-        select, label, near, unset = self._selector(target, stub, match, plain)
-        got = self.log.verify(select, label, times, at_least, at_most, timeout, after, near)
+        select, label, near, unset, pending = self._selector(target, stub, match, plain)
+        got = self.log.verify(select, label, times, at_least, at_most, timeout, after, near, pending)
         if unset[0] is not None:  # still unset at the last look: fail even when the count looked right (times=0)
             raise MockError(f"{label}: match needs ${{{unset[0]}}}, which no call has set yet")
         return got
@@ -276,12 +279,10 @@ class Kit:
         make a wrong order pass."""
         if len(steps) < 2:
             raise MockError(f"in_order needs at least 2 steps, got {len(steps)}")
-        for s in steps:  # a named call still being answered is waited for, not left out
-            if isinstance(s, str):
-                fits = self._selector(s, None, None, False)[0]()
-                self.log.wait_settled(fits, 5.0)
+        named = [self._selector(s, None, None, False)[0]() for s in steps if isinstance(s, str)]
+        # a named call still being answered is waited for, not left out; then one view for every step
+        snapshot = self.log.settled_calls(lambda c: any(fits(c) for fits in named), 5.0)
         picked: list[tuple[str, list[Call]]] = []
-        snapshot = [c for c in self.log.calls if c.done]  # one view for every step; a call being answered waits
         for s in steps:
             if isinstance(s, Call):
                 picked.append((repr(s), [s]))
@@ -292,14 +293,16 @@ class Kit:
                     raise MockError(f"a list in in_order must hold one call; pass calls[0], got {len(s)} calls")
                 picked.append((repr(s[0]), list(s)))
             elif isinstance(s, str):
-                select, label, _, _ = self._selector(s, None, None, False)
+                select, label, _, _, _ = self._selector(s, None, None, False)
                 fits = select()
                 picked.append((label, [c for c in snapshot if fits(c)]))
             else:
                 raise MockError(f"in_order takes targets or calls from verify, got {s!r}")
         self.log.in_order(picked, snapshot)
 
-    def _selector(self, target: str | None, stub: str | None, match: Any, plain: bool) -> tuple[Any, str, Any, Any]:
+    def _selector(
+        self, target: str | None, stub: str | None, match: Any, plain: bool
+    ) -> tuple[Any, str, Any, Any, Any]:
         from .aws import mismatch
 
         tests: list[Callable[[Call], bool]] = []
@@ -337,6 +340,8 @@ class Kit:
                 name = f"{entry['service']}.{entry['operation']}"
         from .memory import REF, Unset
 
+        if match is not None and not isinstance(match, dict):
+            raise MockError(f"{label}: match must be an object, e.g. {{'json': {{'amount': 3000}}}}; got {match!r}")
         text = json.dumps(match, default=repr) if match is not None else ""
         unknown = sorted(set(REF.findall(text)) - self.memory.names)
         if unknown:  # a misspelt name would be compared as plain text, and times=0 would pass
@@ -349,14 +354,12 @@ class Kit:
         def wanted() -> Any:
             """The match with remembered values put in, at the time of asking: a value another thread sets
             while verify waits is used."""
-            want = self.memory.resolve(match) if self.memory.used_in(match) else match
+            want: Any = self.memory.resolve(match) if self.memory.used_in(match) else match
             if plain:
                 service, op = (name or ".").split(".")
                 want = AwsMock._normal({"service": service, "operation": op, "plain": True}, want)
             return want
 
-        if match is not None and not isinstance(match, dict):
-            raise MockError(f"{label}: match must be an object, e.g. {{'json': {{'amount': 3000}}}}; got {match!r}")
         if match is not None:
             label += f" matching {match}"
 
@@ -385,7 +388,36 @@ class Kit:
                 checks.append(lambda c: self._fits(c, want))
             return lambda c: all(t(c) for t in checks)
 
-        return select, label, near, unset
+        route = self._route(target, stub, tests)
+
+        def pending() -> Callable[[Call], bool]:
+            """Which calls still being answered could turn out to count: the stub is not known yet, and a
+            remembered value may not be set yet, so only the target and what can be read are used."""
+            try:
+                want = wanted() if match is not None else None
+            except Unset:
+                want = None
+            if want is None:
+                return route
+            return lambda c: route(c) and self._fits(c, want)
+
+        return select, label, near, unset, pending
+
+    def _route(self, target: str | None, stub: str | None, tests: list) -> Callable[[Call], bool]:
+        """The target part of a check, without the stub test (for calls whose stub is not known yet)."""
+        if target is not None:
+            return tests[0]  # the target test is always first
+        aws = next((e for e in self.aws.entries if e.get("name") == stub), None)
+        if aws is not None:
+            name = f"{aws['service']}.{aws['operation']}"
+            return lambda c: c.target == name
+        from .http import path_regex
+
+        e = next(e for e in self.http.entries if e.get("name") == stub)
+        verb, rx = e.get("method", "GET").upper(), path_regex(e["path"])
+        return lambda c: (
+            c.kind == "http" and c.target.split(" ", 1)[0] == verb and bool(rx.fullmatch(c.target.split(" ", 1)[1]))
+        )
 
     def _stub_fits_target(self, stub: str, kind: str | None, label: str, rx: Any) -> None:
         from .http import path_regex
@@ -445,6 +477,9 @@ class Kit:
                 lines.append(f"{said} (in thread {name})")
                 if kind == "no stub":  # why each stub for this operation said no
                     lines += _stub_reasons(text)
+        handler = self.http._errors + self.http._server_errors()
+        lines += [f"HTTP stub handler failed: {err!r}" for err in handler]
+        lines += [f"request {v}" for v in self.http.contract_violations]
         return "\n".join(lines)
 
     def _wait_for_unused(self, failed: bool = False) -> None:

@@ -78,10 +78,13 @@ class CallLog:
         """The calls as text, read while the lock is held (call by call they may still change)."""
         return ", ".join(map(repr, self._calls))
 
-    def wait_settled(self, fits: Callable[[Call], bool], timeout: float) -> None:
-        """Wait until no call that `fits` is still being answered."""
+    def settled_calls(self, fits: Callable[[Call], bool], timeout: float) -> list[Call]:
+        """Wait until no call that `fits` is still being answered, then return the answered calls, in one go."""
         with self._cond:
-            self._cond.wait_for(lambda: not any(not c.done and fits(c) for c in self._calls), timeout)
+            if not self._cond.wait_for(lambda: not any(not c.done and fits(c) for c in self._calls), timeout):
+                stuck = ", ".join(repr(c) for c in self._calls if not c.done and fits(c))
+                raise MockError(f"in_order: {stuck} still being answered after {timeout:g} s")
+            return [c for c in self._calls if c.done]
 
     def summary(self) -> str:
         return ", ".join(map(repr, self.calls)) or "none"
@@ -97,6 +100,7 @@ class CallLog:
         timeout: float | None,
         after: float | None,
         near: Callable[[list[Call]], str],
+        pending: Callable[[], Callable[[Call], bool]] | None = None,
     ) -> list[Call]:
         counts = (("times", times), ("at_least", at_least), ("at_most", at_most))
         for key, n in counts:
@@ -134,8 +138,8 @@ class CallLog:
             got = found()
             return len(got) >= lo
 
-        def settled() -> bool:  # no call of this kind is still being answered
-            fits = select()
+        def settled() -> bool:  # no call that could count is still being answered
+            fits = (pending or select)()
             return not any(not c.done and fits(c) for c in self._calls)
 
         if timeout is not None:  # until the count is reached (Mockito's timeout)
@@ -152,8 +156,9 @@ class CallLog:
             )
         if reached:
             with self._cond:
-                if hi is not None:  # 'never' and 'at most' must also count a call that is still being answered
-                    self._cond.wait_for(settled, 5.0)
+                if hi is not None and not self._cond.wait_for(settled, 5.0):
+                    # 'never' and 'at most' must also count a call still being answered; one stuck that long fails
+                    raise MockError(f"{label}: a matching call was still being answered after 5 s")
                 if hi is not None or timeout is None or after is not None:
                     got = found()
                 everything, listing = list(self._calls), self._listing()

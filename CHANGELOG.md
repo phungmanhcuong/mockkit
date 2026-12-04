@@ -20,9 +20,16 @@ all 10 bugs and stays green on the harmless changes ([guide](docs/mockito.md)).
 - A note under a failed test names the real cause: which HTTP stub did not answer, and why.
 - ini `mockkit_settle`: the end check waits up to 1 second for late calls while a stub is unused.
 
+### Changed
+- With `"plain": true`, a `$regex` also matches a DynamoDB number (`{"N": "10"}`), not only text.
+
 ### Fixed
 - An AWS call with no stub in another thread let the test pass (pytest only warned). Now the test fails.
 - The Story section was hidden by `--show-capture=no`.
+- `$regex` and other operators inside a `plain` DynamoDB map never matched.
+- A failing test could have its own error replaced by an HTTP stub server error.
+- A mock file that failed to load could leave some of its stubs behind.
+- A bad `$regex`, or `$exists` with a value that is not true or false, failed only when a call came in.
 
 ## [0.4.0] - 2026-12-04
 

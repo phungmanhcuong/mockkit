@@ -59,6 +59,14 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     """JSON value -> what botocore's parser would return: datetimes, bytes, StreamingBody, typed AttributeValues."""
     if isinstance(value, dict) and set(value) == {"$exists"}:
         return value  # match operator at any level, handled by spec.matches
+    if (
+        isinstance(value, dict)
+        and set(value) == {"$regex"}
+        and plain
+        and shape is not None
+        and shape.name == "AttributeValue"
+    ):
+        return {"$either": [{"S": value}, {"N": value}]}  # a plain value may be text or a number
     if isinstance(value, dict) and set(value) in ({"$regex"}, {"$json"}):
         return {"S": value} if plain and shape is not None and shape.name == "AttributeValue" else value
     if isinstance(value, dict) and set(value) == {"$either"}:
