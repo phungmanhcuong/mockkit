@@ -10,6 +10,8 @@ S, OBJ = {"type": "string"}, {"type": "object"}
 COMMON = {
     "description": S,
     "times": {"type": "integer", "minimum": 1, "description": "Serve at most this many times"},
+    "lenient": {"type": "boolean", "description": "Not using this stub is fine (times still applies)"},
+    "name": {**S, "minLength": 1, "description": "Unique name, shown in messages and usable in verify(stub=...)"},
     "response_file": S,
     "merge": OBJ,
     "remember": {
@@ -17,7 +19,7 @@ COMMON = {
         "additionalProperties": S,
         "description": "Name -> path in the request; later stubs use ${name}",
     },
-    "match": {"type": "object", "description": "Partial match; $regex, $exists, $json, ${name}"},
+    "match": {"type": "object", "description": "Partial match; $regex, $exists, $json, $unordered, ${name}"},
 }
 ERROR = {
     "type": "object",

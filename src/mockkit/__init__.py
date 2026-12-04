@@ -50,6 +50,12 @@ class Kit:
         return self._add(prepare_doc(copy.deepcopy(doc), name, self.base), self.base)
 
     def _add(self, doc: dict, folder: Path) -> dict:
+        names = [e["name"] for e in self.aws.entries + self.http.entries if "name" in e]
+        for e in doc.get("aws", []) + doc.get("http", []):
+            if isinstance(e, dict) and "name" in e:
+                if e["name"] in names:
+                    raise MockError(f"two stubs are named {e['name']!r}; names must be unique in a test")
+                names.append(e["name"])
         self.aws.add(doc.get("aws", []))
         self.http.add(doc.get("http", []))
         if doc.get("openapi"):

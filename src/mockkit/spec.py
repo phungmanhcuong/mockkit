@@ -28,6 +28,8 @@ AWS_KEYS = {
     "features",
     "remember",
     "description",
+    "lenient",
+    "name",
 }
 FAULTS = {"connection_reset", "empty_response"}
 HTTP_KEYS = {
@@ -47,6 +49,8 @@ HTTP_KEYS = {
     "merge",
     "remember",
     "description",
+    "lenient",
+    "name",
 }
 TOP_KEYS = {"aws", "http", "openapi", "description", "$schema"}
 
@@ -129,8 +133,54 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         raise MockError(f"{src}: `merge` needs `response_file`")
     if unfinished(e):  # also in what a response_file holds
         raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
+    if "lenient" in e and not isinstance(e["lenient"], bool):
+        raise MockError(f"{src}: `lenient` must be true or false, got {e['lenient']!r}")
+    if "name" in e:
+        if not isinstance(e["name"], str) or not e["name"].strip():
+            raise MockError(f"{src}: `name` must be a non-empty string, got {e['name']!r}")
+        src = f"{src} ({e['name']})"
+    check_operators(e.get("match"), src)
     e["_src"], e["_dir"], e["_used"] = src, base, 0
     return e
+
+
+def check_operators(v: Any, src: str, unordered: bool = False) -> None:
+    """Match operators that can be checked before any call: `$unordered` takes a list, and a `$regex` inside it
+    cannot remember named groups (which item pairs with which is not fixed, so the value would be a guess)."""
+    if isinstance(v, dict):
+        if "$unordered" in v:
+            if set(v) != {"$unordered"} or not isinstance(v["$unordered"], list):
+                raise MockError(f'{src}: `$unordered` takes a list, e.g. {{"$unordered": ["a", "b"]}}; got {v!r}')
+            for item in v["$unordered"]:
+                check_operators(item, src, True)
+            return
+        if unordered and set(v) == {"$regex"} and isinstance(v["$regex"], str) and re.compile(v["$regex"]).groupindex:
+            raise MockError(f"{src}: a named group in a `$regex` inside `$unordered` is not remembered; drop the name")
+        for x in v.values():
+            check_operators(x, src, unordered)
+    elif isinstance(v, list):
+        for x in v:
+            check_operators(x, src, unordered)
+
+
+def pairing(expected: list, actual: Any) -> tuple[list[int], list[int]]:
+    """`$unordered`: pair stub items with request items one to one (bipartite matching, so a matcher item does not
+    take a value a literal item needs). Returns the stub items and request items left without a partner."""
+    if not isinstance(actual, list):
+        return list(range(len(expected))), []
+    owner: dict[int, int] = {}  # request item -> stub item
+
+    def place(i: int, seen: set[int]) -> bool:
+        for j, a in enumerate(actual):
+            if j not in seen and matches(expected[i], a):
+                seen.add(j)
+                if j not in owner or place(owner[j], seen):
+                    owner[j] = i
+                    return True
+        return False
+
+    lone = [i for i in range(len(expected)) if not place(i, set())]
+    return lone, [j for j in range(len(actual)) if j not in owner]
 
 
 def unfinished(v: Any) -> bool:
@@ -153,9 +203,11 @@ def read_json(text: Any) -> Any:
 def matches(expected: Any, actual: Any) -> bool:
     """Partial match: every key in `expected` must be in `actual` with a matching value; lists match item by item.
     Operators: {"$regex": "..."} (re.search on a string), {"$exists": true|false} (key present or absent),
-    {"$json": ...} (a string that holds JSON, matched as JSON)."""
+    {"$json": ...} (a string that holds JSON, matched as JSON), {"$unordered": [...]} (same items, any order)."""
     if isinstance(expected, dict) and set(expected) == {"$json"}:
         return matches(expected["$json"], read_json(actual))
+    if isinstance(expected, dict) and set(expected) == {"$unordered"}:
+        return isinstance(actual, list) and pairing(expected["$unordered"], actual) == ([], [])
     if isinstance(expected, dict) and set(expected) == {"$regex"}:
         return isinstance(actual, str) and re.search(expected["$regex"], actual) is not None
     if isinstance(expected, dict):
@@ -180,4 +232,4 @@ def available(entry: dict) -> bool:
 
 
 def unused(entries: list[dict]) -> list[str]:
-    return [e["_src"] for e in entries if e["_used"] == 0]
+    return [e["_src"] for e in entries if e["_used"] == 0 and not e.get("lenient")]

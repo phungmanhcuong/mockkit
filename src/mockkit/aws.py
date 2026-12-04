@@ -37,7 +37,7 @@ from botocore.validate import ParamValidator
 
 from . import events, paste
 from .memory import Memory, Unset, jsonable, refers
-from .spec import MockError, available, matches, prepare, read_json, unused
+from .spec import MockError, available, matches, pairing, prepare, read_json, unused
 
 _SER = TypeSerializer()
 _DE = TypeDeserializer()
@@ -60,6 +60,8 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
         return value  # match operator at any level, handled by spec.matches
     if isinstance(value, dict) and set(value) in ({"$regex"}, {"$json"}):
         return {"S": value} if plain and shape is not None and shape.name == "AttributeValue" else value
+    if isinstance(value, dict) and set(value) == {"$unordered"}:
+        return _unordered_wire(shape, value["$unordered"], plain)
     if plain and shape is not None and shape.name == "AttributeValue":
         return _SER.serialize(_decimals(value))  # None -> {"NULL": true}
     if shape is None or value is None:
@@ -96,6 +98,23 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     if t == "blob" and isinstance(value, (dict, list)):  # JSON written inline, e.g. a Lambda Payload
         return json.dumps(value).encode()
     return value
+
+
+def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
+    """`$unordered` in typed form. Plain DynamoDB values: strings mean a string set (SS), numbers a number set
+    (NS), since sets are the only DynamoDB values without an order; anything else is a list (L) in any order."""
+    if plain and shape is not None and shape.name == "AttributeValue":
+        if items and all(isinstance(i, str) or _matcher(i) for i in items):
+            return {"SS": {"$unordered": items}}
+        if items and all(isinstance(i, (int, float)) and not isinstance(i, bool) for i in items):
+            return {"NS": {"$unordered": [str(_decimals(i)) for i in items]}}
+        return {"L": {"$unordered": [to_wire(shape, i, plain) for i in items]}}
+    member = getattr(shape, "member", None)
+    return {"$unordered": [to_wire(member, i, plain) for i in items]}
+
+
+def _matcher(v: Any) -> bool:
+    return isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ("$regex", "$json", "$exists")
 
 
 def to_json(shape: Shape | None, value: Any) -> Any:
@@ -162,6 +181,14 @@ def snapshot(v: Any) -> Any:
 
 def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
     """First place where a stub's `match` differs from the request."""
+    if isinstance(expected, dict) and set(expected) == {"$unordered"}:
+        want = expected["$unordered"]
+        if not isinstance(actual, list):
+            return f"{path}: $unordered wants a list, request has {actual!r}"
+        lone, extra = pairing(want, actual)
+        parts = [f"no request item for {[want[i] for i in lone]!r}"] if lone else []
+        parts += [f"request items {[actual[j] for j in extra]!r} not in the stub"] if extra else []
+        return f"{path}: $unordered: " + "; ".join(parts or [f"stub has {len(want)} items, request {len(actual)}"])
     if isinstance(expected, dict) and set(expected) == {"$regex"}:
         return f"{path}: {actual!r} does not match $regex {expected['$regex']!r}"
     if isinstance(expected, dict) and set(expected) == {"$json"}:

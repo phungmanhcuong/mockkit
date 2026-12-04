@@ -60,12 +60,21 @@
           "from_document": {
             "type": "string"
           },
+          "lenient": {
+            "type": "boolean",
+            "description": "Not using this stub is fine (times still applies)"
+          },
           "match": {
             "type": "object",
-            "description": "Partial match; $regex, $exists, $json, ${name}"
+            "description": "Partial match; $regex, $exists, $json, $unordered, ${name}"
           },
           "merge": {
             "type": "object"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique name, shown in messages and usable in verify(stub=...)"
           },
           "operation": {
             "type": "string",
@@ -128,9 +137,13 @@
             "type": "object"
           },
           "json": {},
+          "lenient": {
+            "type": "boolean",
+            "description": "Not using this stub is fine (times still applies)"
+          },
           "match": {
             "type": "object",
-            "description": "Partial match; $regex, $exists, $json, ${name}"
+            "description": "Partial match; $regex, $exists, $json, $unordered, ${name}"
           },
           "merge": {
             "type": "object"
@@ -146,6 +159,11 @@
               "OPTIONS"
             ],
             "default": "GET"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique name, shown in messages and usable in verify(stub=...)"
           },
           "path": {
             "type": "string",
