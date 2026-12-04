@@ -75,6 +75,7 @@ _REAL = (
     "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
     "AWS_ACCOUNT_ID",
     "AWS_CREDENTIAL_EXPIRATION",
+    "AWS_CREDENTIAL_FILE",
 )
 
 
@@ -290,16 +291,11 @@ def _fill(request: pytest.FixtureRequest, kit: Kit) -> None:
         try:  # from the project root, so mocks/x.json in two folders are two lines; ".." resolved
             name = Path(os.path.normpath(path)).relative_to(request.config.rootpath).as_posix()
         except ValueError:
-            name = str(path)
+            name = Path(os.path.normpath(path)).as_posix()
         if n > 0:  # other files are only read; their $todo stubs were left out of this test
             added, left = 0, _todo_in(path)
-        if added:
-            text = f"added {added} stub{'s' if added != 1 else ''} to {name} ({left} $todo left)"
-        elif left:
-            text = f"{name}: {left} $todo left"
-        else:
-            continue
-        request.node.user_properties.append((_FILL, f"{name}\t{text}"))
+        if added or left:
+            request.node.user_properties.append((_FILL, f"{name}\t{added}\t{left}"))
 
 
 def _todo_in(path: Path) -> int:
@@ -330,14 +326,21 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
     if not _NOTES:
         return
     terminalreporter.write_sep("-", "mockkit fill")
-    latest: dict[str, str] = {}  # one line per file; tests that share a file report the latest count
+    added: dict[str, int] = {}  # one line per file: stubs added by all tests, and the latest $todo count
+    left: dict[str, int] = {}
     for note in _NOTES:
-        name, _, text = note.partition("\t")
-        latest.pop(name, None)
-        latest[name] = text or name
-    for text in latest.values():
-        terminalreporter.write_line(text)
-    if any("$todo left" in n for n in _NOTES):
+        parts = note.split("\t")
+        if len(parts) != 3:  # "needs a mock file in the marker"
+            terminalreporter.write_line(note)
+            continue
+        added[parts[0]] = added.get(parts[0], 0) + int(parts[1])
+        left[parts[0]] = int(parts[2])
+    for name, n in added.items():
+        if n:
+            terminalreporter.write_line(f"added {n} stub{'s' if n != 1 else ''} to {name} ({left[name]} $todo left)")
+        else:
+            terminalreporter.write_line(f"{name}: {left[name]} $todo left")
+    if any(left.values()):
         terminalreporter.write_line("Fill in each $todo in these files, then run again.")
     _NOTES.clear()
 

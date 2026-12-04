@@ -9,12 +9,13 @@ uv add --dev "mockkit @ git+https://github.com/phungmanhcuong/mockkit"
 
 This page writes `uv run pytest`. Without uv, run `pytest` the way you usually do.
 
-Then you need three things:
-- one setting in `pytest.ini`;
+Then you need:
+- one setting in `pytest.ini`, if your code uses AWS;
 - one test;
-- one run of `pytest --mockkit-fill` per call your code makes.
+- one run of `pytest --mockkit-fill` for each call your code makes.
 
-mockkit writes the stub files. You only type the answers.
+A **stub** is a saved answer for one call your code makes, such as a DynamoDB read or a web API request. Stubs live
+in a JSON file next to your test. mockkit writes these files for you; you only type the answers.
 
 ## 1. One setting instead of a conftest
 
@@ -43,11 +44,13 @@ server) still go through. `--mockkit-record` (recording real AWS answers) turns 
 ## 2. Write the test
 
 Name a mock file that does not exist yet. Put the environment variables your code reads in `env=`. They are set
-when the test starts. So your code has to read them inside its functions; a value read at the top of a module, when
-the module is imported, is read too early. Where your code
+when the test starts. So your code has to read them inside its functions. If your code reads a setting at the top of
+a module, set that value in `conftest.py` or in your shell instead. Where your code
 needs the base URL of an HTTP API, write `{url}`: mockkit replaces it with the address of its local HTTP server.
 
 The file path is relative to the test file. `--mockkit-fill` creates the file and its folder.
+
+Each test file starts with `import pytest` and an import of your own code (`import worker`, `import shipping`).
 
 `test_worker.py`, for code that uses AWS:
 
@@ -139,8 +142,13 @@ Then run `uv run pytest test_worker.py --mockkit-fill` again. The code gets one 
 adds the next stub.
 
 > [!NOTE]
-> A call that returns nothing, such as SQS `DeleteMessage`, has no answer to fill in. Its stub gets the line
-> `"$todo": "check the request above, then delete this line"` instead. Read the request, then delete the line.
+> A call that returns nothing, such as SQS `DeleteMessage`, has no answer to fill in. Its stub gets a `$todo` line
+> instead. Read the request, then delete the line, and the comma before it if it is the last line:
+>
+> ```json
+> {"service": "sqs", "operation": "DeleteMessage", "match": {"ReceiptHandle": "rh-1"},
+>  "$todo": "check the request above, then delete this line"}
+> ```
 
 ## 5. Run it without the flag
 
@@ -151,9 +159,9 @@ When no `$todo` is left, plain `uv run pytest` passes. Commit the test and its m
 | Never | Why it matters |
 |---|---|
 | Change a stub that is already in the file | Your answers and edits are safe on every run |
-| Let a test pass while a `$todo` is left | A stub that still holds `$todo` refuses to load in a normal run |
+| Let a test pass while a `$todo` is left | Without the flag, a file that still holds a `$todo` does not load, so the test fails |
 | Lose a stub when tests run in parallel | With pytest-xdist, workers that share a file take turns writing it |
-| Miss a call that a background thread makes within 1 second | It waits 1 second at the end of each test. For a slower thread, set `mockkit_settle = 5` (seconds) in `pytest.ini` |
+| Miss a call that a background thread makes within 1 second | With the flag, it waits 1 second at the end of each test. For a slower thread, set `mockkit_settle = 5` (seconds) in `pytest.ini` |
 
 ## Help in a normal run
 
@@ -164,7 +172,8 @@ Without the flag, two messages help when a test fails:
   `mockkit.url` in a test that takes the `mockkit` fixture as an argument), mockkit says your code may not be
   calling its server. Your code is probably still calling the real API.
 
-A stub that mockkit writes for you, with or without the flag, is ready for the next run:
+Every stub mockkit offers is ready for the next run. Without the flag it is printed for you to paste; with the flag
+it is written to the file:
 - a time like `2026-12-04T10:55:29Z` becomes `{"$regex": ...}`, a pattern that matches any time, because the time
   is different on every run;
 - a random id becomes a pattern for the same reason;

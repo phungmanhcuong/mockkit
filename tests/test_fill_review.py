@@ -278,3 +278,46 @@ def test_fill_reports_todo_left_in_every_mock_file_once(proj):
     proj.makepyfile(test_a=body.format(k="a"), test_b=body.format(k="b"))
     out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill").stdout.str()
     assert out.count("mocks/shared.json: 2 $todo left") == 1
+
+
+# -- R6 ---------------------------------------------------------------------------------------------------------------
+def test_the_fill_note_adds_up_stubs_per_file(proj):
+    (proj.path / "mocks").mkdir()
+    (proj.path / "mocks/x.json").write_text("{}")
+    proj.makepyfile(
+        test_it="""
+import pytest, rv_app
+@pytest.mark.mockkit("mocks/x.json")
+def test_a():
+    try:
+        rv_app.get("a")
+    except Exception:
+        pass
+    rv_app.get("b")
+@pytest.mark.mockkit("mocks/x.json")
+def test_b():
+    pass
+"""
+    )
+    out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill").stdout.str()
+    assert "added 2 stubs to mocks/x.json (2 $todo left)" in out
+
+
+def test_fill_does_not_add_a_copy_of_a_half_filled_stub(proj):
+    proj.makepyfile(
+        test_it='import pytest, rv_app\n@pytest.mark.mockkit("mocks/x.json")\ndef test_it():\n    rv_app.get("a")\n'
+    )
+    proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill")
+    p = proj.path / "mocks/x.json"
+    doc = json.loads(p.read_text())
+    doc["aws"][0]["name"] = "fetch"  # the user starts working on it, the $todo is still there
+    p.write_text(json.dumps(doc))
+    proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill")
+    assert len(json.loads(p.read_text())["aws"]) == 1
+
+
+def test_offline_hides_aws_credential_file(proj, monkeypatch):
+    monkeypatch.setenv("AWS_CREDENTIAL_FILE", "/real/creds")
+    proj.makeini("[pytest]\nmockkit_offline = true")
+    proj.makepyfile(test_it="import os\ndef test_it():\n    assert 'AWS_CREDENTIAL_FILE' not in os.environ\n")
+    proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=1)

@@ -187,9 +187,9 @@ def append_stubs(path: Path, new: dict[str, list[dict]]) -> tuple[int, int]:
         added = 0
         for section, stubs in new.items():
             have = doc.setdefault(section, [])
-            seen = {json.dumps(x, sort_keys=True) for x in have}  # as JSON: true and 1 are different values
+            seen = {_call_key(x) for x in have}
             for st in stubs:
-                text = json.dumps(st, sort_keys=True)
+                text = _call_key(st)
                 if text not in seen:
                     seen.add(text)
                     have.append(st)
@@ -216,6 +216,13 @@ def todo_left(doc: dict) -> int:
     from .spec import unfinished
 
     return sum(1 for section in ("aws", "http") for st in doc.get(section, []) if unfinished(st))
+
+
+def _call_key(stub: dict) -> str:
+    """Which call a stub is for: the operation or route and its match. A stub the user has started to edit (a name
+    added, one field filled) is still the same call. As JSON text, so true and 1 are different values."""
+    keys = ("service", "operation", "method", "path", "match")
+    return json.dumps({k: stub[k] for k in keys if k in stub}, sort_keys=True)
 
 
 @contextmanager
