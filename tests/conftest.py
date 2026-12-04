@@ -14,7 +14,8 @@ def _no_real_aws():
     from urllib.parse import urlsplit
 
     def refuse(self, request):
-        if urlsplit(request.url).hostname in ("127.0.0.1", "localhost", "::1"):  # a fake endpoint on this machine
+        host = urlsplit(request.url).hostname or ""
+        if host in ("127.0.0.1", "localhost", "::1") or host.endswith(".localhost"):  # a fake endpoint on this machine
             return real(self, request)
         raise AssertionError(f"mockkit's tests tried a real AWS call: {request.method} {request.url}")
 

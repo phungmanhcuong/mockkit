@@ -102,9 +102,16 @@ def _json_text(v: str) -> Any:
         inner = json.loads(v)
     except ValueError:
         return None
-    if not isinstance(inner, (dict, list)) or '"$' in v:
+    if not isinstance(inner, (dict, list)) or _dollar_keys(inner):
         return None
     return inner
+
+
+def _dollar_keys(v: Any) -> bool:
+    """Keys mockkit would read as operators, checked after decoding (so an escaped "\\u0024" is caught too)."""
+    if isinstance(v, dict):
+        return any(isinstance(k, str) and k.startswith("$") for k in v) or any(map(_dollar_keys, v.values()))
+    return isinstance(v, list) and any(map(_dollar_keys, v))
 
 
 def field_names(shape: Shape | None, depth: int = 0) -> str:
@@ -136,9 +143,20 @@ def aws_stub(
     return stub
 
 
+def http_path(path: str) -> str:
+    """A path segment that holds a random id becomes a placeholder (`/orders/{id}`), so the next run still matches."""
+    out, n = [], 0
+    for seg in path.split("/"):
+        if seg and not seg.startswith("{") and ID.search(seg):
+            n += 1
+            seg = "{id}" if n == 1 else f"{{id{n}}}"
+        out.append(seg)
+    return "/".join(out)
+
+
 def http_stub(method: str, path: str, query: dict, body: Any) -> dict:
     match = {k: tidy(v) for k, v in (("query", query or None), ("json", body)) if v is not None}
-    stub: dict = {"method": method, "path": path}
+    stub: dict = {"method": method, "path": http_path(path)}
     if match:
         stub["match"] = match
     return {**stub, "status": 200, "json": dict(TODO)}
@@ -153,15 +171,16 @@ def append_stubs(path: Path, new: dict[str, list[dict]]) -> tuple[int, int]:
     """Add the stubs that are not in the file yet; never change the others. Safe when pytest-xdist workers write the
     same file: a lock file around read-change-write, and the new text replaces the old one in a single step.
     Returns (stubs added, `$todo` left in the file)."""
-    from .spec import unfinished
-
     with _locked(path):
         doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         added = 0
         for section, stubs in new.items():
+            have = doc.setdefault(section, [])
+            seen = {json.dumps(x, sort_keys=True) for x in have}  # as JSON: true and 1 are different values
             for st in stubs:
-                have = doc.setdefault(section, [])
-                if st not in have:
+                text = json.dumps(st, sort_keys=True)
+                if text not in seen:
+                    seen.add(text)
                     have.append(st)
                     added += 1
         for section in [k for k, v in doc.items() if v == [] and k in new]:
@@ -179,8 +198,13 @@ def append_stubs(path: Path, new: dict[str, list[dict]]) -> tuple[int, int]:
                         tmp.unlink(missing_ok=True)
                         raise
                     time.sleep(0.05)
-    left = sum(1 for section in ("aws", "http") for st in doc.get(section, []) if unfinished(st))
-    return added, left
+    return added, todo_left(doc)
+
+
+def todo_left(doc: dict) -> int:
+    from .spec import unfinished
+
+    return sum(1 for section in ("aws", "http") for st in doc.get(section, []) if unfinished(st))
 
 
 @contextmanager

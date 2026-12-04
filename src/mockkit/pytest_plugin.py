@@ -73,6 +73,8 @@ _REAL = (
     "AWS_ROLE_ARN",
     "AWS_BEARER_TOKEN_BEDROCK",
     "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+    "AWS_ACCOUNT_ID",
+    "AWS_CREDENTIAL_EXPIRATION",
 )
 
 
@@ -84,23 +86,25 @@ def _offline() -> Callable[[], None]:
 
     import botocore.endpoint
 
-    saved = {k: os.environ.get(k) for k in (*_REAL, *_FAKE, "AWS_DEFAULT_REGION")}
-    for k in _REAL:
+    real = [k for k in os.environ if k.startswith("AWS_BEARER_TOKEN_")] + list(_REAL)
+    saved = {k: os.environ.get(k) for k in (*real, *_FAKE, "AWS_DEFAULT_REGION")}
+    for k in real:
         os.environ.pop(k, None)
     os.environ.update(_FAKE)
     if not os.environ.get("AWS_DEFAULT_REGION"):
         os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
-    real = botocore.endpoint.Endpoint._send
+    send = botocore.endpoint.Endpoint._send
 
     def _send(self: Any, request: Any) -> Any:
-        if (urlsplit(request.url).hostname or "") not in ("localhost", "127.0.0.1", "::1"):
+        host = urlsplit(request.url).hostname or ""
+        if host not in ("localhost", "127.0.0.1", "::1") and not host.endswith(".localhost"):
             raise RuntimeError(f"mockkit_offline: a real AWS call was refused: {request.method} {request.url}")
-        return real(self, request)
+        return send(self, request)
 
     botocore.endpoint.Endpoint._send = _send
 
     def undo() -> None:
-        botocore.endpoint.Endpoint._send = real
+        botocore.endpoint.Endpoint._send = send
         for k, v in saved.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -226,8 +230,8 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     try:
         for k, v in env.items():
             monkeypatch.setenv(k, v.replace("{url}", kit.url) if "{url}" in v else v)
-    except BaseException:
-        kit.__exit__(None, None, None)
+    except BaseException as e:
+        kit.__exit__(type(e), e, e.__traceback__)  # a failed start: record mode must not write a recording
         raise
     request.node.stash[_KIT] = kit
     request.node.stash[_FAILED] = False  # a rerun of the same test (pytest-rerunfailures) starts clean
@@ -253,7 +257,7 @@ def _env(request: pytest.FixtureRequest) -> dict[str, str]:
             continue
         given = m.kwargs["env"]
         if not isinstance(given, dict) or not all(
-            isinstance(k, str) and k and "=" not in k and "\x00" not in k and isinstance(v, str)
+            isinstance(k, str) and k and "=" not in k and "\x00" not in k and isinstance(v, str) and "\x00" not in v
             for k, v in given.items()
         ):
             raise MockError(f'env= takes a dict of names to text, e.g. env={{"PAY_URL": "{{url}}"}}; got {given!r}')
@@ -271,7 +275,7 @@ def _fill(request: pytest.FixtureRequest, kit: Kit) -> None:
         return
     added, left = kit.write_suggestions()
     try:  # from the project root, so mocks/x.json in two folders are two lines
-        name = kit.files[0].relative_to(request.config.rootpath).as_posix()
+        name = Path(os.path.normpath(kit.files[0])).relative_to(request.config.rootpath).as_posix()
     except ValueError:
         name = str(kit.files[0])
     if added:

@@ -1,5 +1,6 @@
 """0.6 review rounds (R3 and later): each test failed before its fix."""
 
+import json
 import os
 
 import pytest
@@ -126,3 +127,106 @@ def test_a_bad_env_name_is_refused_with_a_clear_message(proj, name):
     proj.makepyfile(test_it=f'import pytest\n@pytest.mark.mockkit(env={{"{name}": "1"}})\ndef test_it():\n    pass\n')
     out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").stdout.str()
     assert "env= takes a dict of names to text" in out
+
+
+# -- R4 ---------------------------------------------------------------------------------------------------------------
+def test_fill_reports_todo_left_even_when_the_test_passed(proj):
+    done = {"service": "dynamodb", "operation": "GetItem", "plain": True, "match": {"Key": {"pk": "a"}}, "response": {}}
+    todo = {"service": "sqs", "operation": "SendMessage", "match": {}, "response": {"$todo": "x"}}
+    (proj.path / "mocks").mkdir()
+    (proj.path / "mocks/x.json").write_text(json.dumps({"aws": [done, todo]}))
+    proj.makepyfile(
+        test_it='import pytest, rv_app\n@pytest.mark.mockkit("mocks/x.json")\ndef test_it():\n    rv_app.get("a")\n'
+    )
+    out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill")
+    out.assert_outcomes(passed=1)
+    assert "mocks/x.json: 1 $todo left" in out.stdout.str()
+
+
+def test_fill_does_not_take_true_for_1():
+    import pathlib
+    import tempfile
+
+    from mockkit.paste import append_stubs
+
+    p = pathlib.Path(tempfile.mkdtemp()) / "x.json"
+    p.write_text(
+        json.dumps({"http": [{"method": "POST", "path": "/f", "match": {"json": {"flag": True}}, "json": {}}]})
+    )
+    added, _ = append_stubs(p, {"http": [{"method": "POST", "path": "/f", "match": {"json": {"flag": 1}}, "json": {}}]})
+    assert added == 1
+
+
+def test_fill_note_has_no_dot_dot_in_the_path(proj):
+    (proj.path / "a").mkdir()
+    (proj.path / "a/test_a.py").write_text(
+        'import pytest, rv_app\n@pytest.mark.mockkit("../shared/x.json")\ndef test_a():\n    rv_app.get("a")\n'
+    )
+    out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill").stdout.str()
+    note = next(line for line in out.splitlines() if line.startswith("added "))
+    assert note == "added 1 stub to shared/x.json (1 $todo left)"
+
+
+def test_env_value_with_a_null_byte_is_refused_before_the_mocks_start(proj):
+    proj.makepyfile(test_it='import pytest\n@pytest.mark.mockkit(env={"A": "x\\x00y"})\ndef test_it():\n    pass\n')
+    assert "env= takes a dict of names to text" in proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").stdout.str()
+
+
+def test_offline_clears_more_credential_variables(proj, monkeypatch):
+    for k in ("AWS_ACCOUNT_ID", "AWS_CREDENTIAL_EXPIRATION", "AWS_BEARER_TOKEN_SOMETHING"):
+        monkeypatch.setenv(k, "real")
+    proj.makeini("[pytest]\nmockkit_offline = true")
+    proj.makepyfile(
+        test_it="import os\ndef test_it():\n"
+        "    assert not [k for k in os.environ if k in ('AWS_ACCOUNT_ID', 'AWS_CREDENTIAL_EXPIRATION')"
+        " or k.startswith('AWS_BEARER_TOKEN_')]\n"
+    )
+    proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=1)
+    assert os.environ["AWS_BEARER_TOKEN_SOMETHING"] == "real"
+
+
+def test_offline_lets_a_dot_localhost_name_through(proj, monkeypatch):
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    proj.makeini("[pytest]\nmockkit_offline = true")
+    proj.makepyfile(
+        test_it="""
+import boto3, botocore, pytest
+def test_it():
+    c = boto3.client("sqs", region_name="ap-southeast-1", endpoint_url="http://queue.localhost:9")
+    with pytest.raises(botocore.exceptions.EndpointConnectionError):
+        c.list_queues()
+"""
+    )
+    proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=1)
+
+
+def test_an_escaped_dollar_key_in_json_text_is_not_turned_into_json():
+    rule = tidy('{"\\u0024regex": ".*"}', "MessageBody")
+    assert not (isinstance(rule, dict) and "$json" in rule)
+
+
+def test_an_id_in_an_http_path_becomes_a_placeholder():
+    from mockkit.paste import http_stub
+
+    assert http_stub("GET", "/orders/550e8400-e29b-41d4-a716-446655440000", {}, None)["path"] == "/orders/{id}"
+    assert http_stub("GET", "/orders/o-3f2a9c1b/items", {}, None)["path"] == "/orders/{id}/items"
+    assert http_stub("GET", "/v1/tracking/L-1", {}, None)["path"] == "/v1/tracking/L-1"
+
+
+def test_a_secret_in_an_unmatched_query_is_not_printed(pytester):
+    pytester.makefile(
+        ".json", **{"mocks/q": '{"http": [{"method": "GET", "path": "/other", "lenient": true, "json": {}}]}'}
+    )
+    pytester.makepyfile(
+        test_it="""
+import urllib.error, urllib.request
+import pytest
+KEY = "sk_live_" + "999"  # built here, so the test's own source line never shows the secret
+@pytest.mark.mockkit("mocks/q.json")
+def test_it(mockkit):
+    with pytest.raises(urllib.error.HTTPError):  # 501: no stub
+        urllib.request.urlopen(mockkit.url + "/pay?api_key=" + KEY, timeout=5)
+"""
+    )
+    out = pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider").stdout.str()
+    assert "no stub matched HTTP GET /pay" in out and "sk_live_999" not in out

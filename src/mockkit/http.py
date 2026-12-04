@@ -74,6 +74,23 @@ class _QuietFaults(logging.Filter):
 
 logging.getLogger("werkzeug").addFilter(_QuietFaults())
 
+_SERVERS = [0]  # mockkit HTTP servers running in this process
+
+
+class _NoQuery(logging.Filter):
+    """While a mockkit server runs, the werkzeug access log line shows no query string: it may hold a secret
+    (`?api_key=...`) that mockkit's own messages hide. This also applies to another werkzeug server in the same
+    process during that time; only the log line changes, never the request."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _SERVERS[0] and isinstance(record.args, tuple) and record.args and isinstance(record.args[0], str):
+            first = re.sub(r"\?[^ \"\x1b]*", "?...", record.args[0])
+            record.args = (first, *record.args[1:])
+        return True
+
+
+logging.getLogger("werkzeug").addFilter(_NoQuery())
+
 
 class _FastStopServer(HTTPServer):
     """pytest-httpserver's server, polling for shutdown every 20 ms instead of socketserver's default 0.5 s:
@@ -126,6 +143,7 @@ class HttpMock:
         server.expect_request(re.compile(".*")).respond_with_handler(self._handle)
         server.start()
         self._server = server
+        _SERVERS[0] += 1
         return self
 
     def raise_handler_errors(self) -> None:
@@ -144,6 +162,7 @@ class HttpMock:
             self._server.clear()
             self._server.stop()
             self._server = None
+            _SERVERS[0] -= 1
 
     def __enter__(self) -> HttpMock:
         return self.start()

@@ -7,13 +7,13 @@ uv add --dev "mockkit @ git+https://github.com/phungmanhcuong/mockkit"
 ```
 
 Then you need three things:
-- one line in `pytest.ini`;
+- one setting in `pytest.ini`;
 - one test;
 - one run of `pytest --mockkit-fill` per call your code makes.
 
 mockkit writes the stub files. You only type the answers.
 
-## 1. One line instead of a conftest
+## 1. One setting instead of a conftest
 
 Put this in `pytest.ini` in the folder you run `pytest` from (or under `[tool.pytest.ini_options]` in
 `pyproject.toml`):
@@ -26,6 +26,7 @@ mockkit_offline = true
 With this line, every test run gets:
 - fake AWS keys;
 - no AWS profile;
+- the region `us-east-1` if none is set;
 - a refusal for any call that would leave your machine for real AWS.
 
 It also covers boto3 clients that your code makes at import time. Calls to a local address (LocalStack, a moto
@@ -37,7 +38,8 @@ server) still go through. `--mockkit-record` (recording real AWS answers) turns 
 
 ## 2. Write the test
 
-Name a mock file that does not exist yet. Put the environment variables your code reads in `env=`. Where your code
+Name a mock file that does not exist yet. Put the environment variables your code reads in `env=`. They are set
+when the test starts, so your code must read them when it runs, not when its module is imported. Where your code
 needs the base URL of an HTTP API, write `{url}`: mockkit replaces it with the address of its local HTTP server.
 
 The file path is relative to the test file. `--mockkit-fill` creates the file and its folder.
@@ -67,7 +69,7 @@ def test_book():
 ## 3. Run it with `--mockkit-fill`
 
 ```bash
-pytest test_worker.py --mockkit-fill
+uv run pytest test_worker.py --mockkit-fill
 ```
 
 The test fails, because nothing answers the first call yet. At the end of the run, mockkit says what it wrote:
@@ -78,13 +80,32 @@ added 1 stub to mocks/one_job.json (1 $todo left)
 Fill in each $todo in these files, then run again.
 ```
 
-The new stub holds the request your code really sent. The answer is a `$todo` that lists the fields the answer can
-have:
+`mocks/one_job.json` now holds one stub. Its `match` is the request your code really sent; its `response` is a
+`$todo` that lists the fields the answer can have:
 
 ```json
-"response": {
-  "$todo": "fill in what the service answers; fields: Messages[{MessageId, ReceiptHandle, MD5OfBody, Body, ...}]"
+{
+  "aws": [
+    {
+      "service": "sqs",
+      "operation": "ReceiveMessage",
+      "match": {
+        "QueueUrl": "https://sqs.ap-southeast-1.amazonaws.com/123456789012/jobs",
+        "MaxNumberOfMessages": 1
+      },
+      "response": {
+        "$todo": "fill in what the service answers; fields: Messages[{MessageId, ReceiptHandle, MD5OfBody, Body, ...}]"
+      }
+    }
+  ]
 }
+```
+
+An HTTP call gets a stub like this one, where `json` is the body the API returns:
+
+```json
+{"method": "POST", "path": "/v1/labels", "match": {"json": {"order": "o-1", "weight_g": 500}},
+ "status": 200, "json": {"$todo": "fill in what the service answers"}}
 ```
 
 ## 4. Fill in the answer and run again
@@ -100,7 +121,7 @@ Replace the whole `{"$todo": ...}` object with the answer your test needs:
 For an HTTP call, replace the `{"$todo": ...}` under `"json"` with the body the API returns; `"status"` is already
 there (200), so change it if the API answers otherwise.
 
-Then run `pytest --mockkit-fill` again. The code gets one call further each time, and mockkit adds the next stub.
+Then run `uv run pytest test_worker.py --mockkit-fill` again. The code gets one call further each time, and mockkit adds the next stub.
 
 > [!NOTE]
 > A call that returns nothing, such as SQS `DeleteMessage`, has no answer to fill in. Its stub gets the line
@@ -108,7 +129,7 @@ Then run `pytest --mockkit-fill` again. The code gets one call further each time
 
 ## 5. Run it without the flag
 
-When no `$todo` is left, plain `pytest` passes. Commit the test and its mock file.
+When no `$todo` is left, plain `uv run pytest` passes. Commit the test and its mock file.
 
 ## What `--mockkit-fill` never does
 
@@ -126,7 +147,8 @@ Without the flag, two messages help when a test fails:
 - **An HTTP call nothing answered:** the stub to paste is shown under the failed test. Before 0.6 it was shown
   only when the test otherwise passed.
 - **HTTP stubs that were never used:** when nothing asked for mockkit's server address (`{url}` in `env=`, or
-  `mockkit.url` in the test), mockkit says that your code never called its server. Your code is probably still
+  `mockkit.url` in a test that takes the `mockkit` fixture as an argument), mockkit says that your code may not be
+  calling its server. Your code is probably still
   calling the real API.
 
 Suggested stubs are also easier to use:

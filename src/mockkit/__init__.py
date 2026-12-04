@@ -209,8 +209,13 @@ class Kit:
         for st in new_aws:
             if "response" not in st:
                 st["$todo"] = "check the request above, then delete this line"
-        if not (new_aws or new_http) or not self.files:
+        if not self.files:
             return 0, 0
+        if not (new_aws or new_http):  # nothing new; say how many $todo the file still holds
+            import json
+
+            p = self.files[0]
+            return 0, (paste.todo_left(json.loads(p.read_text(encoding="utf-8"))) if p.exists() else 0)
         return paste.append_stubs(self.files[0], {"aws": new_aws, "http": new_http})
 
     def _url_hint(self) -> list[str]:
@@ -219,8 +224,8 @@ class Kit:
         if not self.http.unused() or self.http.url_read:
             return []
         return [
-            "HTTP stubs were not used and the code never used mockkit's HTTP server: point the code's base URL at "
-            'mockkit.url, e.g. @pytest.mark.mockkit("mocks/x.json", env={"PAY_URL": "{url}"})'
+            "HTTP stubs were not used and nothing asked for mockkit's server address: if the code calls an HTTP API, "
+            'point its base URL at mockkit.url, e.g. @pytest.mark.mockkit("mocks/x.json", env={"PAY_URL": "{url}"})'
         ]
 
     def _paste(self, r: dict) -> str:
@@ -585,7 +590,7 @@ class Kit:
         problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
         problems += self._url_hint()
         problems += [
-            f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}"
+            f"no stub matched HTTP {r['method']} {r['path']} query={_tidy_query(r['query'])}"
             + "".join(f"\n{w}" for w in self.http.why.get(id(r), []))
             + self._paste(r)
             for r in self.http.unmatched
@@ -593,6 +598,13 @@ class Kit:
         problems += [f"request {v}" for v in self.http.contract_violations]
         if problems:
             raise MockError("\n".join(problems))
+
+
+def _tidy_query(q: Any) -> Any:
+    """A query in a message: secrets hidden, like in the stub to paste."""
+    from .paste import tidy
+
+    return tidy(q) if q else q
 
 
 def _matches(expected: Any, actual: Any) -> bool:

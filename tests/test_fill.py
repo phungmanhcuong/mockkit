@@ -446,7 +446,7 @@ def test_after():
 
 
 # -- the server URL hint ----------------------------------------------------------------------------------------------
-HINT = "the code never used mockkit's HTTP server"
+HINT = "nothing asked for mockkit's server address"
 STUB = '{"http": [{"method": "GET", "path": "/v1/x", "json": {}}]}'
 
 

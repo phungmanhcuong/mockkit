@@ -156,4 +156,7 @@ def test_the_setup_guide_first_fill_run_is_real(pytester, monkeypatch):
     assert "added 1 stub to mocks/one_job.json (1 $todo left)" in out.stdout.str()
     (stub,) = json.loads((pytester.path / "mocks/one_job.json").read_text())["aws"]
     assert stub["operation"] == "ReceiveMessage"
+    assert (
+        stub["match"]["QueueUrl"] == "https://sqs.ap-southeast-1.amazonaws.com/123456789012/jobs"
+    )  # as the guide shows
     assert "Messages[{MessageId, ReceiptHandle" in stub["response"]["$todo"]
