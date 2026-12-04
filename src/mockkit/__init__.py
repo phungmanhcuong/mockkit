@@ -62,6 +62,15 @@ class Kit:
                 if e["name"] in names:
                     raise MockError(f"two stubs are named {e['name']!r}; names must be unique in a test")
                 names.append(e["name"])
+        n_aws, n_http = len(self.aws.entries), len(self.http.entries)
+        try:
+            return self._add_checked(doc, folder)
+        except BaseException:  # a file that fails to load leaves nothing behind
+            del self.aws.entries[n_aws:]
+            del self.http.entries[n_http:]
+            raise
+
+    def _add_checked(self, doc: dict, folder: Path) -> dict:
         self.aws.add(doc.get("aws", []))
         self.http.add(doc.get("http", []))
         if doc.get("openapi"):
@@ -103,12 +112,13 @@ class Kit:
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
         if exc_type is None and self.strict and not self.record:
             self._wait_for_unused()  # with the mocks still on: a late call from a thread must not reach AWS
-        self.aws.__exit__(exc_type, *rest)
-        self._stop_moto()
         try:
-            self.http.raise_handler_errors()
+            self.aws.__exit__(exc_type, *rest)
+            self._stop_moto()
         finally:
-            self.http.stop()
+            self.http.stop()  # first: a request still being handled ends, and its error is kept
+        if exc_type is None:  # a failing test keeps its own error
+            self.http.raise_handler_errors()
         if self.record:
             if self.files and exc_type is None:  # a failed run must not overwrite a committed file
                 write_recording(self.files[0], self.aws.recorded)
@@ -191,11 +201,14 @@ class Kit:
                 entry[key] = value
         if lenient:
             entry["lenient"] = True
-        self.load_doc({"aws": [entry]}, "answer")
-        added = self.aws.entries[-1]
-        added["_answer"], added["_label"] = fn, f"answer {name or label}"
+        import copy
+
+        doc = prepare_doc(copy.deepcopy({"aws": [entry]}), "answer", self.base)
+        ready = doc["aws"][0]  # complete before any thread can see it
+        ready["_answer"], ready["_label"] = fn, f"answer {name or label}"
         if name is None:
-            added["_src"] = f"answer {label}"
+            ready["_src"] = f"answer {label}"
+        self._add(doc, self.base)
 
     @property
     def calls(self) -> list[Call]:
@@ -223,6 +236,9 @@ class Kit:
         "never" or "at most". Both: wait up to `timeout` for the calls, then `after` seconds more for extra ones.
         With no target and no stub: the end-of-test checks (unused stubs, unmatched calls)."""
         if target is None and stub is None:
+            given = {"times": times, "at_least": at_least, "at_most": at_most, "match": match, "timeout": timeout}
+            if any(v is not None for v in given.values()) or plain or after is not None:
+                raise MockError("verify needs a target or stub= (e.g. verify('sqs.SendMessage', times=0))")
             self._end_checks()
             return []
         select, label, near = self._selector(target, stub, match, plain)
@@ -271,23 +287,43 @@ class Kit:
                 raise MockError(f"no stub is named {stub!r}; names: {', '.join(known) or 'none'}")
             tests.append(lambda c: c.stub == stub)
             label = f"{label} (stub {stub})" if label else f"stub {stub}"
-        want = None
-        if match is not None:
-            from .memory import Unset
+        if plain:
+            if kind == "http":
+                raise MockError(f"{label}: plain= is for AWS calls (DynamoDB values as plain JSON)")
+            if kind is None:  # stub= only: the stub says which operation
+                entry = next((e for e in self.aws.entries if e.get("name") == stub), None)
+                if entry is None:
+                    raise MockError(f"{label}: plain= is for AWS calls (DynamoDB values as plain JSON)")
+                name = f"{entry['service']}.{entry['operation']}"
+        from .memory import Unset
 
-            try:
-                want = self.memory.resolve(match) if self.memory.used_in(match) else match
-            except Unset as unset:
-                raise MockError(f"{label}: match needs ${{{unset}}}, which no call has set yet") from None
-            if plain and kind == "aws":
+        def wanted() -> Any:
+            """The match with remembered values put in, at the time of asking: a value another thread sets
+            while verify waits is used."""
+            want = self.memory.resolve(match) if self.memory.used_in(match) else match
+            if plain:
                 service, op = (name or ".").split(".")
                 want = AwsMock._normal({"service": service, "operation": op, "plain": True}, want)
+            return want
+
+        if match is not None:
+
+            def fits(c: Call) -> bool:
+                try:
+                    return self._fits(c, wanted())
+                except Unset:
+                    return False
+
             label += f" matching {match}"
-            tests.append(lambda c: self._fits(c, want))
+            tests.append(fits)
 
         def near(calls: list[Call]) -> str:
-            if want is None:
+            if match is None:
                 return ""
+            try:
+                want = wanted()
+            except Unset as unset:
+                return f"  match needs ${{{unset}}}, which no call has set yet"
             close = [c for c in calls if all(t(c) for t in tests[:-1])]
             return "\n".join(f"  #{c.seq}: {self._why(c, want, mismatch)}" for c in close[:5])
 
@@ -318,12 +354,20 @@ class Kit:
         """What mockkit saw that can explain a failed test: HTTP calls no stub answered (a 501 the code turned
         into another error) and AWS calls with no stub in other threads. Unused stubs are left out: after a
         failure they are noise."""
+        with self.http._lock:  # the server thread may still be answering
+            unmatched = [(r, list(self.http.why.get(id(r), []))) for r in self.http.unmatched]
         seq = {id(c.request): c.seq for c in self.log.calls if c.kind == "http"}
+        with self.aws._lock:
+            errors = list(self.aws.errors)
         lines: list[str] = []
-        for r in list(self.http.unmatched):
+        for r, why in unmatched:
             lines.append(f"{r['method']} {r['path']} (#{seq.get(id(r), '?')}): no stub answered")
-            lines += self.http.why.get(id(r), [])
-        lines += [f"{target} had no stub (in thread {t})" for t, target, _ in self.aws.errors if t != self._thread]
+            lines += why
+        for t, target, kind, text in errors:
+            if t != self._thread:
+                lines.append(
+                    f"{target} had no stub (in thread {t})" if kind == "no stub" else f"{text} (in thread {t})"
+                )
         return "\n".join(lines)
 
     def _wait_for_unused(self) -> None:
@@ -333,13 +377,21 @@ class Kit:
         import time
 
         end = time.monotonic() + self.settle
-        while self.aws.unused() + self.http.unused() and time.monotonic() < end:
-            self.log.wait_for_more(len(self.log.calls), end - time.monotonic())
+        while time.monotonic() < end:
+            if self.aws.busy:  # an answer function still running in another thread
+                time.sleep(0.01)
+                continue
+            seen = len(self.log.calls)
+            if not self.aws.unused() + self.http.unused():
+                return
+            self.log.wait_for_more(seen, end - time.monotonic())
 
     def _end_checks(self) -> None:
         problems = [
             f"an AWS call had no stub (in thread {thread}): {text}"
-            for thread, _, text in self.aws.errors
+            if kind == "no stub"
+            else f"{text} (in thread {thread})"
+            for thread, _, kind, text in self.aws.errors
             if thread != self._thread  # the test's own thread saw the error; another thread's died unseen
         ]
         problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]

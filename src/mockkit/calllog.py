@@ -52,6 +52,7 @@ class CallLog:
     def answered(self, call: Call, stub: str | None) -> None:
         with self._cond:
             call.stub = stub
+            self._cond.notify_all()  # a verify(stub=..., timeout=...) is waiting for exactly this
 
     def wait_for_more(self, seen: int, timeout: float) -> None:
         """Wait until there are more than `seen` calls, or the time is up."""
@@ -95,11 +96,12 @@ class CallLog:
             return [c for c in self._calls if select(c)]
 
         waited = ""
+        reached = True
         if timeout is not None:  # until the count is reached (Mockito's timeout)
             with self._cond:
-                self._cond.wait_for(lambda: len(found()) >= lo, timeout)
+                reached = self._cond.wait_for(lambda: len(found()) >= lo, timeout)
             waited = f" (waited {timeout:g} s)"
-        if after is not None:  # then the whole time, so a late extra call is counted too (Mockito's after)
+        if after is not None and reached:  # then the whole time, so a late extra call is counted too (Mockito's after)
             time.sleep(after)
             waited = (
                 f" (waited up to {timeout:g} s, then {after:g} s)" if timeout is not None else f" (after {after:g} s)"
@@ -128,6 +130,7 @@ class CallLog:
     # -- in_order -----------------------------------------------------------------------------------------------
     def in_order(self, picked: list[tuple[str, list[Call]]]) -> None:
         chosen: list[tuple[str, Call]] = []
+        seen: set[int] = set()
         for label, calls in picked:
             if not calls:
                 raise MockError(f"not in order: {label} was never called\n  calls: {self.summary()}")
@@ -137,6 +140,9 @@ class CallLog:
                     f"you mean, e.g. mockkit.verify({label!r}, times={len(calls)})[0], or narrow it with match=\n"
                     f"  calls: {self.summary()}"
                 )
+            if calls[0].seq in seen:
+                raise MockError(f"not in order: {calls[0]!r} is named twice; one call cannot be two steps")
+            seen.add(calls[0].seq)
             chosen.append((label, calls[0]))
         for (la, a), (lb, b) in itertools.pairwise(chosen):
             if b.seq < a.seq:
@@ -155,9 +161,11 @@ def parse_target(target: str) -> tuple[str, str, Any]:
         method, path = m.group("method").upper(), m.group("path")
         if not path.startswith("/"):
             raise MockError(f"{target!r}: a path starts with /, e.g. 'POST /v1/refunds'")
+        if "?" in path:
+            raise MockError(f"{target!r}: a target has no query string; use match={{'query': {{...}}}}")
         from .http import path_regex
 
-        return "http", f"{method} {path.split('?')[0]}", path_regex(path.split("?")[0])
+        return "http", f"{method} {path}", path_regex(path)
     from .aws import service_model
 
     service, op = m.group("service"), m.group("op")

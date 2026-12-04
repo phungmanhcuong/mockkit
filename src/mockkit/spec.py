@@ -151,15 +151,28 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
         if "$unordered" in v:
             if set(v) != {"$unordered"} or not isinstance(v["$unordered"], list):
                 raise MockError(f'{src}: `$unordered` takes a list, e.g. {{"$unordered": ["a", "b"]}}; got {v!r}')
-            for item in v["$unordered"]:
-                check_operators(item, src, True)
+            check_operators(v["$unordered"], src, True)
             return
-        if unordered and set(v) == {"$regex"} and isinstance(v["$regex"], str) and re.compile(v["$regex"]).groupindex:
-            raise MockError(f"{src}: a named group in a `$regex` inside `$unordered` is not remembered; drop the name")
+        if set(v) == {"$regex"}:
+            try:
+                pattern = re.compile(v["$regex"])
+            except (re.error, TypeError) as err:
+                raise MockError(f"{src}: {v['$regex']!r} is not a valid regular expression ({err})") from None
+            if unordered and pattern.groupindex:
+                raise MockError(
+                    f"{src}: a named group in a `$regex` inside `$unordered` is not remembered; drop the name"
+                )
+            return
         for x in v.values():
+            if isinstance(x, dict) and set(x) == {"$exists"}:
+                if not isinstance(x["$exists"], bool):
+                    raise MockError(f"{src}: `$exists` takes true or false, got {x['$exists']!r}")
+                continue
             check_operators(x, src, unordered)
     elif isinstance(v, list):
         for x in v:
+            if isinstance(x, dict) and set(x) == {"$exists"}:
+                raise MockError(f"{src}: `$exists` checks a key, but a list item has no key")
             check_operators(x, src, unordered)
 
 

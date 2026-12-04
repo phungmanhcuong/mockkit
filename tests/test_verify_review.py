@@ -1,0 +1,283 @@
+"""0.5 review round 3 (Gemini Neon High): each test fails on the code before the fix."""
+
+import threading
+import time
+
+import boto3
+import pytest
+import requests
+from botocore.exceptions import ClientError
+
+from mockkit import Kit, MockError
+
+R = "ap-southeast-1"
+Q = f"https://sqs.{R}.amazonaws.com/123456789012/audit"
+SENT = {"MessageId": "m-1", "MD5OfMessageBody": "x"}
+PAY = {"method": "POST", "path": "/v1/refunds", "status": 201, "json": {"id": "pr_9"}, "name": "pay"}
+
+
+def ddb():
+    return boto3.client("dynamodb", region_name=R)
+
+
+def sqs():
+    return boto3.client("sqs", region_name=R)
+
+
+def later(seconds, fn):
+    t = threading.Timer(seconds, fn)
+    t.start()
+    return t
+
+
+def stop(t):
+    t.cancel()
+    t.join()
+
+
+# -- verify / in_order ------------------------------------------------------------------------------------------
+def test_verify_by_stub_with_timeout_returns_once_the_stub_answered():
+    with Kit() as kit:
+        kit.load_doc({"http": [PAY]})
+        t = later(0.2, lambda: requests.post(f"{kit.url}/v1/refunds", json={}, timeout=5))
+        try:
+            start = time.monotonic()
+            kit.verify(stub="pay", timeout=3)
+            assert time.monotonic() - start < 1.5
+        finally:
+            stop(t)
+
+
+def test_in_order_does_not_let_one_call_fill_two_steps():
+    with Kit() as kit:
+        kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+        sqs().send_message(QueueUrl=Q, MessageBody="{}")
+        (call,) = kit.verify("sqs.SendMessage")
+        with pytest.raises(MockError, match=r"#1 sqs.SendMessage .*is named twice"):
+            kit.in_order("sqs.SendMessage", call)
+
+
+def test_a_query_string_in_a_target_is_refused():
+    with Kit() as kit, pytest.raises(MockError, match=r"use match=\{'query': \{\.\.\.\}\}"):
+        kit.verify("GET /v1/items?status=ok", times=0)
+
+
+def test_counts_without_a_target_are_refused_not_ignored():
+    with Kit() as kit, pytest.raises(MockError, match="verify needs a target or stub="):
+        kit.verify(times=0)
+
+
+def test_a_remembered_value_set_while_verify_waits_is_used():
+    rid = {"$regex": "^(?P<rid>r-[0-9]+)$"}
+    doc = {
+        "aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT, "match": {"MessageBody": rid}}],
+        "http": [{**PAY, "match": {"json": {"id": "${rid}"}}}],
+    }
+    with Kit() as kit:
+        kit.load_doc(doc)
+
+        def flow():
+            sqs().send_message(QueueUrl=Q, MessageBody="r-7")
+            requests.post(f"{kit.url}/v1/refunds", json={"id": "r-7"}, timeout=5)
+
+        t = later(0.2, flow)
+        try:
+            kit.verify("POST /v1/refunds", match={"json": {"id": "${rid}"}}, timeout=3)
+        finally:
+            stop(t)
+
+
+def test_plain_with_a_stub_name_uses_the_stubs_operation():
+    get = {"service": "dynamodb", "operation": "GetItem", "plain": True, "name": "order", "response": {}}
+    with Kit() as kit:
+        kit.load_doc({"aws": [get]})
+        ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})
+        kit.verify(stub="order", match={"Key": {"pk": "1"}}, plain=True)
+        with pytest.raises(MockError, match="plain= is for AWS"):
+            kit.verify("POST /v1/refunds", plain=True, times=0)
+
+
+def test_timeout_that_runs_out_fails_without_waiting_after():
+    with Kit() as kit:
+        kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT, "lenient": True}]})
+        start = time.monotonic()
+        with pytest.raises(MockError, match="got 0"):
+            kit.verify("sqs.SendMessage", timeout=0.2, after=2)
+        assert time.monotonic() - start < 1
+
+
+# -- answer, threads, end of test ----------------------------------------------------------------------------------
+def test_an_answer_can_raise_an_aws_error_like_thenanswer_can_throw():
+    def missing(r):
+        raise ClientError({"Error": {"Code": "ResourceNotFoundException", "Message": "no table"}}, "GetItem")
+
+    with Kit() as kit:
+        kit.answer("dynamodb.GetItem", missing)
+        with pytest.raises(ClientError, match="ResourceNotFoundException"):
+            ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_an_answer_error_in_another_thread_is_not_called_a_missing_stub():
+    kit = Kit()
+    kit.answer("dynamodb.GetItem", lambda r: r["missing"], plain=True)
+    with pytest.raises(MockError) as err, kit:
+        t = threading.Thread(target=lambda: ddb().get_item(TableName="t", Key={"pk": {"S": "1"}}))
+        t.start()
+        t.join()
+    assert "answer dynamodb.GetItem raised KeyError: 'missing' (in thread" in str(err.value)
+    assert "had no stub" not in str(err.value)
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_the_end_check_waits_for_an_answer_still_running():
+    def slow(r):
+        time.sleep(0.3)
+        raise ValueError("late")
+
+    kit = Kit()
+    kit.answer("sqs.SendMessage", slow)
+    t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+    try:
+        with pytest.raises(MockError, match="raised ValueError: late"), kit:
+            t.start()
+    finally:
+        t.join()
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_too_many_calls_in_another_thread_fails_the_test():
+    kit = Kit()
+    kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+    kit.aws.max_calls = 3
+
+    def loop():
+        for _ in range(5):
+            sqs().send_message(QueueUrl=Q, MessageBody="{}")
+
+    with pytest.raises(MockError, match="more than 3 AWS calls"), kit:
+        t = threading.Thread(target=loop)
+        t.start()
+        t.join()
+
+
+def test_a_failing_test_keeps_its_own_error_and_the_server_stops():
+    kit = Kit()
+    kit.load_doc({"http": [{**PAY, "lenient": True}]})
+    with pytest.raises(ZeroDivisionError), kit:
+        kit.http._errors.append(RuntimeError("handler broke"))
+        raise ZeroDivisionError("the test's own error")
+    assert kit.http._server is None
+
+
+# -- matching -------------------------------------------------------------------------------------------------
+def test_operators_inside_a_plain_dynamodb_map_still_work():
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    with Kit() as kit:
+        kit.load_doc({"aws": [{**put, "match": {"Item": {"meta": {"id": {"$regex": "^ord-"}}}}}]})
+        ddb().put_item(TableName="t", Item={"meta": {"M": {"id": {"S": "ord-1"}}}})
+
+
+def test_a_file_that_fails_to_load_leaves_no_stubs_behind(write):
+    spec = write("spec.yaml", "openapi: 3.0.0\ninfo: {title: t, version: '1'}\npaths: {}\n")
+    kit = Kit(settle=0)
+    bad = {"openapi": str(spec), "aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]}
+    bad["http"] = [{"method": "GET", "path": "/nowhere", "json": {}, "name": "n"}]
+    with pytest.raises(MockError, match="contract"):
+        kit.load_doc(bad)
+    assert kit.aws.entries == [] and kit.http.entries == []
+    kit.load_doc({"http": [{"method": "GET", "path": "/x", "name": "n", "lenient": True}]})
+
+
+@pytest.mark.parametrize(
+    "bad, says",
+    [
+        ({"SS": {"$unordered": [{"$exists": True}]}}, "has no key"),
+        ({"S": {"$regex": "["}}, "is not a valid regular expression"),
+        ({"S": {"$exists": "false"}}, "`\\$exists` takes true or false"),
+    ],
+)
+def test_wrong_operators_fail_when_the_file_loads(bad, says):
+    put = {"service": "dynamodb", "operation": "PutItem", "response": {}, "match": {"Item": {"x": bad}}}
+    with pytest.raises(MockError, match=says):
+        Kit().load_doc({"aws": [put]})
+
+
+def test_plain_numbers_and_regexes_mean_a_number_set():
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    with Kit() as kit:
+        kit.load_doc({"aws": [{**put, "match": {"Item": {"n": {"$unordered": [1, {"$regex": "^2"}]}}}}]})
+        ddb().put_item(TableName="t", Item={"n": {"NS": ["20", "1"]}})
+
+
+def test_a_doubled_item_is_called_extra():
+    put = {"service": "dynamodb", "operation": "PutItem", "response": {}}
+    kit = Kit()
+    kit.load_doc({"aws": [{**put, "match": {"Item": {"t": {"L": {"$unordered": [{"S": "a"}, {"S": "b"}]}}}}}]})
+    with pytest.raises(MockError, match=r"extra request items \[\{'S': 'a'\}\]"), kit:
+        ddb().put_item(TableName="t", Item={"t": {"L": [{"S": "a"}, {"S": "a"}, {"S": "b"}]}})
+
+
+# -- the cause note -------------------------------------------------------------------------------------------
+def why(stub, **request):
+    kit = Kit(settle=0)
+    kit.load_doc({"http": [stub]})
+    with pytest.raises(MockError) as err, kit:
+        requests.post(f"{kit.url}/v1/refunds", timeout=5, **request)
+    return str(err.value)
+
+
+def test_the_reason_names_the_part_that_really_differs():
+    stub = {**PAY, "match": {"headers": {"Authorization": "Bearer ok"}, "body_contains": "hi"}}
+    assert "match.body_contains: 'hi' is not in the body" in why(
+        stub, data="bye", headers={"Authorization": "Bearer ok"}
+    )
+    stub = {**PAY, "match": {"json_exact": {"a": 1}, "sigv4_service": "es"}}
+    text = why(stub, json={"a": 1})
+    assert "json_exact" not in text and "match.sigv4_service: stub wants 'es'" in text
+
+
+def test_the_reason_treats_remembered_numbers_as_the_match_does():
+    rem = {"service": "sqs", "operation": "SendMessage", "response": SENT, "remember": {"n": "DelaySeconds"}}
+    stub = {**PAY, "match": {"query": {"n": "${n}"}, "json": {"ok": True}}}
+    kit = Kit(settle=0)
+    kit.load_doc({"aws": [rem], "http": [stub]})
+    with pytest.raises(MockError) as err, kit:
+        sqs().send_message(QueueUrl=Q, MessageBody="{}", DelaySeconds=42)
+        requests.post(f"{kit.url}/v1/refunds?n=42", json={"ok": False}, timeout=5)
+    assert "match.json.ok: stub wants True, request has False" in str(err.value)
+
+
+def test_a_setup_failure_gets_the_mockkit_note(pytester):
+    pytester.makepyfile("""
+        import pytest, requests
+
+        @pytest.fixture
+        def seeded(mockkit):
+            stub = {"method": "POST", "path": "/seed", "match": {"json": {"n": 1}}, "name": "seed"}
+            mockkit.load_doc({"http": [stub]})
+            requests.post(f"{mockkit.url}/seed", json={"n": 2}, timeout=5).raise_for_status()
+
+        def test_it(seeded):
+            pass
+    """)
+    r = pytester.runpytest("-p", "no:cacheprovider")
+    r.assert_outcomes(errors=1)
+    r.stdout.fnmatch_lines(["*- mockkit -*", "*seed: match.json.n: stub wants 1, request has 2*"])
+
+
+def test_numbers_follow_the_order_stubs_were_matched_in():
+    """Concurrent requests: the call numbered first must be the one that took the times: 1 stub."""
+    with Kit(settle=0) as kit:
+        kit.load_doc({"http": [{**PAY, "times": 1, "lenient": True}]})
+        threads = [
+            threading.Thread(target=lambda: requests.post(f"{kit.url}/v1/refunds", json={}, timeout=5))
+            for _ in range(8)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        kit.http.unmatched.clear()
+    answered = [c.seq for c in kit.calls if c.stub == "pay"]
+    assert answered == [1]

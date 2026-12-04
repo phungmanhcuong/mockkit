@@ -59,7 +59,7 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
     if rep.when in ("setup", "call") and not rep.passed:  # failed, skipped or xfailed: not a clean run
         item.stash[_FAILED] = True
     kit = item.stash.get(_KIT, None)
-    if rep.failed and rep.when == "call" and kit is not None:
+    if rep.failed and rep.when in ("setup", "call") and kit is not None:
         cause = kit.causes()
         if cause:
             _section(rep, "mockkit", cause)

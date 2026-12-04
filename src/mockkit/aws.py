@@ -28,7 +28,7 @@ import botocore.session
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.awsrequest import AWSResponse
 from botocore.client import BaseClient
-from botocore.exceptions import UnknownServiceError
+from botocore.exceptions import ClientError, UnknownServiceError
 from botocore.hooks import first_non_none_response
 from botocore.model import OperationModel, ServiceModel, Shape
 from botocore.response import StreamingBody
@@ -64,6 +64,10 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     if isinstance(value, dict) and set(value) == {"$unordered"}:
         return _unordered_wire(shape, value["$unordered"], plain)
     if plain and shape is not None and shape.name == "AttributeValue":
+        if isinstance(value, dict) and _has_operator(value):  # a map holding match operators: keep them working
+            return {"M": {k: to_wire(shape, v, plain) for k, v in value.items()}}
+        if isinstance(value, list) and _has_operator(value):
+            return {"L": [to_wire(shape, v, plain) for v in value]}
         return _SER.serialize(_decimals(value))  # None -> {"NULL": true}
     if shape is None or value is None:
         return value
@@ -105,17 +109,27 @@ def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
     """`$unordered` in typed form. Plain DynamoDB values: strings mean a string set (SS), numbers a number set
     (NS), since sets are the only DynamoDB values without an order; anything else is a list (L) in any order."""
     if plain and shape is not None and shape.name == "AttributeValue":
+        if items and any(_number(i) for i in items) and all(_number(i) or _matcher(i) for i in items):
+            return {"NS": {"$unordered": [str(_decimals(i)) if _number(i) else i for i in items]}}
         if items and all(isinstance(i, str) or _matcher(i) for i in items):
             return {"SS": {"$unordered": items}}
-        if items and all(isinstance(i, (int, float)) and not isinstance(i, bool) for i in items):
-            return {"NS": {"$unordered": [str(_decimals(i)) for i in items]}}
         return {"L": {"$unordered": [to_wire(shape, i, plain) for i in items]}}
     member = getattr(shape, "member", None)
     return {"$unordered": [to_wire(member, i, plain) for i in items]}
 
 
 def _matcher(v: Any) -> bool:
-    return isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ("$regex", "$json", "$exists")
+    return isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ("$regex", "$json")
+
+
+def _number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _has_operator(v: Any) -> bool:
+    if isinstance(v, dict):
+        return any(k.startswith("$") for k in v) or any(_has_operator(x) for x in v.values())
+    return isinstance(v, list) and any(_has_operator(x) for x in v)
 
 
 def to_json(shape: Shape | None, value: Any) -> Any:
@@ -188,7 +202,7 @@ def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
             return f"{path}: $unordered wants a list, request has {actual!r}"
         lone, extra = pairing(want, actual)
         parts = [f"no request item for {[want[i] for i in lone]!r}"] if lone else []
-        parts += [f"request items {[actual[j] for j in extra]!r} not in the stub"] if extra else []
+        parts += [f"extra request items {[actual[j] for j in extra]!r}"] if extra else []
         return f"{path}: $unordered: " + "; ".join(parts or [f"stub has {len(want)} items, request {len(actual)}"])
     if isinstance(expected, dict) and set(expected) == {"$regex"}:
         return f"{path}: {actual!r} does not match $regex {expected['$regex']!r}"
@@ -395,10 +409,34 @@ def _answer(
             m.calls.append(call)
     logged = [(m.log, m.log.add("aws", f"{service}.{op}", request)) for m in active if m.log is not None]
     if len(active[-1].calls) > active[-1].max_calls:
-        raise MockError(
+        text = (
             f"more than {active[-1].max_calls} AWS calls in one test: a pagination or retry loop "
             f"that never ends? (raise AwsMock.max_calls if this is intended)"
         )
+        _keep_error(active, f"{service}.{op}", "too many", text)
+        raise MockError(text)
+    for m in active:
+        with m._lock:
+            m.busy += 1
+    try:
+        return _answer_one(active, model, request, context, client, logged)
+    finally:
+        for m in active:
+            with m._lock:
+                m.busy -= 1
+
+
+def _keep_error(active: list[AwsMock], target: str, kind: str, text: str) -> None:
+    """Kept for the end of the test: another thread, or code that catches every error, hides it."""
+    for m in active:
+        with m._lock:
+            m.errors.append((threading.current_thread().name, target, kind, text))
+
+
+def _answer_one(
+    active: list[AwsMock], model: OperationModel, request: dict, context: dict, client: BaseClient | None, logged: list
+) -> Any:
+    service, op = model.service_model.service_name, model.name
     near: list[str] = []
     for m in reversed(active):
         if m.record:
@@ -429,9 +467,7 @@ def _answer(
         + (f"\nother stubs: {', '.join(others)}" if others else "")
         + hint
     )
-    for m in active:  # kept for the end of the test: another thread, or code that catches every error, hides it
-        with m._lock:
-            m.errors.append((threading.current_thread().name, f"{service}.{op}", text))
+    _keep_error(active, f"{service}.{op}", "no stub", text)
     raise MockError(text)
 
 
@@ -485,7 +521,8 @@ class AwsMock:
         self.memory = Memory()
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
-        self.errors: list[tuple[str, str, str]] = []  # (thread, target, message) of every call no stub answered
+        self.errors: list[tuple[str, str, str, str]] = []  # (thread, target, kind, message) of calls that failed
+        self.busy = 0  # answers being worked out right now (answer functions run outside every lock)
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
         self._lock = threading.Lock()
         self.add(entries or [])
@@ -588,10 +625,14 @@ class AwsMock:
         request = copy.deepcopy(_untyped(model.input_shape, params) if e.get("plain") else params)
         try:
             return e["_answer"](request)
+        except ClientError:  # an AWS error the function chose to answer with (Mockito: an Answer may throw)
+            raise
         except Exception as err:
             text = f"{e['_label']} raised {type(err).__name__}: {err}"
             with self._lock:
-                self.errors.append((threading.current_thread().name, f"{e['service']}.{e['operation']}", text))
+                self.errors.append(
+                    (threading.current_thread().name, f"{e['service']}.{e['operation']}", "answer", text)
+                )
             raise MockError(text) from err
 
     def _build(self, e: dict, model: OperationModel, params: dict) -> tuple:

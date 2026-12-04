@@ -171,8 +171,8 @@ class HttpMock:
             "body": raw.decode("utf-8", "replace"),
         }
         hit = None
-        logged = self.log.add("http", f"{r.method} {r.path}", req) if self.log is not None else None
-        with self._lock:
+        with self._lock:  # numbered in the order stubs are matched (concurrent requests)
+            logged = self.log.add("http", f"{r.method} {r.path}", req) if self.log is not None else None
             self.calls.append(req)
             for e in self.entries:
                 if (
@@ -188,12 +188,12 @@ class HttpMock:
                         self.log.answered(logged, e.get("name", e["_src"]))
                     break
             if hit is None:
-                self.unmatched.append(req)
                 self.why[id(req)] = [
                     f"  {e.get('name', e['_src'])}: {self._why_not(e, req)}"
                     for e in self.entries
                     if e.get("method", "GET").upper() == r.method and self._path(e, r.path)
                 ]
+                self.unmatched.append(req)
             listing = [f"{e['_src']}: {e.get('method', 'GET')} {e['path']}" for e in self.entries]
         if hit is None:
             return Response(
@@ -284,26 +284,30 @@ class HttpMock:
 
         if not available(e):
             return f"used up (times={e['times']})"
-        m = e.get("match", {})
-        if self.memory.used_in(m):
-            try:
-                m = jsonable(self.memory.resolve(m))
-            except Unset as unset:
-                return f"needs ${{{unset}}}, which no call has set yet"
+        try:
+            m = self._resolved(e.get("match", {}))
+        except Unset as unset:
+            return f"needs ${{{unset}}}, which no call has set yet"
         return why_http(m, req, mismatch)
 
+    def _resolved(self, m: dict) -> dict:
+        """The match with remembered values put in (raises Unset). Query, headers and body are text in a request,
+        whatever type was remembered."""
+        if not self.memory.used_in(m):
+            return m
+        m = jsonable(self.memory.resolve(m))
+        for part in ("query", "headers"):
+            if part in m:
+                m[part] = {k: str(v) if isinstance(v, (int, float)) else v for k, v in m[part].items()}
+        if "body_contains" in m:
+            m["body_contains"] = str(m["body_contains"])
+        return m
+
     def _match(self, e: dict, req: dict) -> bool:
-        m = e.get("match", {})
-        if self.memory.used_in(m):
-            try:
-                m = jsonable(self.memory.resolve(m))
-                for part in ("query", "headers"):  # text in a request, whatever type was remembered
-                    if part in m:
-                        m[part] = {k: str(v) if isinstance(v, (int, float)) else v for k, v in m[part].items()}
-                if "body_contains" in m:
-                    m["body_contains"] = str(m["body_contains"])
-            except Unset:
-                return False
+        try:
+            m = self._resolved(e.get("match", {}))
+        except Unset:
+            return False
         heads = {k.lower(): v for k, v in m.get("headers", {}).items()}
         if "sigv4_service" in m:
             cred = req["query"].get("X-Amz-Credential", "")  # presigned URL
@@ -330,8 +334,15 @@ def why_http(m: dict, req: dict, mismatch: Any) -> str:
     heads = {k.lower(): v for k, v in m.get("headers", {}).items()}
     if heads and not matches(heads, req["headers"]):
         return str(mismatch(heads, req["headers"], "match.headers"))
-    if "json_exact" in m:
-        return f"match.json_exact: stub wants {m['json_exact']!r}, request has {req.get('json')!r}"
-    if "body_contains" in m:
+    exact = m.get("json_exact")
+    if "json_exact" in m and json.dumps(exact, sort_keys=True) != json.dumps(req.get("json"), sort_keys=True):
+        return f"match.json_exact: stub wants {exact!r}, request has {req.get('json')!r}"
+    if "body_contains" in m and str(m["body_contains"]) not in req.get("body", ""):
         return f"match.body_contains: {m['body_contains']!r} is not in the body"
-    return "match differs (sigv4_service)"
+    if "sigv4_service" in m:
+        cred = req["query"].get("X-Amz-Credential", "")
+        scope = SIGV4_SCOPE.search(req["headers"].get("authorization", "") or f"Credential={cred}/aws4_request")
+        return (
+            f"match.sigv4_service: stub wants {m['sigv4_service']!r}, request has {scope.group(2) if scope else None!r}"
+        )
+    return "match differs"
