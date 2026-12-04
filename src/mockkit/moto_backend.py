@@ -102,6 +102,7 @@ def bucket(name: str, region: str | None) -> str:
 def topic(name: str, region: str | None) -> str:
     import boto3
 
+    extra = {"Attributes": {"FifoTopic": "true"}} if name.endswith(".fifo") else {}
     with setup():
-        arn: str = boto3.client("sns", region_name=region).create_topic(Name=name)["TopicArn"]
+        arn: str = boto3.client("sns", region_name=region).create_topic(Name=name, **extra)["TopicArn"]
     return arn

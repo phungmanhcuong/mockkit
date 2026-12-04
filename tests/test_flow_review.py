@@ -623,3 +623,21 @@ def test_r6_http_stubs_loaded_inside_the_kit_are_served():
     with Kit() as kit:
         kit.load_doc({"http": [{"path": "/x", "json": {"ok": True}}]})
         assert requests.get(kit.url + "/x").json() == {"ok": True}
+
+
+# -- round 7 ----------------------------------------------------------------------------------------------------------
+def test_r7_a_fault_waits_for_its_delay():
+    import time
+
+    with HttpMock([{"path": "/x", "delay": 0.3, "fault": "connection_reset"}]) as h:
+        start = time.monotonic()
+        with pytest.raises(requests.exceptions.ConnectionError):
+            requests.get(h.url + "/x")
+        assert time.monotonic() - start >= 0.3
+
+
+def test_r7_a_fifo_topic_can_be_created():
+    with Kit(moto=["sns"]) as kit:
+        arn = kit.topic("orders.fifo")
+        got = boto3.client("sns", region_name=R).get_topic_attributes(TopicArn=arn)["Attributes"]
+    assert got["FifoTopic"] == "true"

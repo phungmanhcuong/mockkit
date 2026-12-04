@@ -203,10 +203,10 @@ class HttpMock:
             for problem in check_request(hit["_spec"], r.method, r.path, query, body):
                 with self._lock:
                     self.contract_violations.append(f"{r.method} {r.path} breaks the contract: {problem}")
-        if hit.get("fault"):
-            return self._fault(r, hit["fault"])
         if hit.get("delay"):
             time.sleep(float(hit["delay"]))
+        if hit.get("fault"):
+            return self._fault(r, hit["fault"])
         # recorded/hand-written headers: drop the ones that describe the old body; Content-Type case-insensitive
         headers = {
             k: v
