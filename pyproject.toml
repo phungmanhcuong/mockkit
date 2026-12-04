@@ -1,6 +1,6 @@
 [project]
 name = "mockkit"
-version = "0.3.0"
+version = "0.4.0"
 description = "JSON-file mocks for boto3 (DynamoDB, Lambda, OpenSearch, Textract, any service) and HTTP APIs; OpenAPI and OpenAI generated data"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -14,6 +14,8 @@ dependencies = [
 
 [project.optional-dependencies]
 textract = ["aws-textract-simulator[pdf] @ git+https://github.com/phungmanhcuong/aws-textract-simulator@4c6dda2"]
+
+moto = ["moto[dynamodb,sqs]>=5"]
 
 [project.scripts]
 mockkit = "mockkit.cli:main"

@@ -18,6 +18,7 @@ from typing import Any
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
+from .memory import Memory, Unset, jsonable
 from .spec import MockError, available, matches, prepare, unused
 
 SIGV4_SCOPE = re.compile(r"Credential=[^/]+/[0-9]{8}/([^/]+)/([^/]+)/aws4_request")
@@ -87,6 +88,7 @@ class HttpMock:
         self.calls: list[dict] = []
         self.unmatched: list[dict] = []
         self.contract_violations: list[str] = []
+        self.memory = Memory()
         self._lock = threading.Lock()
         self._server: HTTPServer | None = None
         self.add(entries or [])
@@ -96,6 +98,7 @@ class HttpMock:
         for i, e in enumerate(entries):
             prepare(e, "http", f"inline#http[{n + i}]")
             e["_rx"] = path_regex(e["path"])
+            self.memory.declare(e)
             with self._lock:
                 self.entries.append(e)
 
@@ -164,6 +167,7 @@ class HttpMock:
                     and self._match(e, req)
                 ):
                     e["_used"] += 1
+                    self._keep(e, req)
                     hit = e
                     break
             if hit is None:
@@ -200,14 +204,15 @@ class HttpMock:
         }
         has_type = any(k.lower() == "content-type" for k in headers)
         if "json" in hit:
-            body_out = render(hit["json"], hit, req) if hit.get("template") else hit["json"]
+            body_out = self._fill(hit["json"], hit)
+            body_out = render(body_out, hit, req) if hit.get("template") else body_out
             data = json.dumps(body_out).encode()
             if not has_type:
                 headers["Content-Type"] = "application/json"
         elif "body_b64" in hit:
             data = base64.b64decode(hit["body_b64"])
         else:
-            text = str(hit.get("text", ""))
+            text = str(self._fill(hit.get("text", ""), hit))
             data = (render(text, hit, req) if hit.get("template") else text).encode()
             if not has_type:
                 headers["Content-Type"] = "text/plain; charset=utf-8"
@@ -225,9 +230,31 @@ class HttpMock:
             os.close(sock.detach())
         return Response(b"", status=200)  # never reaches the client
 
-    @staticmethod
-    def _match(e: dict, req: dict) -> bool:
+    def _fill(self, value: Any, e: dict) -> Any:
+        """Put remembered values into a response."""
+        if not self.memory.used_in(value):
+            return value
+        try:
+            return jsonable(self.memory.resolve(value))
+        except Unset as unset:
+            raise MockError(f"{e['_src']}: the response needs ${{{unset}}}, which no earlier call has set") from None
+
+    def _keep(self, e: dict, req: dict) -> None:
         m = e.get("match", {})
+        if self.memory.used_in(m):
+            m = self.memory.resolve(m)
+        for part in ("json", "json_exact", "query"):
+            self.memory.bind(m.get(part), req["json" if part == "json_exact" else part], e["_src"])
+        self.memory.bind({k.lower(): v for k, v in m.get("headers", {}).items()}, req["headers"], e["_src"])
+        self.memory.remember(e, {k: req[k] for k in ("json", "query", "path", "headers", "body")})
+
+    def _match(self, e: dict, req: dict) -> bool:
+        m = e.get("match", {})
+        if self.memory.used_in(m):
+            try:
+                m = jsonable(self.memory.resolve(m))
+            except Unset:
+                return False
         heads = {k.lower(): v for k, v in m.get("headers", {}).items()}
         if "sigv4_service" in m:
             cred = req["query"].get("X-Amz-Credential", "")  # presigned URL

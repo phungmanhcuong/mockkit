@@ -1,0 +1,20 @@
+{
+  "http": [
+    {
+      "method": "POST",
+      "path": "/v1/labels",
+      "match": {
+        "json": {
+          "weight_g": 1500,
+          "insured_cents": 6300
+        }
+      },
+      "status": 201,
+      "json": {
+        "label_id": "L-77",
+        "label_url": "https://labels.example/L-77.pdf"
+      },
+      "times": 1
+    }
+  ]
+}

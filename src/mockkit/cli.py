@@ -1,4 +1,5 @@
-"""mockkit openapi SPEC -o FILE | mockkit check FILE [--spec SPEC] | mockkit fake SCHEMA --count N --cache FILE"""
+"""mockkit openapi SPEC -o FILE | mockkit check FILE [--spec SPEC] | mockkit fake SCHEMA --count N --cache FILE
+mockkit schema"""
 
 from __future__ import annotations
 
@@ -30,9 +31,12 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--hint", default="")
     f.add_argument("--model")
     f.add_argument("--refresh", action="store_true")
+    sub.add_parser("schema", help="print the JSON Schema of mock files (for editors)")
     a = ap.parse_args(argv)
     try:
-        if a.cmd == "openapi":
+        if a.cmd == "schema":
+            print((Path(__file__).parent / "schema" / "mock-file.schema.json").read_text(encoding="utf-8"), end="")
+        elif a.cmd == "openapi":
             spec = openapi.load_spec(a.spec)
             out = Path(a.out)
             rel = os.path.relpath(Path(a.spec).resolve(), out.resolve().parent)

@@ -1,0 +1,20 @@
+{
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "UpdateItem",
+      "plain": true,
+      "match": {
+        "TableName": "inventory",
+        "Key": {
+          "pk": "SKU#kettle"
+        },
+        "ConditionExpression": "qty >= :n",
+        "ExpressionAttributeValues": {
+          ":n": 2
+        }
+      },
+      "response": {}
+    }
+  ]
+}

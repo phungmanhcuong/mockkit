@@ -1,0 +1,183 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "mockkit mock file",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "openapi": {
+      "type": "string"
+    },
+    "aws": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "service",
+          "operation"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer",
+                "minimum": 300
+              },
+              "extra": {
+                "type": "object"
+              },
+              "unmodeled": {
+                "type": "boolean"
+              }
+            }
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "from_document": {
+            "type": "string"
+          },
+          "match": {
+            "type": "object",
+            "description": "Partial match; $regex, $exists, $json, ${name}"
+          },
+          "merge": {
+            "type": "object"
+          },
+          "operation": {
+            "type": "string",
+            "description": "API operation, e.g. GetItem"
+          },
+          "plain": {
+            "type": "boolean",
+            "description": "DynamoDB values as plain JSON"
+          },
+          "remember": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Name -> path in the request; later stubs use ${name}"
+          },
+          "response": {
+            "type": "object"
+          },
+          "response_file": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string",
+            "description": "boto3 service name, e.g. dynamodb"
+          },
+          "times": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Serve at most this many times"
+          }
+        }
+      }
+    },
+    "http": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "body_b64": {
+            "type": "string"
+          },
+          "delay": {
+            "type": "number"
+          },
+          "description": {
+            "type": "string"
+          },
+          "fault": {
+            "enum": [
+              "connection_reset",
+              "empty_response"
+            ]
+          },
+          "headers": {
+            "type": "object"
+          },
+          "json": {},
+          "match": {
+            "type": "object",
+            "description": "Partial match; $regex, $exists, $json, ${name}"
+          },
+          "merge": {
+            "type": "object"
+          },
+          "method": {
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE",
+              "HEAD",
+              "OPTIONS"
+            ],
+            "default": "GET"
+          },
+          "path": {
+            "type": "string",
+            "description": "/users/{id}"
+          },
+          "remember": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Name -> path in the request; later stubs use ${name}"
+          },
+          "response_file": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "default": 200
+          },
+          "template": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          },
+          "times": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Serve at most this many times"
+          }
+        }
+      }
+    }
+  }
+}

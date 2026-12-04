@@ -166,10 +166,11 @@ def _scenario(cases: list[dict[str, Any]], out: Path, root: Path) -> list[str]:
     if status == "skipped":
         lines.append(f"*Skipped: {first['reason'] or 'no reason given'}*")
     for s in first["steps"]:
+        link = f" *(after: {cell(s['after'])})*" if s.get("after") else ""
         if s["status"] == "passed":
-            lines.append(f"- **{s['keyword']}** {cell(s['text'])}")
+            lines.append(f"- **{s['keyword']}** {cell(s['text'])}{link}")
         else:
-            lines.append(f"- ❌ **{s['keyword']}** {cell(s['text'])}")
+            lines.append(f"- ❌ **{s['keyword']}** {cell(s['text'])}{link}")
             lines.append(f"  <br>{code(s['detail'] or first['error'])}")
             if not s.get("late"):
                 lines.append("  <br>*The test stopped here.*")

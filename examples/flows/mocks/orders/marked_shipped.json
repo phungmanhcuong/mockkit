@@ -1,0 +1,27 @@
+{
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "UpdateItem",
+      "plain": true,
+      "match": {
+        "TableName": "orders",
+        "Key": {
+          "pk": "${order_pk}"
+        },
+        "ConditionExpression": "label_id = :l AND #s <> :s",
+        "ExpressionAttributeValues": {
+          ":s": "SHIPPED",
+          ":l": "${label}"
+        }
+      },
+      "response": {
+        "Attributes": {
+          "$from": "order",
+          "label_id": "${label}",
+          "status": "SHIPPED"
+        }
+      }
+    }
+  ]
+}

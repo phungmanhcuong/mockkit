@@ -31,7 +31,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    config.addinivalue_line("markers", "mockkit(*files, strict=True): mock files (paths relative to the test file)")
+    config.addinivalue_line(
+        "markers", "mockkit(*files, strict=True, moto=[]): mock files (paths relative to the test file), moto services"
+    )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
     out = config.getoption("mockkit_stories")
     if out and not hasattr(config, "workerinput"):  # pytest-xdist workers send records; the controller writes
@@ -92,10 +94,11 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
         files += m.args
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
+    moto = next((m.kwargs["moto"] for m in request.node.iter_markers("mockkit") if "moto" in m.kwargs), ())
     record = request.config.getoption("mockkit_record")
     if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):
         pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
-    kit = Kit(*files, base=Path(request.node.path).parent, record=record, strict=strict is not False)
+    kit = Kit(*files, base=Path(request.node.path).parent, record=record, strict=strict is not False, moto=moto)
     kit.__enter__()
     try:
         yield kit
@@ -124,4 +127,9 @@ def story(request: pytest.FixtureRequest, mockkit: Kit) -> Iterator[Story]:
         request.node.stash[_FAILED] = True  # so the mockkit teardown neither records nor adds unused-stub noise
         raise
     if mockkit.strict:
+        try:
+            st.check_flow()  # a consumer no message reached, a message nobody was given
+        except BaseException:
+            request.node.stash[_FAILED] = True
+            raise
         st.attribute_late_problems()  # before the mockkit fixture's teardown checks report them

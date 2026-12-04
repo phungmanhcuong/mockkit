@@ -26,6 +26,7 @@ from typing import Any, Generic, ParamSpec, TypeVar, overload
 import pytest
 
 from . import Kit
+from .events import Message, listens
 from .spec import MockError
 
 _PASS_THROUGH = (pytest.skip.Exception, pytest.xfail.Exception, KeyboardInterrupt, SystemExit)  # outcomes, not failures
@@ -56,6 +57,7 @@ class Step:
     status: str = "passed"  # passed | failed | error
     stubs: list[str] = field(default_factory=list)
     detail: str = ""
+    after: str = ""  # a step run by a message: the step that sent it
     late: bool = False  # the problem was found after later steps ran (teardown checks, an unchecked error)
     marks: tuple[int, int] = (0, 0)  # contract violations and unmatched HTTP calls seen when the step started
     entries: list[dict] = field(default_factory=list, repr=False)  # the stub entries this step loaded
@@ -68,6 +70,7 @@ class Step:
             "stubs": self.stubs,
             "detail": self.detail,
             "late": self.late,
+            "after": self.after,
         }
 
 
@@ -114,16 +117,44 @@ class Result(Generic[T]):
         return f"Result(error={self._error!r})" if self._error is not None else f"Result(value={self._value!r})"
 
 
+@dataclass
+class Consumer:
+    source: str
+    text: str
+    handler: Callable[..., Any]
+    delivered: int = 0
+
+
+DELIVERIES = ("after", "at_once", "twice", "manual")
+MAX_DELIVERIES = 50  # a flow that sends itself messages for ever
+
+
 class Story:
     def __init__(self, kit: Kit, base: Path, root: Path, mocks_dir: str = "mocks") -> None:
         self.kit, self.base, self.root, self.mocks_dir = kit, base, root, mocks_dir
         self.steps: list[Step] = []
         self._results: list[Result[Any]] = []
+        self._consumers: list[Consumer] = []
+        self._pending: list[tuple[Message, Consumer]] = []
+        self._running: list[Step] = []  # innermost last: the step a message is sent from
+        self._broken: BaseException | None = (
+            None  # a consumer's error under "at_once": raised after the sender returned
+        )
+        self._deliveries = 0
+        self._delivery = "after"
+        kit.aws.listeners.append(self._sent)
 
     # -- given --------------------------------------------------------------------------------------------------
-    def given(self, fact: str | Fact, *, stub: str | dict | list[str | dict] | None = None) -> None:
+    def given(
+        self,
+        fact: str | Fact,
+        *,
+        stub: str | dict | list[str | dict] | None = None,
+        run: Callable[[], Any] | None = None,
+    ) -> None:
         """A precondition, in business words. `stub` names mock files by business fact: `"stock/kettles_12"` is
-        `mocks/stock/kettles_12.json` next to the test; a dict is a mock document built in Python."""
+        `mocks/stock/kettles_12.json` next to the test; a dict is a mock document built in Python. `run` sets things
+        up with code, e.g. `run=lambda: mockkit.table("stock", {"pk": "kettle", "qty": 12})` with moto."""
         __tracebackhide__ = True
         if isinstance(fact, Fact) and stub is not None:
             raise TypeError("given(Fact(...), stub=...): put the stub inside the Fact, not both")
@@ -134,6 +165,8 @@ class Story:
                 before = len(self.kit.aws.entries), len(self.kit.http.entries)
                 step.stubs.append(self._load(s, f"<inline stub {len(self.steps)}.{i + 1}>"))
                 step.entries += self.kit.aws.entries[before[0] :] + self.kit.http.entries[before[1] :]
+            if run is not None:
+                run()
         except Exception as e:
             self._fail(step, e)
             raise
@@ -165,6 +198,7 @@ class Story:
         self._results.append(result)
         if action is None:
             return _WhenBlock(self, result)
+        self._running.append(step)
         try:
             value = action(*args, **kwargs)
         except MockError as e:  # a request no stub matches is a test problem, never the business outcome
@@ -172,11 +206,15 @@ class Story:
             raise
         except Exception as e:  # the outcome to check
             result._error = e
-            return result
         except BaseException as e:  # pytest.fail and friends: the step broke
             if not isinstance(e, _PASS_THROUGH):
                 self._fail(step, e)
             raise
+        finally:
+            self._running.remove(step)
+        if result._error is not None:
+            self._after_when()  # messages sent before the error are on their way all the same
+            return result
         if inspect.iscoroutine(value):
             value.close()
             err = TypeError(
@@ -186,7 +224,123 @@ class Story:
             self._fail(step, err)
             raise err
         result.value = value
+        self._after_when()
         return result
+
+    # -- flow: A -> B -> C ---------------------------------------------------------------------------------------
+    def on(self, source: str, text: str, handler: Callable[..., Any]) -> None:
+        """`handler(event, context)` is run for each message from `source`, as its own step: "pack" (an SQS queue),
+        "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/". See docs/flows.md."""
+        wanted = source if ":" in source else f"sqs:{source}"
+        if wanted.partition(":")[0] not in ("sqs", "sns", "events", "s3"):
+            raise TypeError(f"story.on({source!r}): use a queue name, sns:..., events:... or s3:...")
+        if wanted.startswith("sqs:") and any(c.source == wanted for c in self._consumers):
+            raise TypeError(f"story.on({source!r}): a queue gives each message to one consumer; it already has one")
+        self._consumers.append(Consumer(wanted, text, handler))
+
+    @property
+    def delivery(self) -> str:
+        """When messages reach their consumer: "after" the step that sent them (default), "at_once" (before the sending
+        code goes on, as a very fast queue would), "twice" (each one delivered two times), or "manual" (`deliver`)."""
+        return self._delivery
+
+    @delivery.setter
+    def delivery(self, how: str) -> None:
+        if how not in DELIVERIES:
+            raise ValueError(f"story.delivery is one of {', '.join(DELIVERIES)}, not {how!r}")
+        self._delivery = how
+
+    def deliver(self, source: str, *, times: int = 1) -> Result[Any]:
+        """With `delivery = "manual"`: hand the one waiting message from `source` to its consumer, `times` times.
+        Returns the last Result, so a Then can check an expected error."""
+        __tracebackhide__ = True
+        wanted = source if ":" in source else f"sqs:{source}"
+        waiting = [p for p in self._pending if p[1].source == wanted]
+        if len(waiting) != 1:
+            raise AssertionError(f"{len(waiting)} messages from {source!r} are waiting, expected 1{self._waiting()}")
+        self.check_results()
+        self._pending.remove(waiting[0])
+        result: Result[Any] | None = None
+        for _ in range(times):
+            if result is not None and result._error is not None:
+                result._checked = True  # a failed delivery is followed by another one, as with a real queue
+            result = self._consume(*waiting[0])
+            if result._error is not None:
+                self._results.append(result)
+        assert result is not None, "times must be at least 1"
+        return result
+
+    def _waiting(self) -> str:
+        return "".join(
+            f"\n  waiting: {m.source} (sent in: {m.producer}): {_short(m.preview)}" for m, _ in self._pending
+        )
+
+    def _sent(self, message: Message) -> None:
+        message.producer = self._running[-1].text if self._running else "the test"
+        for c in self._consumers:
+            if not listens(c.source, message.source):
+                continue
+            if self._delivery == "at_once" and self._running:
+                if self._broken is None:
+                    try:
+                        self._run_now(message, c)
+                    except BaseException as e:  # the sender must not see its consumer's error
+                        self._broken = e
+            else:
+                self._pending.append((message, c))
+
+    def _run_now(self, message: Message, c: Consumer) -> None:
+        result = self._consume(message, c)
+        if result._error is not None:
+            self._fail(result._step, result._error)
+            raise result._error
+
+    def _after_when(self) -> None:
+        __tracebackhide__ = True
+        if self._broken is not None:
+            broken, self._broken = self._broken, None
+            raise broken
+        while self._pending and self._delivery != "manual":
+            message, c = self._pending.pop(0)
+            for _ in range(2 if self._delivery == "twice" else 1):
+                self._run_now(message, c)
+
+    def _consume(self, message: Message, c: Consumer) -> Result[Any]:
+        """Run one delivery as its own step."""
+        self._deliveries += 1
+        if self._deliveries > MAX_DELIVERIES:
+            raise MockError(f"more than {MAX_DELIVERIES} deliveries in one test: does the flow send itself messages?")
+        again = " (delivered again)" if message.receives else ""
+        step = self._start("When", c.text + again)
+        step.after = message.producer
+        result: Result[Any] = Result(step, self)
+        c.delivered += 1
+        self._running.append(step)
+        try:
+            result.value = c.handler(message.deliver(), None)
+        except MockError as e:
+            self._fail(step, e)
+            raise
+        except Exception as e:
+            result._error = e
+        except BaseException as e:
+            if not isinstance(e, _PASS_THROUGH):
+                self._fail(step, e)
+            raise
+        finally:
+            self._running.remove(step)
+        if result._error is not None and hasattr(result._error, "add_note"):
+            result._error.add_note(f"[mockkit story] message from {message.producer!r}: {_short(message.preview)}")
+        return result
+
+    def check_flow(self) -> None:
+        """At the end of the story: a consumer no message reached, or a message nobody was given."""
+        problems = [f"no message from {c.source!r} reached: {c.text}" for c in self._consumers if not c.delivered]
+        problems += [
+            f"a message from {m.source!r} was never delivered (sent in: {m.producer})" for m, _ in self._pending
+        ]
+        if problems:
+            raise MockError("\n".join(problems))
 
     # -- then ---------------------------------------------------------------------------------------------------
     @contextmanager
@@ -278,10 +432,16 @@ class Story:
         lines = []
         for s in self.steps:
             lines.append(f"{icon[s.status]} {s.keyword} {s.text}" + (f"  — {s.detail}" if s.detail else ""))
+            if s.after:
+                lines[-1] += f"\n   after: {s.after}"
             if s.status != "passed" and not s.late:
                 lines.append("   (the test stopped here)")
                 break
         return "\n".join(lines)
+
+
+def _short(text: str) -> str:
+    return text if len(text) <= 200 else text[:200] + "..."
 
 
 class _WhenBlock:
@@ -291,15 +451,20 @@ class _WhenBlock:
         self.story, self.result = story, result
 
     def __enter__(self) -> Result[Any]:
+        self.story._running.append(self.result._step)
         return self.result
 
     def __exit__(self, kind: type[BaseException] | None, e: BaseException | None, tb: Any) -> bool:
+        self.story._running.remove(self.result._step)
         if e is None and inspect.iscoroutine(self.result._value):
             self.result._value.close()
             err = TypeError("result.value is a coroutine: did you forget `await`?")
             self.story._fail(self.result._step, err)
             raise err
-        if e is None or isinstance(e, _PASS_THROUGH):
+        if e is None:
+            self.story._after_when()
+            return False
+        if isinstance(e, _PASS_THROUGH):
             return False
         if isinstance(e, AssertionError) or not isinstance(e, Exception):
             # a stub mismatch, an `assert` written in the block, pytest.fail: the step broke, not the outcome
@@ -307,5 +472,6 @@ class _WhenBlock:
             return False
         if isinstance(e, Exception):
             self.result._error = e
+            self.story._after_when()
             return True  # kept for a Then to check
         return False

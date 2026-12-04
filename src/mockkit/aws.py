@@ -25,7 +25,7 @@ from typing import Any
 from unittest import mock
 
 import botocore.session
-from boto3.dynamodb.types import TypeSerializer
+from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.awsrequest import AWSResponse
 from botocore.client import BaseClient
 from botocore.exceptions import UnknownServiceError
@@ -35,9 +35,12 @@ from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 from botocore.validate import ParamValidator
 
-from .spec import MockError, available, matches, prepare, unused
+from . import events, paste
+from .memory import Memory, Unset, refers
+from .spec import MockError, available, matches, prepare, read_json, unused
 
 _SER = TypeSerializer()
+_DE = TypeDeserializer()
 _SESSION = botocore.session.get_session()
 
 
@@ -55,7 +58,7 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     """JSON value -> what botocore's parser would return: datetimes, bytes, StreamingBody, typed AttributeValues."""
     if isinstance(value, dict) and set(value) == {"$exists"}:
         return value  # match operator at any level, handled by spec.matches
-    if isinstance(value, dict) and set(value) == {"$regex"}:
+    if isinstance(value, dict) and set(value) in ({"$regex"}, {"$json"}):
         return {"S": value} if plain and shape is not None and shape.name == "AttributeValue" else value
     if plain and shape is not None and shape.name == "AttributeValue":
         return _SER.serialize(_decimals(value))  # None -> {"NULL": true}
@@ -161,6 +164,8 @@ def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
     """First place where a stub's `match` differs from the request."""
     if isinstance(expected, dict) and set(expected) == {"$regex"}:
         return f"{path}: {actual!r} does not match $regex {expected['$regex']!r}"
+    if isinstance(expected, dict) and set(expected) == {"$json"}:
+        return mismatch(expected["$json"], read_json(actual), f"{path}.$json")
     if isinstance(expected, dict):
         if not isinstance(actual, dict):
             return f"{path}: expected an object, request has {actual!r}"
@@ -263,7 +268,7 @@ def check_entry(e: dict) -> None:
                 f"{e['_src']}: error code {e['error'].get('code')!r} is not an error of {e['service']}; "
                 f"did you mean {close}?"
             )
-    elif "from_document" not in e:
+    elif "from_document" not in e and not refers(e.get("response")):  # `${name}`: checked when it is answered
         wire_response(e, model, copy.deepcopy(e.get("response", {})))
 
 
@@ -325,8 +330,8 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
     request = to_json(model.input_shape, context.get("mockkit_params", {}))
     attempts = 1
     while True:
-        response = _answer(active, model, request, context)
-        if response is None:  # an outer record-mode mock takes the call
+        response = _answer(active, model, request, context, client)
+        if response is None:  # an outer record-mode mock takes the call, or moto
             return None
         if response[0].status_code < 300 or client is None:
             return response
@@ -348,7 +353,9 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
         attempts += 1
 
 
-def _answer(active: list[AwsMock], model: OperationModel, request: dict, context: dict) -> Any:
+def _answer(
+    active: list[AwsMock], model: OperationModel, request: dict, context: dict, client: BaseClient | None = None
+) -> Any:
     service, op = model.service_model.service_name, model.name
     call = {"service": service, "operation": op, "params": request}
     for m in active:
@@ -367,11 +374,20 @@ def _answer(active: list[AwsMock], model: OperationModel, request: dict, context
         hit = m._find(model, request, near)
         if hit is not None:
             return m._build(hit, model, request)
+    if any(service in m.moto for m in active):
+        from . import moto_backend
+
+        moto_backend.attach(client)
+        return None
+    hint = (
+        "" if near else "\n" + paste.text("aws", paste.aws_stub(service, op, request, model.output_shape is not None))
+    )
     others = sorted({f"{e['service']}.{e['operation']}" for m in active for e in m.entries} - {f"{service}.{op}"})
     raise MockError(
         f"no stub for {service}.{op}\n  params: {request}\n"
         + ("stubs for this operation:\n" + "\n".join(near) if near else "no stub for this operation")
         + (f"\nother stubs: {', '.join(others)}" if others else "")
+        + hint
     )
 
 
@@ -379,6 +395,28 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
     rec = context.get("mockkit_record")
     if rec is not None:
         rec._keep(http_response, parsed, model, context)
+    with _STATE["lock"]:
+        listeners = [fn for m in _ACTIVE for fn in m.listeners]
+    if listeners and http_response.status_code < 300:
+        region = context.get("client_region") or "us-east-1"
+        params = context.get("mockkit_params", {})
+        for message in events.sent(model.service_model.service_name, model.name, params, parsed, region):
+            for fn in listeners:
+                fn(message)
+
+
+def _untyped(v: Any) -> Any:
+    """Typed DynamoDB values -> what TypeSerializer turns back into exactly the same (Decimal, sets and binary kept)."""
+    if isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ("S", "N", "BOOL", "NULL", "M", "L", "SS", "NS"):
+        return _DE.deserialize(v)
+    if isinstance(v, dict) and len(v) == 1 and next(iter(v)) in ("B", "BS"):
+        raw = next(iter(v.values()))
+        if isinstance(raw, list):
+            return {base64.b64decode(x) for x in raw}
+        return base64.b64decode(raw) if isinstance(raw, str) else raw
+    if isinstance(v, dict):
+        return {k: _untyped(x) for k, x in v.items()}
+    return [_untyped(x) for x in v] if isinstance(v, list) else v
 
 
 class AwsMock:
@@ -392,6 +430,9 @@ class AwsMock:
         self.record = record
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
+        self.memory = Memory()
+        self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
+        self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
         self._lock = threading.Lock()
         self.add(entries or [])
 
@@ -404,15 +445,18 @@ class AwsMock:
                 e["_used"] = 0
             check_entry(prepare(e, "aws", f"inline#aws[{n + i}]"))
             if "match" in e:  # normalise once to the JSON form requests are compared in (plain -> typed too)
-                model = service_model(e["service"]).operation_model(e["operation"])
-                try:
-                    e["_match"] = to_json(
-                        model.input_shape, to_wire(model.input_shape, e["match"], bool(e.get("plain")))
-                    )
-                except (ValueError, TypeError):  # e.g. a blob given as text: compare as written
-                    e["_match"] = e["match"]
+                e["_match"] = self._normal(e, e["match"])
+            self.memory.declare(e)
             with self._lock:
                 self.entries.append(e)
+
+    @staticmethod
+    def _normal(e: dict, match: dict) -> Any:
+        model = service_model(e["service"]).operation_model(e["operation"])
+        try:
+            return to_json(model.input_shape, to_wire(model.input_shape, match, bool(e.get("plain"))))
+        except (ValueError, TypeError):  # e.g. a blob given as text: compare as written
+            return match
 
     # -- lifecycle -------------------------------------------------------------------------------------------
     def __enter__(self) -> AwsMock:
@@ -455,8 +499,17 @@ class AwsMock:
                 expected = e.get("_match", e.get("match", {}))
                 if not available(e):
                     near.append(f"  {e['_src']}: used up (times={e['times']})")
-                elif matches(expected, params):
+                    continue
+                if self.memory.used_in(e.get("match")):
+                    try:
+                        expected = self._normal(e, self.memory.resolve(e["match"]))
+                    except Unset as unset:
+                        near.append(f"  {e['_src']}: needs ${{{unset}}}, which no earlier call has set")
+                        continue
+                if matches(expected, params):
                     e["_used"] += 1
+                    self.memory.bind(expected, params, e["_src"])
+                    self.memory.remember(e, params, _untyped if e.get("plain") else None)
                     return e
                 else:
                     near.append(f"  {e['_src']}: {mismatch(expected, params)}")
@@ -478,6 +531,13 @@ class AwsMock:
             body = build(e, model.name, params)
         else:
             body = copy.deepcopy(e.get("response", {}))
+            if self.memory.used_in(body):
+                try:
+                    body = self.memory.resolve(body)
+                except Unset as unset:
+                    raise MockError(
+                        f"{e['_src']}: the response needs ${{{unset}}}, which no earlier call has set"
+                    ) from None
         parsed = wire_response(e, model, body)
         parsed["ResponseMetadata"] = _meta(200)
         return AWSResponse(None, 200, {}, None), parsed

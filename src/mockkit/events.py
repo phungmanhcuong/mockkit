@@ -1,0 +1,182 @@
+"""What AWS hands to a Lambda function for a message the code sent: SQS, SNS, EventBridge and S3 events built from the
+recorded call. Field names and types follow AWS's documentation and the sample events of AWS SAM CLI (see tests)."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import quote_plus
+
+ACCOUNT = "123456789012"
+TIME = "1970-01-01T00:00:00.000Z"
+
+
+@dataclass
+class Message:
+    """One message on its way. `source` is "sqs:pack", "sns:orders", "events:default/OrderPlaced" or "s3:bucket/key"."""
+
+    source: str
+    event: dict
+    preview: str
+    producer: str = ""
+    receives: int = field(default=0)
+
+    def deliver(self) -> dict:
+        """The event for the next delivery; SQS counts deliveries in ApproximateReceiveCount."""
+        self.receives += 1
+        event: dict = json.loads(json.dumps(self.event))
+        for r in event.get("Records", []):
+            if r.get("eventSource") == "aws:sqs":
+                r["attributes"]["ApproximateReceiveCount"] = str(self.receives)
+                r["receiptHandle"] = f"mockkit-receipt-{self.receives}"
+        return event
+
+
+def _b64(v: Any) -> str:
+    return base64.b64encode(v if isinstance(v, bytes) else str(v).encode()).decode()
+
+
+def _sqs(queue_url: str, body: str, attrs: dict, message_id: str, region: str, extra: dict) -> Message:
+    parts = queue_url.rstrip("/").split("/")
+    name, account = parts[-1], parts[-2] if len(parts) > 1 and parts[-2].isdigit() else ACCOUNT
+    out_attrs = {}
+    for k, a in attrs.items():
+        kind = {"stringListValues": [], "binaryListValues": [], "dataType": a["DataType"]}
+        if "BinaryValue" in a:
+            out_attrs[k] = {"binaryValue": _b64(a["BinaryValue"]), **kind}
+        else:
+            out_attrs[k] = {"stringValue": a.get("StringValue", ""), **kind}
+    system = {
+        "ApproximateReceiveCount": "1",
+        "SentTimestamp": "0",
+        "SenderId": ACCOUNT,
+        "ApproximateFirstReceiveTimestamp": "1",
+    }
+    for k in ("MessageGroupId", "MessageDeduplicationId"):
+        if k in extra:
+            system[k] = extra[k]
+    record = {
+        "messageId": message_id,
+        "receiptHandle": "mockkit-receipt-1",
+        "body": body,
+        "attributes": system,
+        "messageAttributes": out_attrs,
+        "md5OfBody": hashlib.md5(body.encode(), usedforsecurity=False).hexdigest(),
+        "eventSource": "aws:sqs",
+        "eventSourceARN": f"arn:aws:sqs:{region}:{account}:{name}",
+        "awsRegion": region,
+    }
+    return Message(f"sqs:{name}", {"Records": [record]}, body)
+
+
+def _sns(p: dict, message_id: str, region: str) -> Message | None:
+    topic = p.get("TopicArn") or p.get("TargetArn")
+    if not topic:  # an SMS, not a topic
+        return None
+    text = p["Message"]
+    if p.get("MessageStructure") == "json":  # one text per protocol
+        per = json.loads(text)
+        text = per.get("lambda", per.get("default", ""))
+    attrs = {
+        k: {"Type": a["DataType"], "Value": _b64(a["BinaryValue"]) if "BinaryValue" in a else a.get("StringValue", "")}
+        for k, a in p.get("MessageAttributes", {}).items()
+    }
+    sns = {
+        "Type": "Notification",
+        "MessageId": message_id,
+        "TopicArn": topic,
+        "Subject": p.get("Subject"),
+        "Message": text,
+        "Timestamp": TIME,
+        "SignatureVersion": "1",
+        "Signature": "EXAMPLE",
+        "SigningCertUrl": "EXAMPLE",
+        "UnsubscribeUrl": "EXAMPLE",
+        "MessageAttributes": attrs,
+    }
+    record = {"EventSource": "aws:sns", "EventVersion": "1.0", "EventSubscriptionArn": f"{topic}:mockkit", "Sns": sns}
+    return Message(f"sns:{topic.rsplit(':', 1)[-1]}", {"Records": [record]}, text)
+
+
+def _bus(entry: dict, event_id: str, region: str) -> Message:
+    bus = entry.get("EventBusName", "default").rsplit("/", 1)[-1]
+    event = {
+        "version": "0",
+        "id": event_id,
+        "detail-type": entry["DetailType"],
+        "source": entry["Source"],
+        "account": ACCOUNT,
+        "time": "1970-01-01T00:00:00Z",
+        "region": region,
+        "resources": list(entry.get("Resources", [])),
+        "detail": json.loads(entry["Detail"]),  # sent as text, delivered as an object
+    }
+    return Message(f"events:{bus}/{entry['DetailType']}", event, entry["Detail"])
+
+
+def _s3(p: dict, etag: str, region: str) -> Message:
+    body = p.get("Body", b"")
+    data = body if isinstance(body, bytes) else str(body).encode()
+    obj = {
+        "key": quote_plus(p["Key"], safe="/"),  # S3 sends the key URL-encoded, a space as "+"
+        "size": len(data),
+        "eTag": etag or hashlib.md5(data, usedforsecurity=False).hexdigest(),
+        "sequencer": "0A1B2C3D4E5F678901",
+    }
+    bucket = {
+        "name": p["Bucket"],
+        "ownerIdentity": {"principalId": "EXAMPLE"},
+        "arn": f"arn:aws:s3:::{p['Bucket']}",
+    }
+    record = {
+        "eventVersion": "2.0",
+        "eventSource": "aws:s3",
+        "awsRegion": region,
+        "eventTime": TIME,
+        "eventName": "ObjectCreated:Put",
+        "userIdentity": {"principalId": "EXAMPLE"},
+        "requestParameters": {"sourceIPAddress": "127.0.0.1"},
+        "responseElements": {"x-amz-request-id": "EXAMPLE", "x-amz-id-2": "EXAMPLE"},
+        "s3": {"s3SchemaVersion": "1.0", "configurationId": "mockkit", "bucket": bucket, "object": obj},
+    }
+    return Message(f"s3:{p['Bucket']}/{p['Key']}", {"Records": [record]}, f"{p['Bucket']}/{p['Key']}")
+
+
+def sent(service: str, operation: str, p: dict, answer: dict, region: str) -> list[Message]:
+    """The messages a successful call put on its way; an empty list for any other call."""
+    call = (service, operation)
+    if call == ("sqs", "SendMessage"):
+        mid = answer.get("MessageId", "mockkit")
+        return [_sqs(p["QueueUrl"], p["MessageBody"], p.get("MessageAttributes", {}), mid, region, p)]
+    if call == ("sqs", "SendMessageBatch"):  # one call can succeed for some messages and fail for others
+        failed = {f["Id"] for f in answer.get("Failed", [])}
+        return [
+            _sqs(p["QueueUrl"], e["MessageBody"], e.get("MessageAttributes", {}), f"mockkit-{e['Id']}", region, e)
+            for e in p["Entries"]
+            if e["Id"] not in failed
+        ]
+    if call == ("sns", "Publish"):
+        one = _sns(p, answer.get("MessageId", "mockkit"), region)
+        return [one] if one else []
+    if call == ("events", "PutEvents"):
+        results = answer.get("Entries", [])
+        failed_at = {i for i, r in enumerate(results) if r.get("ErrorCode")}
+        return [_bus(e, f"mockkit-{i}", region) for i, e in enumerate(p["Entries"]) if i not in failed_at]
+    if call == ("s3", "PutObject"):
+        return [_s3(p, str(answer.get("ETag", "")).strip('"'), region)]
+    return []
+
+
+def listens(wanted: str, source: str) -> bool:
+    """Does a consumer registered for `wanted` get a message from `source`? "pack" means "sqs:pack"; "events:default"
+    and "s3:bucket" also take everything under them; "s3:bucket/in/" takes keys that start with in/."""
+    wanted = wanted if ":" in wanted else f"sqs:{wanted}"
+    if wanted == source:
+        return True
+    kind, _, rest = wanted.partition(":")
+    if kind == "events":
+        return "/" not in rest and source.startswith(f"{wanted}/")
+    return kind == "s3" and source.startswith(wanted if "/" in rest else f"{wanted}/")

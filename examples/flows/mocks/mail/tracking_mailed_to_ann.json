@@ -1,0 +1,17 @@
+{
+  "http": [
+    {
+      "method": "POST",
+      "path": "/v1/mails",
+      "match": {
+        "json": {
+          "to": "ann@example.com",
+          "tracking": "${label}",
+          "order_id": "${order_id}"
+        }
+      },
+      "status": 202,
+      "json": {}
+    }
+  ]
+}

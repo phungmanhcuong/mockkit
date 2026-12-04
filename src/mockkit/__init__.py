@@ -15,10 +15,24 @@ __all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "load"]
 class Kit:
     """AWS stubs + HTTP server from one or more mock files. On exit: unused stubs and unmatched calls fail."""
 
-    def __init__(self, *files: str | Path, base: str | Path = ".", record: bool = False, strict: bool = True):
+    def __init__(
+        self,
+        *files: str | Path,
+        base: str | Path = ".",
+        record: bool = False,
+        strict: bool = True,
+        moto: tuple[str, ...] | list[str] = (),
+    ):
+        if record and moto:
+            raise MockError("record mode writes real answers; do not combine it with moto")
+        if isinstance(moto, str):
+            raise MockError(f"moto takes a list of services, e.g. moto=[{moto!r}]")
         self.base, self.record, self.strict = Path(base), record, strict
+        self.moto, self._moto = tuple(moto), None
         self.aws = AwsMock(record=record)
+        self.aws.moto = self.moto
         self.http = HttpMock()
+        self.memory = self.http.memory = self.aws.memory  # one memory for AWS and HTTP stubs
         self.files: list[Path] = []
         for f in files:
             self.load(f)
@@ -57,17 +71,23 @@ class Kit:
     def __enter__(self) -> Kit:
         if self.record and len(self.files) > 1:
             raise MockError("record mode writes one file; load exactly one mock file per recorded test")
+        if self.moto:
+            from . import moto_backend
+
+            self._moto = moto_backend.start(self.moto)
         self.aws.__enter__()
         try:
             if self.http.entries:
                 self.http.start()
         except BaseException:
             self.aws.__exit__(None, None, None)
+            self._stop_moto()
             raise
         return self
 
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
         self.aws.__exit__(exc_type, *rest)
+        self._stop_moto()
         try:
             self.http.raise_handler_errors()
         finally:
@@ -79,9 +99,47 @@ class Kit:
         if exc_type is None and self.strict:
             self.verify()
 
+    def _stop_moto(self) -> None:
+        if self._moto is not None:
+            self._moto.stop()
+            self._moto = None
+
+    def table(
+        self, name: str, *items: dict, key: str = "pk", sort: str | None = None, region: str | None = None
+    ) -> Any:
+        """With moto: create a DynamoDB table holding these items (string keys)."""
+        self._needs_moto("dynamodb")
+        from . import moto_backend
+
+        return moto_backend.table(name, items, key, sort, region)
+
+    def queue(self, name: str, region: str | None = None) -> str:
+        """With moto: create an SQS queue and return its URL."""
+        self._needs_moto("sqs")
+        from . import moto_backend
+
+        return moto_backend.queue(name, region)
+
+    def _paste(self, r: dict) -> str:
+        known = any(
+            e.get("method", "GET").upper() == r["method"] and e["_rx"].fullmatch(r["path"]) for e in self.http.entries
+        )
+        if known:
+            return ""
+        from . import paste
+
+        return "\n" + paste.text("http", paste.http_stub(r["method"], r["path"], r["query"], r["json"]))
+
+    def _needs_moto(self, service: str) -> None:
+        if self._moto is None or service not in self.moto:
+            raise MockError(f"this needs moto for {service}: @pytest.mark.mockkit(moto=[{service!r}])")
+
     def verify(self) -> None:
         problems = [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
-        problems += [f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}" for r in self.http.unmatched]
+        problems += [
+            f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}" + self._paste(r)
+            for r in self.http.unmatched
+        ]
         problems += [f"request {v}" for v in self.http.contract_violations]
         if problems:
             raise MockError("\n".join(problems))

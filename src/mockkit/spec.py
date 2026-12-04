@@ -26,6 +26,7 @@ AWS_KEYS = {
     "merge",
     "from_document",
     "features",
+    "remember",
     "description",
 }
 FAULTS = {"connection_reset", "empty_response"}
@@ -44,6 +45,7 @@ HTTP_KEYS = {
     "times",
     "response_file",
     "merge",
+    "remember",
     "description",
 }
 TOP_KEYS = {"aws", "http", "openapi", "description", "$schema"}
@@ -110,6 +112,11 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         raise MockError(f"{src}: {inline} all give the response; keep one")
     if "merge" in e and not isinstance(e["merge"], dict):
         raise MockError(f"{src}: `merge` must be an object")
+    rem = e.get("remember", {})
+    if not isinstance(rem, dict) or not all(isinstance(v, str) and v for v in rem.values()):
+        raise MockError(f'{src}: `remember` maps names to paths in the request, e.g. {{"order": "Item"}}')
+    if unfinished(e):
+        raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
     times = e.get("times")
     if times is not None and (isinstance(times, bool) or not isinstance(times, int) or times < 1):
         raise MockError(f"{src}: `times` must be a positive integer (an upper bound), got {times!r}")
@@ -126,9 +133,26 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     return e
 
 
+def unfinished(v: Any) -> bool:
+    if isinstance(v, dict):
+        return "$todo" in v or any(map(unfinished, v.values()))
+    return isinstance(v, list) and any(map(unfinished, v))
+
+
+def read_json(text: Any) -> Any:
+    """Text that holds JSON -> its value; anything else -> None."""
+    try:
+        return json.loads(text) if isinstance(text, (str, bytes)) else text
+    except ValueError:
+        return None
+
+
 def matches(expected: Any, actual: Any) -> bool:
     """Partial match: every key in `expected` must be in `actual` with a matching value; lists match item by item.
-    Operators: {"$regex": "..."} (re.search on a string), {"$exists": true|false} (key present or absent)."""
+    Operators: {"$regex": "..."} (re.search on a string), {"$exists": true|false} (key present or absent),
+    {"$json": ...} (a string that holds JSON, matched as JSON)."""
+    if isinstance(expected, dict) and set(expected) == {"$json"}:
+        return matches(expected["$json"], read_json(actual))
     if isinstance(expected, dict) and set(expected) == {"$regex"}:
         return isinstance(actual, str) and re.search(expected["$regex"], actual) is not None
     if isinstance(expected, dict):

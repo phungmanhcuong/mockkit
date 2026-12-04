@@ -1,0 +1,44 @@
+{
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "PutItem",
+      "plain": true,
+      "match": {
+        "TableName": "orders",
+        "Item": {
+          "pk": {
+            "$regex": "^(?P<order_pk>ORDER#(?P<order_id>o-[0-9a-f]+))$"
+          },
+          "sku": "kettle",
+          "qty": 2,
+          "email": "ann@example.com",
+          "total_cents": 6300,
+          "status": "PLACED"
+        }
+      },
+      "response": {},
+      "remember": {
+        "order": "Item"
+      }
+    },
+    {
+      "service": "sqs",
+      "operation": "SendMessage",
+      "match": {
+        "QueueUrl": "https://sqs.ap-southeast-1.amazonaws.com/123456789012/pack",
+        "MessageBody": {
+          "$json": {
+            "order_id": "${order_id}",
+            "weight_g": 1500
+          }
+        }
+      },
+      "response": {
+        "MessageId": "m-1",
+        "MD5OfMessageBody": "x"
+      },
+      "times": 1
+    }
+  ]
+}

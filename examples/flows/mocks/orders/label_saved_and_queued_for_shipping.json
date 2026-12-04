@@ -1,0 +1,56 @@
+{
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {
+        "TableName": "orders",
+        "Key": {
+          "pk": "${order_pk}"
+        }
+      },
+      "response": {
+        "Item": "${order}"
+      }
+    },
+    {
+      "service": "dynamodb",
+      "operation": "UpdateItem",
+      "plain": true,
+      "match": {
+        "TableName": "orders",
+        "Key": {
+          "pk": "${order_pk}"
+        },
+        "UpdateExpression": "SET label_id = :l, #s = :s",
+        "ExpressionAttributeValues": {
+          ":l": "L-77",
+          ":s": "LABELLED"
+        }
+      },
+      "response": {},
+      "remember": {
+        "label": "ExpressionAttributeValues.:l"
+      }
+    },
+    {
+      "service": "sqs",
+      "operation": "SendMessage",
+      "match": {
+        "QueueUrl": "https://sqs.ap-southeast-1.amazonaws.com/123456789012/ship",
+        "MessageBody": {
+          "$json": {
+            "order_id": "${order_id}",
+            "label_id": "L-77"
+          }
+        }
+      },
+      "response": {
+        "MessageId": "m-1",
+        "MD5OfMessageBody": "x"
+      },
+      "times": 1
+    }
+  ]
+}
