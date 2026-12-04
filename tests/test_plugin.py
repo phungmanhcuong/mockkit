@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 
 def test_marker_fixture_and_strict_teardown(pytester):
     pytester.makefile(
@@ -58,8 +60,8 @@ def test_record_is_refused_in_ci(pytester, monkeypatch):
     monkeypatch.delenv("MOCKKIT_ALLOW_RECORD", raising=False)
     pytester.makepyfile("def test_x(mockkit):\n    pass\n")
     r = pytester.runpytest("-p", "no:cacheprovider", "--mockkit-record")
-    r.assert_outcomes(errors=1)
-    r.stdout.fnmatch_lines(["*refused when CI is set*"])
+    assert r.ret == pytest.ExitCode.USAGE_ERROR  # 0.6: refused at start, before any conftest can call AWS
+    r.stderr.fnmatch_lines(["*refused when CI is set*"])
 
 
 def test_setup_failure_and_skip_do_not_add_unused_noise(pytester):
@@ -88,4 +90,4 @@ def test_allow_record_false_does_not_open_the_guard(pytester, monkeypatch):
     monkeypatch.setenv("CI", "true")
     monkeypatch.setenv("MOCKKIT_ALLOW_RECORD", "false")
     pytester.makepyfile("def test_x(mockkit):\n    pass\n")
-    pytester.runpytest("-p", "no:cacheprovider", "--mockkit-record").assert_outcomes(errors=1)
+    assert pytester.runpytest("-p", "no:cacheprovider", "--mockkit-record").ret == pytest.ExitCode.USAGE_ERROR

@@ -51,17 +51,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def pytest_load_initial_conftests(early_config: pytest.Config, parser: pytest.Parser, args: list[str]) -> None:
     """mockkit_offline starts here, before the root conftest.py is imported, so a client made (or a call sent) while
     a conftest or an app module is imported is covered too."""
-    if early_config.getini("mockkit_offline") and not getattr(
-        early_config.known_args_namespace, "mockkit_record", False
-    ):
-        early_config.stash[_UNDO] = _offline()
-
-
-def pytest_unconfigure(config: pytest.Config) -> None:
-    undo = config.stash.get(_UNDO, None)
-    if undo is not None:
-        undo()
-        del config.stash[_UNDO]
+    record = getattr(early_config.known_args_namespace, "mockkit_record", False)
+    if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):  # before any conftest can call AWS
+        raise pytest.UsageError(
+            "--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)"
+        )
+    if early_config.getini("mockkit_offline") and not record:
+        early_config.add_cleanup(_offline())  # runs even when the root conftest fails to import
 
 
 # environment variables through which boto3 could find real credentials or a real account
@@ -75,6 +71,8 @@ _REAL = (
     "AWS_CONTAINER_AUTHORIZATION_TOKEN",
     "AWS_WEB_IDENTITY_TOKEN_FILE",
     "AWS_ROLE_ARN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
 )
 
 
@@ -90,7 +88,8 @@ def _offline() -> Callable[[], None]:
     for k in _REAL:
         os.environ.pop(k, None)
     os.environ.update(_FAKE)
-    os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
+    if not os.environ.get("AWS_DEFAULT_REGION"):
+        os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
     real = botocore.endpoint.Endpoint._send
 
     def _send(self: Any, request: Any) -> Any:
@@ -118,7 +117,6 @@ _FAKE = {
     "AWS_CONFIG_FILE": os.devnull,  # a profile named in code (Session(profile_name=...)) is not found
     "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
 }
-_UNDO = pytest.StashKey[Callable[[], None]]()
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -198,8 +196,10 @@ def _mockkit_marker_activates(request: pytest.FixtureRequest) -> None:
 
 
 @pytest.fixture
-def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
-    """Files from the closest marker first (function, class, module), so a test's own stubs win."""
+def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Kit]:
+    """Files from the closest marker first (function, class, module), so a test's own stubs win.
+    `env=` goes through pytest's own monkeypatch: it is undone after this fixture (so after the end-of-test wait), and
+    in the right order with what the test itself set through monkeypatch."""
     files: list[str] = []
     strict = None
     for m in request.node.iter_markers("mockkit"):
@@ -223,12 +223,10 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
         fill=fill,
     )
     kit.__enter__()
-    mp = pytest.MonkeyPatch()
     try:
         for k, v in env.items():
-            mp.setenv(k, v.replace("{url}", kit.url) if "{url}" in v else v)
+            monkeypatch.setenv(k, v.replace("{url}", kit.url) if "{url}" in v else v)
     except BaseException:
-        mp.undo()
         kit.__exit__(None, None, None)
         raise
     request.node.stash[_KIT] = kit
@@ -242,7 +240,6 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
             kit.__exit__(AssertionError if failed else None, None, None)
         finally:
             del request.node.stash[_KIT]  # a rerun of the test must not see this kit
-            mp.undo()  # after the end-of-test wait: a late thread still sees the test's values
             if fill:  # after the end-of-test wait, so a late call from another thread is included
                 _fill(request, kit)
 
@@ -255,7 +252,10 @@ def _env(request: pytest.FixtureRequest) -> dict[str, str]:
         if "env" not in m.kwargs:
             continue
         given = m.kwargs["env"]
-        if not isinstance(given, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in given.items()):
+        if not isinstance(given, dict) or not all(
+            isinstance(k, str) and k and "=" not in k and "\x00" not in k and isinstance(v, str)
+            for k, v in given.items()
+        ):
             raise MockError(f'env= takes a dict of names to text, e.g. env={{"PAY_URL": "{{url}}"}}; got {given!r}')
         env.update(given)
     return env
@@ -270,13 +270,17 @@ def _fill(request: pytest.FixtureRequest, kit: Kit) -> None:
             request.node.user_properties.append((_FILL, note))
         return
     added, left = kit.write_suggestions()
+    try:  # from the project root, so mocks/x.json in two folders are two lines
+        name = kit.files[0].relative_to(request.config.rootpath).as_posix()
+    except ValueError:
+        name = str(kit.files[0])
     if added:
-        try:
-            name = kit.files[0].relative_to(Path(request.node.path).parent).as_posix()
-        except ValueError:
-            name = str(kit.files[0])
         note = f"added {added} stub{'s' if added != 1 else ''} to {name} ({left} $todo left)"
-        request.node.user_properties.append((_FILL, note))
+    elif left:
+        note = f"{name}: {left} $todo left"
+    else:
+        return
+    request.node.user_properties.append((_FILL, note))
 
 
 _FILL = "mockkit-fill"
@@ -297,7 +301,8 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
     terminalreporter.write_sep("-", "mockkit fill")
     for note in dict.fromkeys(_NOTES):
         terminalreporter.write_line(note)
-    terminalreporter.write_line("Fill in each $todo in these files, then run again.")
+    if any("$todo left" in n for n in _NOTES):
+        terminalreporter.write_line("Fill in each $todo in these files, then run again.")
     _NOTES.clear()
 
 

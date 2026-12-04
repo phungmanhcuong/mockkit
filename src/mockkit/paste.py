@@ -19,8 +19,11 @@ from .memory import jsonable
 from .spec import MockError
 
 LIMIT = 400  # longest text kept from a request
+# a random id: a UUID (any case), or 8+ hex characters with at least one letter; digits only (an account id, a date)
+# are kept exact, since a pattern would also accept another account or day
 ID = re.compile(
-    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?<![0-9a-zA-Z])[0-9a-f]{8,}(?![0-9a-zA-Z])"
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|(?<![0-9a-zA-Z])(?=[0-9a-f]*[a-f])[0-9a-f]{8,}(?![0-9a-zA-Z])"
 )
 _WORDS = "secret|token|passw|api[-_]?key|authoriz|credential|cookie|signature|private"
 SECRET = re.compile(_WORDS, re.I)
@@ -61,6 +64,8 @@ def tidy(v: Any, key: str = "") -> Any:
     if SECRET.search(key) and v is not None and not isinstance(v, bool):
         return {"$exists": True}
     if isinstance(v, dict):
+        if any(isinstance(k, str) and k.startswith("$") for k in v):  # mockkit would read these keys as operators
+            return {"$exists": True}
         return {k: tidy(x, k) for k, x in v.items()}
     if isinstance(v, list):
         parts = [tidy(x, key) for x in v]
@@ -78,7 +83,11 @@ def tidy(v: Any, key: str = "") -> Any:
         if ID.search(v):
             out, at = "", 0
             for m in ID.finditer(v):
-                form = "[0-9a-f-]{36}" if "-" in m.group() else f"[0-9a-f]{{{len(m.group())}}}"
+                g = m.group()
+                if "-" in g:
+                    form = "[0-9a-f-]{36}" if g == g.lower() else "[0-9A-Fa-f-]{36}"
+                else:
+                    form = f"[0-9a-f]{{{len(g)}}}"
                 out, at = out + re.escape(v[at : m.start()]) + form, m.end()
             return {"$regex": f"^{out}{re.escape(v[at:])}$"}
     return v
@@ -161,7 +170,15 @@ def append_stubs(path: Path, new: dict[str, list[dict]]) -> tuple[int, int]:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-            os.replace(tmp, path)
+            for attempt in range(20):  # Windows refuses while another worker has the file open for reading
+                try:
+                    os.replace(tmp, path)
+                    break
+                except PermissionError:
+                    if attempt == 19:
+                        tmp.unlink(missing_ok=True)
+                        raise
+                    time.sleep(0.05)
     left = sum(1 for section in ("aws", "http") for st in doc.get(section, []) if unfinished(st))
     return added, left
 
