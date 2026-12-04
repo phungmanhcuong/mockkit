@@ -12,7 +12,7 @@ This page writes `uv run pytest`. Without uv, run `pytest` the way you usually d
 Then you need:
 - one setting in `pytest.ini`, if your code uses AWS;
 - one test;
-- one run of `pytest --mockkit-fill` for each call your code makes.
+- one run of `pytest --mockkit-fill` for each call your code makes, filling in an answer between runs.
 
 A **stub** is a saved answer for one call your code makes, such as a DynamoDB read or a web API request. Stubs live
 in a JSON file next to your test. mockkit writes these files for you; you only type the answers.
@@ -52,7 +52,8 @@ server) still go through. (LocalStack and moto are fake AWS services that run on
 
 Name a mock file that does not exist yet. Put the environment variables your code reads in `env=`. They are set
 when the test starts. So your code has to read them inside its functions. If your code reads a setting at the top of
-a module, set that value in `conftest.py` (a file pytest reads before your tests) or in your shell instead. This does
+a module, set that value in `conftest.py` (a file pytest reads before your tests), for example
+`os.environ["ORDERS_TABLE"] = "orders"` at the top of the file, or set it in your shell. This does
 not work for a web API address: mockkit's server address is known only once the test starts. So code that calls a
 web API has to read its base address inside a function. `{url}` works only inside `env=`; a test can also take
 `mockkit` as an argument and read the address from `mockkit.url`. Where your code
@@ -173,9 +174,9 @@ When no `$todo` is left, plain `uv run pytest` passes. Commit the test and its m
 | Never | Why it matters |
 |---|---|
 | Change a stub that is already in the file | Your answers and edits are safe on every run |
-| Let a test pass while a `$todo` is left | Without the flag, a file with a `$todo` fails to load, so the test fails; with the flag, that stub is skipped |
+| Let a test pass while a `$todo` is left | Without the flag, a file with a `$todo` fails to load, so the test fails. With the flag, that one stub is left out, so its call still gets no answer |
 | Lose a stub when tests run in parallel | When tests run at the same time (pytest-xdist), they take turns writing a shared file |
-| Miss a call that a background thread makes within 1 second | With the flag, it waits 1 second at the end of every test. (Without it, it waits up to 1 second only while a stub is still unused.) For a slower thread, set `mockkit_settle = 5` (seconds) in `pytest.ini` |
+| Miss a call that a background thread makes in time | With the flag, it waits at the end of every test: 1 second, or what `mockkit_settle` in `pytest.ini` says (for a slower thread, `mockkit_settle = 5`). Without the flag, it waits only while a stub is still unused |
 
 ## Help in a normal run
 

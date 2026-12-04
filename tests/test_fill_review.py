@@ -386,3 +386,24 @@ def test_a_bad_env_name_message_says_what_a_name_may_hold(proj):
     proj.makepyfile(test_it='import pytest\n@pytest.mark.mockkit(env={"A=B": "1"})\ndef test_it():\n    pass\n')
     out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").stdout.str()
     assert "a name is not empty and has no '=' or null character" in out
+
+
+# -- R10 --------------------------------------------------------------------------------------------------------------
+def test_offline_drops_a_default_boto3_session_made_before_it(proj):
+    proj.makeini("[pytest]\nmockkit_offline = true")
+    proj.makeconftest("")
+    proj.makepyfile(test_it="import boto3\ndef test_it():\n    assert boto3.DEFAULT_SESSION is None\n")
+    import boto3
+
+    before = boto3.DEFAULT_SESSION = boto3.Session(region_name="eu-west-1")  # made before the run, maybe with real keys
+    try:
+        proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=1)
+        assert boto3.DEFAULT_SESSION is before  # put back after the run
+    finally:
+        boto3.DEFAULT_SESSION = None
+
+
+def test_a_misspelled_marker_option_is_refused(proj):
+    proj.makepyfile(test_it='import pytest\n@pytest.mark.mockkit(evn={"A": "1"})\ndef test_it():\n    pass\n')
+    out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").stdout.str()
+    assert "unknown option evn=" in out and "strict, moto, env" in out

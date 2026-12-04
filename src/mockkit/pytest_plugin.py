@@ -107,6 +107,10 @@ def _offline() -> Callable[[], None]:
     os.environ.update(_FAKE)
     if not os.environ.get("AWS_DEFAULT_REGION"):
         os.environ["AWS_DEFAULT_REGION"] = "us-east-1"
+    import boto3
+
+    session = boto3.DEFAULT_SESSION  # made before the run, maybe with real keys: boto3 would keep using it
+    boto3.DEFAULT_SESSION = None
     send = botocore.endpoint.Endpoint._send
 
     def _send(self: Any, request: Any) -> Any:
@@ -118,6 +122,7 @@ def _offline() -> Callable[[], None]:
 
     def undo() -> None:
         botocore.endpoint.Endpoint._send = send
+        boto3.DEFAULT_SESSION = session
         for k, v in saved.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -238,6 +243,9 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     files: list[str] = []
     strict = None
     for m in request.node.iter_markers("mockkit"):
+        unknown = sorted(set(m.kwargs) - {"strict", "moto", "env"})
+        if unknown:  # a typo such as evn= would otherwise be ignored without a word
+            raise MockError(f"@pytest.mark.mockkit: unknown option {unknown[0]}=; the options are strict, moto, env")
         files += m.args
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
