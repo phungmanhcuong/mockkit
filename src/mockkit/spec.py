@@ -150,6 +150,8 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
     """Match operators that can be checked before any call: `$unordered` takes a list, and a `$regex` inside it
     cannot remember named groups (which item pairs with which is not fixed, so the value would be a guess)."""
     if isinstance(v, dict):
+        if "$either" in v:
+            raise MockError(f"{src}: `$either` is not a match operator (mockkit uses it inside); use `$unordered`")
         ops = [k for k in v if k in ("$regex", "$json", "$exists", "$unordered")]
         if ops and len(v) > 1:
             raise MockError(f"{src}: `{ops[0]}` stands alone in its object; got {v!r}")

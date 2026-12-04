@@ -17,6 +17,7 @@ from typing import Any
 
 from .spec import MockError
 
+HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 TARGET = re.compile(r"(?P<method>[A-Za-z]+) (?P<path>\S+)|(?P<service>[\w-]+)\.(?P<op>[A-Za-z0-9]+)")
 
 
@@ -31,6 +32,7 @@ class Call:
     request: Any
     stub: str | None = None
     thread: str = field(default_factory=lambda: threading.current_thread().name)
+    done: bool = False  # True once mockkit knows which stub answered (or that none did)
 
     def __repr__(self) -> str:
         return f"#{self.seq} {self.target}" + (f" ({self.stub})" if self.stub else "")
@@ -41,23 +43,28 @@ class CallLog:
         self._calls: list[Call] = []
         self._cond = threading.Condition(threading.Lock())
         self._seq = itertools.count(1)
+        self.rev = 0  # goes up on every new call and every answered call
 
     def add(self, kind: str, target: str, request: Any) -> Call:
         with self._cond:  # number and list in one step, so the order of numbers is the order of the list
             call = Call(next(self._seq), kind, target, request)
             self._calls.append(call)
+            self.rev += 1
             self._cond.notify_all()
             return call
 
     def answered(self, call: Call, stub: str | None) -> None:
+        """The stub that answered (None: no stub did). Only answered calls count in verify."""
         with self._cond:
             call.stub = stub
-            self._cond.notify_all()  # a verify(stub=..., timeout=...) is waiting for exactly this
+            call.done = True
+            self.rev += 1
+            self._cond.notify_all()  # a verify(..., timeout=...) may be waiting for exactly this
 
     def wait_for_more(self, seen: int, timeout: float) -> None:
-        """Wait until there are more than `seen` calls, or the time is up."""
+        """Wait until something changed since `rev` was `seen` (a new call, or a call answered), or the time is up."""
         with self._cond:
-            self._cond.wait_for(lambda: len(self._calls) > seen, max(0.0, timeout))
+            self._cond.wait_for(lambda: self.rev > seen, max(0.0, timeout))
 
     @property
     def calls(self) -> list[Call]:
@@ -101,13 +108,17 @@ class CallLog:
 
         def found() -> list[Call]:
             fits = select()  # once per look at the list: remembered values are read once, not per call
-            return [c for c in self._calls if fits(c)]
+            return [c for c in self._calls if c.done and fits(c)]  # a call still being answered does not count yet
 
         waited = ""
         reached = True
+        got: list[Call] = []
+        everything: list[Call] = []
         if timeout is not None:  # until the count is reached (Mockito's timeout)
             with self._cond:
                 reached = self._cond.wait_for(lambda: len(found()) >= lo, timeout)
+                if not reached:  # read now, in the same look: a call that comes later is too late
+                    got, everything = found(), list(self._calls)
             if not reached:
                 waited = f" (waited {timeout:g} s)"
         if after is not None and reached:  # then the whole time, so a late extra call is counted too (Mockito's after)
@@ -115,9 +126,10 @@ class CallLog:
             waited = (
                 f" (waited up to {timeout:g} s, then {after:g} s)" if timeout is not None else f" (after {after:g} s)"
             )
-        with self._cond:
-            got = found()
-            everything = list(self._calls)
+        if reached:
+            with self._cond:
+                got = found()
+                everything = list(self._calls)
         if len(got) >= lo and (hi is None or len(got) <= hi):
             return got
         if lo == hi:
@@ -129,7 +141,7 @@ class CallLog:
         seqs = f" ({', '.join(f'#{c.seq}' for c in got)})" if got else ""
         text = f"{label}: wanted {want}, got {len(got)}{seqs}{waited}"
         text += f"\n  calls: {', '.join(map(repr, everything)) or 'none'}"
-        hint = near(everything)
+        hint = near(everything) if len(got) < lo else ""  # too many calls: the extra ones are the story
         return self._fail(text + (f"\n{hint}" if hint else ""))
 
     @staticmethod
@@ -171,6 +183,10 @@ def parse_target(target: str) -> tuple[str, str, Any]:
         method, path = m.group("method").upper(), m.group("path")
         if not path.startswith("/"):
             raise MockError(f"{target!r}: a path starts with /, e.g. 'POST /v1/refunds'")
+        if method not in HTTP_METHODS:
+            raise MockError(f"{target!r}: unknown HTTP method {method!r}; use one of {', '.join(sorted(HTTP_METHODS))}")
+        if "#" in path:
+            raise MockError(f"{target!r}: a target has no # part")
         if "?" in path:
             raise MockError(f"{target!r}: a target has no query string; use match={{'query': {{...}}}}")
         from .http import path_regex

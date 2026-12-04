@@ -460,3 +460,102 @@ def test_an_operator_with_extra_keys_fails_when_the_file_loads():
     get = {"service": "dynamodb", "operation": "GetItem", "response": {}}
     with pytest.raises(MockError, match=r"`\$regex` stands alone"):
         Kit().load_doc({"aws": [{**get, "match": {"Key": {"pk": {"S": {"$regex": "^o-", "$exists": True}}}}}]})
+
+
+# == review round 6 ================================================================================================
+def slow_lookup(monkeypatch, seconds=0.3):
+    """Widen the gap between a call being logged and its stub being found, as a busy machine would."""
+    from mockkit.aws import AwsMock
+
+    real = AwsMock._find
+
+    def slow(self, *a, **kw):
+        time.sleep(seconds)
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(AwsMock, "_find", slow)
+
+
+def test_verify_returns_calls_only_once_their_stub_is_known(monkeypatch):
+    slow_lookup(monkeypatch)
+    with Kit() as kit:
+        kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT, "name": "audit"}]})
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        t.start()
+        try:
+            (call,) = kit.verify("sqs.SendMessage", timeout=3)
+            assert call.stub == "audit"
+            kit.verify(stub="audit")
+        finally:
+            t.join()
+
+
+def test_the_end_wait_wakes_when_a_stub_is_used_not_only_on_new_calls(monkeypatch):
+    slow_lookup(monkeypatch)
+    kit = Kit(settle=3)
+    kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+    t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+    start = time.monotonic()
+    try:
+        with kit:
+            t.start()
+    finally:
+        t.join()
+    assert time.monotonic() - start < 2
+
+
+def test_a_target_and_a_stub_that_cannot_meet_are_refused():
+    with Kit() as kit:
+        kit.load_doc({"http": [{**PAY, "lenient": True}]})
+        with pytest.raises(MockError, match=r"stub 'pay' answers POST /v1/refunds, not dynamodb.PutItem"):
+            kit.verify("dynamodb.PutItem", stub="pay", times=0)
+        with pytest.raises(MockError, match="answers POST"):
+            kit.verify("GET /v1/refunds", stub="pay", times=0)
+
+
+@pytest.mark.parametrize("target, says", [("PSOT /v1/refunds", "unknown HTTP method"), ("POST /v1/x#y", "no #")])
+def test_odd_http_targets_are_refused(target, says):
+    with Kit() as kit, pytest.raises(MockError, match=says):
+        kit.verify(target, times=0)
+
+
+def test_no_hint_when_there_are_too_many_calls():
+    put = {"service": "dynamodb", "operation": "PutItem", "response": {}, "lenient": True}
+    with Kit() as kit:
+        kit.load_doc({"aws": [put]})
+        ddb().put_item(TableName="t", Item={"id": {"S": "a"}})
+        ddb().put_item(TableName="t", Item={"id": {"S": "b"}})
+        with pytest.raises(MockError) as err:
+            kit.verify("dynamodb.PutItem", match={"Item": {"id": {"S": "a"}}}, times=0)
+    assert "#2:" not in str(err.value)
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_pytest_fail_inside_an_answer_in_another_thread_fails_the_test():
+    kit = Kit()
+    kit.answer("sqs.SendMessage", lambda r: pytest.fail("wrong queue"), lenient=True)
+    with pytest.raises(MockError, match="raised Failed: wrong queue"), kit:
+        t = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+        t.start()
+        t.join()
+
+
+def test_the_internal_either_key_is_refused_in_a_stub():
+    get = {"service": "dynamodb", "operation": "GetItem", "response": {}}
+    with pytest.raises(MockError, match=r"`\$either` is not a match operator"):
+        Kit().load_doc({"aws": [{**get, "match": {"Key": {"pk": {"$either": 1}}}}]})
+
+
+def test_plain_numbers_and_regexes_match_a_list_of_numbers():
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    with Kit() as kit:
+        kit.load_doc({"aws": [{**put, "match": {"Item": {"n": {"$unordered": [1, {"$regex": "^2"}]}}}}]})
+        ddb().put_item(TableName="t", Item={"n": {"L": [{"N": "20"}, {"N": "1"}]}})
+
+
+def test_a_plain_unordered_mismatch_names_every_type_it_accepts():
+    put = {"service": "dynamodb", "operation": "PutItem", "plain": True, "response": {}}
+    kit = Kit()
+    kit.load_doc({"aws": [{**put, "match": {"Item": {"t": {"$unordered": ["a", "b"]}}}}]})
+    with pytest.raises(MockError, match=r"match.Item.t: stub wants one of SS, L; request has \{'S': 'a'\}"), kit:
+        ddb().put_item(TableName="t", Item={"t": {"S": "a"}})

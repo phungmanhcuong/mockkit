@@ -115,10 +115,14 @@ def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
         as_list = {"L": {"$unordered": [to_wire(shape, i, plain) for i in items]}}
         options = []
         if items and all(_number(i) or _regex(i) for i in items):
-            options.append({"NS": {"$unordered": [str(_decimals(i)) if _number(i) else i for i in items]}})
+            numbers = [str(_decimals(i)) if _number(i) else i for i in items]
+            options.append({"NS": {"$unordered": numbers}})
+            options.append({"L": {"$unordered": [{"N": n} for n in numbers]}})  # a list of numbers
         if items and all(isinstance(i, str) or _matcher(i) for i in items):
             options.append({"SS": {"$unordered": items}})
-        return {"$either": [*options, as_list]} if options else as_list
+        if as_list not in options:
+            options.append(as_list)
+        return {"$either": options} if len(options) > 1 else options[0]
     member = getattr(shape, "member", None)
     return {"$unordered": [to_wire(member, i, plain) for i in items]}
 
@@ -208,7 +212,10 @@ def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
     if isinstance(expected, dict) and set(expected) == {"$either"}:
         kind = next(iter(actual), None) if isinstance(actual, dict) and len(actual) == 1 else None
         same = [o for o in expected["$either"] if isinstance(o, dict) and kind in o]
-        return mismatch(same[0] if same else expected["$either"][-1], actual, path)
+        if same:
+            return mismatch(same[0], actual, path)
+        kinds = ", ".join(dict.fromkeys(k for o in expected["$either"] for k in o))
+        return f"{path}: stub wants one of {kinds}; request has {actual!r}"
     if isinstance(expected, dict) and set(expected) == {"$unordered"}:
         want = expected["$unordered"]
         if not isinstance(actual, list):
@@ -423,6 +430,7 @@ def _answer(
     for m in active:  # busy before the call is logged: the end-of-test wait never sees one without the other
         with m._lock:
             m.busy += 1
+    logged: list = []
     try:
         logged = [(m.log, m.log.add("aws", f"{service}.{op}", request)) for m in active if m.log is not None]
         if len(active[-1].calls) > active[-1].max_calls:
@@ -434,6 +442,9 @@ def _answer(
             raise MockError(text)
         return _answer_one(active, model, request, context, client, logged)
     finally:
+        for log, c in logged:  # no stub, an error, or recording: the call is settled all the same
+            if not c.done:
+                log.answered(c, c.stub)
         for m in active:
             with m._lock:
                 m.busy -= 1
@@ -640,12 +651,16 @@ class AwsMock:
             return e["_answer"](request)
         except (ClientError, BotoCoreError):  # an AWS error the function answers with (an Answer may throw)
             raise
-        except Exception as err:
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as err:  # also pytest.fail(), which is not an Exception
             text = f"{e['_label']} raised {type(err).__name__}: {err}"
             with self._lock:
                 thread = (threading.get_ident(), threading.current_thread().name)
                 self.errors.append((thread, f"{e['service']}.{e['operation']}", "answer", text))
-            raise MockError(text) from err
+            if isinstance(err, Exception):
+                raise MockError(text) from err
+            raise
 
     def _build(self, e: dict, model: OperationModel, params: dict) -> tuple:
         plain = bool(e.get("plain"))

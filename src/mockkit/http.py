@@ -194,6 +194,8 @@ class HttpMock:
                     if e.get("method", "GET").upper() == r.method and self._path(e, r.path)
                 ]
                 self.unmatched.append(req)
+                if logged is not None and self.log is not None:
+                    self.log.answered(logged, None)  # settled: no stub answered
             listing = [f"{e['_src']}: {e.get('method', 'GET')} {e['path']}" for e in self.entries]
         if hit is None:
             return Response(

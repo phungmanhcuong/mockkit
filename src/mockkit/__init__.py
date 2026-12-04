@@ -116,15 +116,18 @@ class Kit:
                 self._wait_for_unused()  # with the mocks still on: a late call from a thread must not reach AWS
         finally:
             try:
-                self.aws.__exit__(exc_type, *rest)
+                self.http.stop()  # first: a request still being handled ends while AWS is still mocked
             finally:
                 try:
-                    self._stop_moto()
+                    self.aws.__exit__(exc_type, *rest)
                 finally:
-                    self.http.stop()  # a request still being handled ends, and its error is kept
+                    self._stop_moto()
         if exc_type is None:  # a failing test keeps its own error
             self.http.raise_handler_errors()
         if self.record:
+            problems = self._thread_errors() if exc_type is None else []
+            if problems:  # another thread failed: the recording would be incomplete
+                raise MockError("\n".join(problems))
             if self.files and exc_type is None:  # a failed run must not overwrite a committed file
                 write_recording(self.files[0], self.aws.recorded)
             return
@@ -301,6 +304,8 @@ class Kit:
             known = sorted(e["name"] for e in self.aws.entries + self.http.entries if "name" in e)
             if stub not in known:
                 raise MockError(f"no stub is named {stub!r}; names: {', '.join(known) or 'none'}")
+            if target is not None:  # a pair that can never meet would make times=0 pass
+                self._stub_fits_target(stub, kind, name or "", rx)
             tests.append(lambda c: c.stub == stub)
             label = f"{label} (stub {stub})" if label else f"stub {stub}"
         if plain:
@@ -360,6 +365,24 @@ class Kit:
 
         return select, label, near, unset
 
+    def _stub_fits_target(self, stub: str, kind: str | None, label: str, rx: Any) -> None:
+        from .http import path_regex
+
+        aws = next((e for e in self.aws.entries if e.get("name") == stub), None)
+        if aws is not None:
+            answers = f"{aws['service']}.{aws['operation']}"
+            ok = kind == "aws" and answers == label
+        else:
+            e = next(e for e in self.http.entries if e.get("name") == stub)
+            answers = f"{e.get('method', 'GET').upper()} {e['path']}"
+            method, path = label.split(" ", 1) if " " in label else ("", "")
+            same_method = kind == "http" and method == e.get("method", "GET").upper()
+            ok = same_method and (
+                path == e["path"] or path_regex(e["path"]).fullmatch(path) is not None or rx.fullmatch(e["path"])
+            )
+        if not ok:
+            raise MockError(f"stub {stub!r} answers {answers}, not {label}")
+
     def _fits(self, c: Call, want: Any) -> bool:
         if c.kind == "aws":
             from .spec import matches
@@ -411,7 +434,7 @@ class Kit:
         start = time.monotonic()
         end = start + (self.settle if self.strict and not self.record else 0.0)
         while time.monotonic() < end:
-            seen = len(self.log.calls)
+            seen = self.log.rev
             if not self.aws.unused() + self.http.unused():
                 break
             self.log.wait_for_more(seen, end - time.monotonic())

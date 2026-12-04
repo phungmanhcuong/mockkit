@@ -34,7 +34,8 @@ below say what your code must have sent.
 A refund service ([examples/mockito](../examples/mockito)) reads the order, saves a pending refund, calls the
 payment service, marks the refund done, and sends an audit message from a background thread. Its
 [conftest.py](../examples/mockito/conftest.py) points the payment URL at `mockkit.url`, the local server that answers
-the HTTP stubs.
+the HTTP stubs. The audit thread makes one call and then ends, so waiting for that call with `verify` is enough
+here (see [Calls from other threads](#calls-from-other-threads) for threads that keep running).
 
 <!-- function: examples/mockito/test_refunds.py::test_a_refund_is_saved_then_paid_once -->
 ```python
@@ -82,6 +83,8 @@ assert calls[0].request["json"]["amount"] == 3000
     `.request["headers"]["idempotency-key"]`.
 - `mockkit.calls` lists every AWS and HTTP call of the test, numbered in the order they happened. A call that no
   stub answered is listed too, with `.stub` set to `None`.
+- `verify(target)` counts every call to that target, also one that no stub answered. `verify(stub="pay")` counts
+  only the calls that the stub named `pay` answered.
 
 A failure lists every call:
 
@@ -95,6 +98,9 @@ POST /v1/refunds: wanted exactly 1 call, got 2 (#3, #4)
 ```python
 mockkit.in_order("dynamodb.PutItem", "POST /v1/refunds", "dynamodb.UpdateItem")
 ```
+
+`in_order` checks the calls made so far. It does not wait, so for a call from another thread, run
+`verify(..., timeout=...)` first. Each step is a target or a call that `verify` returned; a stub name is not a step.
 
 Calls you do not name are ignored. A target called more than once must be narrowed down to the call you mean,
 because "PutItem, then POST" could otherwise pass by pairing with a later, second POST:
@@ -116,8 +122,11 @@ Code often sends a message from a background thread after the function has retur
   mockkit refuses `timeout` with `times=0` or `at_most`.
 - **No AWS stub in another thread:** that call raises an error inside the thread, where your test cannot see it.
   In 0.4 the test passed with a warning; now it fails at the end and names the thread, even with `strict=False`.
-  An HTTP call with no stub, from any thread, gets a 501 answer and fails the test at the end (unless
-  `strict=False`).
+- **No AWS stub in the test's own thread:** the error is raised in your test. If your code catches it, the test
+  can pass, so use `verify(..., times=0)` for calls that must not happen.
+- **No HTTP stub, in any thread:** the code gets a 501 answer, and the test fails at the end.
+- `strict=False` on the marker (`@pytest.mark.mockkit("shared.json", strict=False)`) turns off the end checks:
+  unused stubs and HTTP calls no stub answered. It does not turn off errors from other threads.
 - **The end check waits:** while a stub that is not `lenient` is still unused at the end of the test, mockkit waits
   up to 1 second for a late call before it fails. A test whose stubs are all used does not wait. Change the time
   in seconds in `pyproject.toml` (`0` turns the wait off):
@@ -142,9 +151,15 @@ The request must hold the same items, in any order: no item missing, none extra.
 `{"$regex": "^r-"}`; mockkit pairs every item with exactly one request item. `$unordered` works anywhere in a
 `match`: AWS parameters, DynamoDB lists (`{"L": {"$unordered": [...]}}`) and HTTP JSON bodies.
 
-With `"plain": true`, write the items as plain values: `{"$unordered": ["refund", "customer-initiated"]}`. This
-matches a list (`L`, what boto3 stores for a Python list) or a set (`SS` or `NS`, what it stores for a Python set),
-in any order. To insist on one type, leave out `plain` and write it typed, as in the example above.
+With `"plain": true` on the stub, write the items as plain values. This matches a list (`L`, what boto3 stores for
+a Python list) or a set (`SS` or `NS`, what it stores for a Python set), in any order:
+
+```json
+{"service": "dynamodb", "operation": "PutItem", "plain": true, "response": {},
+ "match": {"Item": {"tags": {"$unordered": ["refund", "customer-initiated"]}}}}
+```
+
+To insist on one type, leave out `plain` and write it typed, as in the first example.
 
 ## lenient and name
 
@@ -175,7 +190,8 @@ Four stubs (12 lines of JSON) become one function.
 - `match`, `times`, `lenient` and `name` work as in a stub.
 - The first stub that matches answers. Stubs from the `@pytest.mark.mockkit` files come before an `answer` added in
   the test, so an `answer` does not replace a stub for the same call (in Mockito the last stubbing wins).
-- To answer with an AWS error, raise it. It reaches your code as it would from AWS:
+- To answer with an AWS error, raise a `ClientError` or any other botocore error (`BotoCoreError`, such as
+  `ReadTimeoutError`). It reaches your code as it would from AWS:
 
   ```python
   from botocore.exceptions import ClientError
@@ -214,4 +230,4 @@ with no stub in other threads. It is printed even with `--show-capture=no`.
 | `spy()` on a real HTTP service | it could send real payments from a test; moto answers AWS calls no stub matches |
 | Skipping import-time code | boto3 clients made at import time are already answered |
 | `when(...).thenReturn(...)` in Python | the JSON stubs do this; `answer` covers computed answers |
-| `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it. Use `verify` with a count for the calls that matter: a second call to a stub without `times` passes, and so does a "no stub" error that your code catches |
+| `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it. Use `verify` with a count for the calls that matter: a second call to a stub without `times` passes, and so does a "no stub" error that your code catches in the test's own thread |
