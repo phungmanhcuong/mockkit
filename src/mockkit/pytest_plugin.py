@@ -51,7 +51,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 def pytest_load_initial_conftests(early_config: pytest.Config, parser: pytest.Parser, args: list[str]) -> None:
     """mockkit_offline starts here, before the root conftest.py is imported, so a client made (or a call sent) while
     a conftest or an app module is imported is covered too."""
-    record = getattr(early_config.known_args_namespace, "mockkit_record", False)
+    record = getattr(early_config.known_args_namespace, "mockkit_record", False) or "--mockkit-record" in args
     if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):  # before any conftest can call AWS
         raise pytest.UsageError(
             "--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)"
@@ -78,6 +78,18 @@ _REAL = (
 )
 
 
+def _local(host: str) -> bool:
+    """This machine: localhost, a *.localhost name, or a loopback address (127.0.0.0/8, ::1)."""
+    import ipaddress
+
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def _offline() -> Callable[[], None]:
     """Fake keys, no profile or other credential source, and botocore refuses to send to any host that is not
     local. Returns the function that puts everything back."""
@@ -96,8 +108,7 @@ def _offline() -> Callable[[], None]:
     send = botocore.endpoint.Endpoint._send
 
     def _send(self: Any, request: Any) -> Any:
-        host = urlsplit(request.url).hostname or ""
-        if host not in ("localhost", "127.0.0.1", "::1") and not host.endswith(".localhost"):
+        if not _local(urlsplit(request.url).hostname or ""):
             raise RuntimeError(f"mockkit_offline: a real AWS call was refused: {request.method} {request.url}")
         return send(self, request)
 
@@ -120,6 +131,7 @@ _FAKE = {
     "AWS_EC2_METADATA_DISABLED": "true",
     "AWS_CONFIG_FILE": os.devnull,  # a profile named in code (Session(profile_name=...)) is not found
     "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
+    "BOTO_CONFIG": os.devnull,  # the old boto config (~/.boto) is another place real keys can come from
 }
 
 
@@ -274,17 +286,32 @@ def _fill(request: pytest.FixtureRequest, kit: Kit) -> None:
             request.node.user_properties.append((_FILL, note))
         return
     added, left = kit.write_suggestions()
-    try:  # from the project root, so mocks/x.json in two folders are two lines
-        name = Path(os.path.normpath(kit.files[0])).relative_to(request.config.rootpath).as_posix()
-    except ValueError:
-        name = str(kit.files[0])
-    if added:
-        note = f"added {added} stub{'s' if added != 1 else ''} to {name} ({left} $todo left)"
-    elif left:
-        note = f"{name}: {left} $todo left"
-    else:
-        return
-    request.node.user_properties.append((_FILL, note))
+    for n, path in enumerate(kit.files):
+        try:  # from the project root, so mocks/x.json in two folders are two lines; ".." resolved
+            name = Path(os.path.normpath(path)).relative_to(request.config.rootpath).as_posix()
+        except ValueError:
+            name = str(path)
+        if n > 0:  # other files are only read; their $todo stubs were left out of this test
+            added, left = 0, _todo_in(path)
+        if added:
+            text = f"added {added} stub{'s' if added != 1 else ''} to {name} ({left} $todo left)"
+        elif left:
+            text = f"{name}: {left} $todo left"
+        else:
+            continue
+        request.node.user_properties.append((_FILL, f"{name}\t{text}"))
+
+
+def _todo_in(path: Path) -> int:
+    import json
+
+    from .paste import todo_left
+
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    return todo_left(doc) if isinstance(doc, dict) else 0
 
 
 _FILL = "mockkit-fill"
@@ -303,8 +330,13 @@ def pytest_terminal_summary(terminalreporter: Any) -> None:
     if not _NOTES:
         return
     terminalreporter.write_sep("-", "mockkit fill")
-    for note in dict.fromkeys(_NOTES):
-        terminalreporter.write_line(note)
+    latest: dict[str, str] = {}  # one line per file; tests that share a file report the latest count
+    for note in _NOTES:
+        name, _, text = note.partition("\t")
+        latest.pop(name, None)
+        latest[name] = text or name
+    for text in latest.values():
+        terminalreporter.write_line(text)
     if any("$todo left" in n for n in _NOTES):
         terminalreporter.write_line("Fill in each $todo in these files, then run again.")
     _NOTES.clear()

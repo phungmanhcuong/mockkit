@@ -15,7 +15,7 @@ def _no_real_aws():
 
     def refuse(self, request):
         host = urlsplit(request.url).hostname or ""
-        if host in ("127.0.0.1", "localhost", "::1") or host.endswith(".localhost"):  # a fake endpoint on this machine
+        if host == "localhost" or host.endswith(".localhost") or _loopback(host):  # a fake endpoint on this machine
             return real(self, request)
         raise AssertionError(f"mockkit's tests tried a real AWS call: {request.method} {request.url}")
 
@@ -46,3 +46,12 @@ def write(tmp_path):
         return p
 
     return _w
+
+
+def _loopback(host):
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False

@@ -77,7 +77,8 @@ def tidy(v: Any, key: str = "") -> Any:
             return {"$exists": True}
         inner = _json_text(v)
         if inner is not None:
-            return {"$json": tidy(inner, key)}
+            shown = tidy(inner, key)  # a secret found only after decoding (an escaped "\\u0042earer") hides all
+            return {"$exists": True} if shown == {"$exists": True} else {"$json": shown}
         if STAMP.match(v):
             return {"$regex": STAMP_RX}
         if ID.search(v):
@@ -96,15 +97,19 @@ def tidy(v: Any, key: str = "") -> Any:
 def _json_text(v: str) -> Any:
     """A JSON object or list held in a string (an SQS message body), unless it has `$` keys mockkit would read as
     operators."""
-    if v[:1] not in "{[":
+    if v.lstrip()[:1] not in "{[":
         return None
     try:
-        inner = json.loads(v)
+        inner = json.loads(v, parse_constant=_no_constant)
     except ValueError:
         return None
     if not isinstance(inner, (dict, list)) or _dollar_keys(inner):
         return None
     return inner
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")  # NaN and Infinity: not valid JSON, and NaN never equals itself
 
 
 def _dollar_keys(v: Any) -> bool:
@@ -145,11 +150,17 @@ def aws_stub(
 
 def http_path(path: str) -> str:
     """A path segment that holds a random id becomes a placeholder (`/orders/{id}`), so the next run still matches."""
+    segs = path.split("/")
+    taken = {seg[1:-1] for seg in segs if seg.startswith("{") and seg.endswith("}")}
     out, n = [], 0
-    for seg in path.split("/"):
+    for seg in segs:
         if seg and not seg.startswith("{") and ID.search(seg):
-            n += 1
-            seg = "{id}" if n == 1 else f"{{id{n}}}"
+            while True:
+                n += 1
+                name = "id" if n == 1 else f"id{n}"
+                if name not in taken:
+                    break
+            seg = "{" + name + "}"
         out.append(seg)
     return "/".join(out)
 

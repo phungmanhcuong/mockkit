@@ -230,3 +230,51 @@ def test_it(mockkit):
     )
     out = pytester.runpytest_inprocess("-q", "-p", "no:cacheprovider").stdout.str()
     assert "no stub matched HTTP GET /pay" in out and "sk_live_999" not in out
+
+
+# -- R5 ---------------------------------------------------------------------------------------------------------------
+def test_escaped_secret_in_json_text_is_hidden_whole():
+    assert tidy('["\\u0042earer tok12345"]', "Body") == {"$exists": True}
+
+
+def test_nan_is_not_json():
+    assert "$json" not in str(tidy('{"x": NaN}', "Body"))
+
+
+def test_json_text_after_spaces_is_read_as_json():
+    assert tidy('\n {"order": "o-1"}', "Body") == {"$json": {"order": "o-1"}}
+
+
+def test_path_placeholders_do_not_repeat_a_name():
+    from mockkit.paste import http_path
+
+    assert http_path("/users/{id}/550e8400-e29b-41d4-a716-446655440000") == "/users/{id}/{id2}"
+
+
+def test_offline_hides_the_old_boto_config_and_lets_any_127_address_through(proj, monkeypatch):
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
+    proj.makeini("[pytest]\nmockkit_offline = true")
+    proj.makepyfile(
+        test_it="""
+import os, boto3, botocore, pytest
+def test_it():
+    assert os.environ["BOTO_CONFIG"] == os.devnull
+    cfg = botocore.config.Config(connect_timeout=1, read_timeout=1, retries={"max_attempts": 1})
+    c = boto3.client("sqs", region_name="ap-southeast-1", endpoint_url="http://127.0.0.2:9", config=cfg)
+    with pytest.raises(Exception) as e:  # nothing listens there; what matters is that offline let it through
+        c.list_queues()
+    assert "mockkit_offline" not in str(e.value)
+"""
+    )
+    proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=1)
+
+
+def test_fill_reports_todo_left_in_every_mock_file_once(proj):
+    todo = {"service": "sqs", "operation": "SendMessage", "match": {}, "response": {"$todo": "x"}}
+    (proj.path / "mocks").mkdir()
+    (proj.path / "mocks/shared.json").write_text(json.dumps({"aws": [todo, dict(todo, match={"QueueUrl": "q"})]}))
+    (proj.path / "mocks/own.json").write_text("{}")
+    body = 'import pytest\n@pytest.mark.mockkit("mocks/own.json", "mocks/shared.json")\ndef test_{k}():\n    pass\n'
+    proj.makepyfile(test_a=body.format(k="a"), test_b=body.format(k="b"))
+    out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill").stdout.str()
+    assert out.count("mocks/shared.json: 2 $todo left") == 1
