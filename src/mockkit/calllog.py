@@ -53,6 +53,11 @@ class CallLog:
         with self._cond:
             call.stub = stub
 
+    def wait_for_more(self, seen: int, timeout: float) -> None:
+        """Wait until there are more than `seen` calls, or the time is up."""
+        with self._cond:
+            self._cond.wait_for(lambda: len(self._calls) > seen, max(0.0, timeout))
+
     @property
     def calls(self) -> list[Call]:
         with self._cond:

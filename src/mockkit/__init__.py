@@ -24,12 +24,15 @@ class Kit:
         record: bool = False,
         strict: bool = True,
         moto: tuple[str, ...] | list[str] = (),
+        settle: float = 1.0,
     ):
         if record and moto:
             raise MockError("record mode writes real answers; do not combine it with moto")
         if isinstance(moto, str):
             raise MockError(f"moto takes a list of services, e.g. moto=[{moto!r}]")
         self.base, self.record, self.strict = Path(base), record, strict
+        self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
+        self._thread = ""  # the thread that entered the Kit (the test's thread)
         self.moto, self._moto = tuple(moto), None
         self.aws = AwsMock(record=record)
         self.aws.moto = self.moto
@@ -80,6 +83,9 @@ class Kit:
     def __enter__(self) -> Kit:
         if self.record and len(self.files) > 1:
             raise MockError("record mode writes one file; load exactly one mock file per recorded test")
+        import threading
+
+        self._thread = threading.current_thread().name
         if self.moto:
             from . import moto_backend
 
@@ -95,6 +101,8 @@ class Kit:
         return self
 
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
+        if exc_type is None and self.strict and not self.record:
+            self._wait_for_unused()  # with the mocks still on: a late call from a thread must not reach AWS
         self.aws.__exit__(exc_type, *rest)
         self._stop_moto()
         try:
@@ -273,8 +281,23 @@ class Kit:
                 return str(mismatch(heads, req["headers"], "match.headers"))
         return "differs (json_exact or body)"
 
+    def _wait_for_unused(self) -> None:
+        """A stub still unused at the end may be waiting for a call from another thread (an audit message sent
+        after the function returned). Wait up to `settle` seconds for it; a test whose stubs are all used does
+        not wait at all."""
+        import time
+
+        end = time.monotonic() + self.settle
+        while self.aws.unused() + self.http.unused() and time.monotonic() < end:
+            self.log.wait_for_more(len(self.log.calls), end - time.monotonic())
+
     def _end_checks(self) -> None:
-        problems = [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
+        problems = [
+            f"an AWS call had no stub (in thread {thread}): {text}"
+            for thread, text in self.aws.errors
+            if thread != self._thread  # the test's own thread saw the error; another thread's died unseen
+        ]
+        problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
         problems += [
             f"no stub matched HTTP {r['method']} {r['path']} query={r['query']}" + self._paste(r)
             for r in self.http.unmatched

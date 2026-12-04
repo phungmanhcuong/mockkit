@@ -423,12 +423,16 @@ def _answer(
         + paste.text("aws", paste.aws_stub(service, op, request, model.input_shape, model.output_shape is not None))
     )
     others = sorted({f"{e['service']}.{e['operation']}" for m in active for e in m.entries} - {f"{service}.{op}"})
-    raise MockError(
+    text = (
         f"no stub for {service}.{op}\n  params: {request}\n"
         + ("stubs for this operation:\n" + "\n".join(near) if near else "no stub for this operation")
         + (f"\nother stubs: {', '.join(others)}" if others else "")
         + hint
     )
+    for m in active:  # kept for the end of the test: another thread, or code that catches every error, hides it
+        with m._lock:
+            m.errors.append((threading.current_thread().name, text))
+    raise MockError(text)
 
 
 def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> None:
@@ -481,6 +485,7 @@ class AwsMock:
         self.memory = Memory()
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
+        self.errors: list[tuple[str, str]] = []  # (thread, message) of every call no stub answered
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
         self._lock = threading.Lock()
         self.add(entries or [])

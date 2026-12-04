@@ -373,3 +373,108 @@ def test_calls_from_many_threads_get_unique_numbers():
             t.join()
         kit.verify("sqs.SendMessage", times=20)
     assert sorted(c.seq for c in kit.calls) == list(range(1, 21))
+
+
+# -- background threads -------------------------------------------------------------------------------------------
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_missing_stub_in_another_thread_fails_the_test():
+    """0.4.0: the thread died with MockError, pytest only warned, and the test passed."""
+    kit = Kit()
+    kit.load_doc({"aws": [{**GET, "lenient": True}]})
+    with pytest.raises(MockError) as err, kit:
+        worker = threading.Thread(target=lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"), name="audit")
+        worker.start()
+        worker.join()
+    assert "an AWS call had no stub (in thread audit)" in str(err.value)
+    assert "no stub for sqs.SendMessage" in str(err.value)
+
+
+def test_a_missing_stub_in_the_test_thread_is_left_to_the_test():
+    """The test's own thread sees the error (old tests catch it with pytest.raises on purpose)."""
+    with Kit():
+        with pytest.raises(MockError, match="no stub for sqs.SendMessage"):
+            sqs().send_message(QueueUrl=Q, MessageBody="{}")
+
+
+def test_the_end_check_waits_for_a_late_call_from_another_thread():
+    kit = Kit()
+    kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+    late = threading.Timer(0.3, lambda: sqs().send_message(QueueUrl=Q, MessageBody="{}"))
+    try:
+        with kit:
+            late.start()
+    finally:
+        late.cancel()  # if the wait did not happen, the call must not run after the mocks are gone
+        late.join()
+    assert [c.target for c in kit.calls] == ["sqs.SendMessage"]
+
+
+def test_a_test_whose_stubs_are_all_used_does_not_wait():
+    kit = Kit()
+    kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+    start = time.monotonic()
+    with kit:
+        sqs().send_message(QueueUrl=Q, MessageBody="{}")
+    assert time.monotonic() - start < 0.5
+
+
+def test_a_stub_that_is_never_used_fails_after_the_wait():
+    kit = Kit(settle=0.2)
+    kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+    start = time.monotonic()
+    with pytest.raises(MockError, match="unused stub"), kit:
+        pass
+    assert 0.2 <= time.monotonic() - start < 1
+
+
+def test_settle_0_does_not_wait():
+    kit = Kit(settle=0)
+    kit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+    start = time.monotonic()
+    with pytest.raises(MockError, match="unused stub"), kit:
+        pass
+    assert time.monotonic() - start < 0.2
+
+
+def test_the_plugin_fails_a_thread_without_a_stub_and_reads_mockkit_settle(pytester):
+    pytester.makeini("[pytest]\nmockkit_settle = 0.1\n")
+    pytester.makepyfile("""
+        import threading, time, boto3, pytest
+
+        R = "ap-southeast-1"
+        Q = f"https://sqs.{R}.amazonaws.com/123456789012/audit"
+        SENT = {"MessageId": "m-1", "MD5OfMessageBody": "x"}
+
+        TIMERS = []
+
+        @pytest.fixture(autouse=True)
+        def _cancel_timers():  # set up before mockkit, so it ends after it: no call outlives the mocks
+            yield
+            for t in TIMERS:
+                t.cancel()
+                t.join()
+
+        def send():
+            boto3.client("sqs", region_name=R).send_message(QueueUrl=Q, MessageBody="{}")
+
+        def later(seconds):
+            t = threading.Timer(seconds, send)
+            TIMERS.append(t)
+            t.start()
+
+        def test_thread_without_stub(mockkit):
+            t = threading.Thread(target=send)
+            t.start()
+            t.join()
+
+        def test_late_call_within_settle(mockkit):
+            mockkit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+            later(0.05)
+
+        def test_late_call_after_settle(mockkit):
+            mockkit.load_doc({"aws": [{"service": "sqs", "operation": "SendMessage", "response": SENT}]})
+            later(0.6)
+    """)
+    r = pytester.runpytest("-p", "no:cacheprovider", "-W", "ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    r.assert_outcomes(passed=3, errors=2)  # a teardown error is counted next to the passed call
+    r.stdout.fnmatch_lines(["*an AWS call had no stub (in thread Thread-*", "*unused stub inline#aws[[]0[]]*"])

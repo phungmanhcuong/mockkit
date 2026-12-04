@@ -26,6 +26,11 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="write the story scenarios (given/when/then) as a Markdown document, e.g. docs/stories.md",
     )
     parser.addini(
+        "mockkit_settle",
+        "seconds the end-of-test check waits for late calls (from other threads) while a stub is unused",
+        default="1.0",
+    )
+    parser.addini(
         "mockkit_mocks_dir", "folder, next to the test, that story stub names are looked up in", default="mocks"
     )
 
@@ -98,7 +103,15 @@ def mockkit(request: pytest.FixtureRequest) -> Iterator[Kit]:
     record = request.config.getoption("mockkit_record")
     if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):
         pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
-    kit = Kit(*files, base=Path(request.node.path).parent, record=record, strict=strict is not False, moto=moto)
+    settle = float(request.config.getini("mockkit_settle"))
+    kit = Kit(
+        *files,
+        base=Path(request.node.path).parent,
+        record=record,
+        strict=strict is not False,
+        moto=moto,
+        settle=settle,
+    )
     kit.__enter__()
     try:
         yield kit

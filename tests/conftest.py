@@ -5,6 +5,24 @@ import pytest
 pytest_plugins = ["pytester"]
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_real_aws():
+    """A call that gets past mockkit and moto (e.g. from a thread that outlived its test) must never reach AWS."""
+    import botocore.endpoint
+
+    real = botocore.endpoint.Endpoint._send
+    from urllib.parse import urlsplit
+
+    def refuse(self, request):
+        if urlsplit(request.url).hostname in ("127.0.0.1", "localhost", "::1"):  # a fake endpoint on this machine
+            return real(self, request)
+        raise AssertionError(f"mockkit's tests tried a real AWS call: {request.method} {request.url}")
+
+    botocore.endpoint.Endpoint._send = refuse
+    yield
+    botocore.endpoint.Endpoint._send = real
+
+
 @pytest.fixture(autouse=True)
 def _fake_aws(monkeypatch):
     """No real credentials or endpoints leak into the library's own tests."""
