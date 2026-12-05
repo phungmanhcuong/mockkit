@@ -18,6 +18,7 @@ import json
 import re
 import threading
 import weakref
+from collections.abc import Iterator
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -33,7 +34,6 @@ from botocore.hooks import first_non_none_response
 from botocore.model import OperationModel, ServiceModel, Shape
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
-from botocore.validate import ParamValidator
 
 from . import events, paste
 from .calllog import CallLog
@@ -107,7 +107,10 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     if t == "timestamp" and isinstance(value, bool):
         return str(value)  # botocore's validator would take True as epoch 1; a string makes it fail as it should
     if t == "timestamp" and isinstance(value, (str, int, float)):
-        return parse_timestamp(value)
+        try:
+            return parse_timestamp(value)
+        except (ValueError, OverflowError):
+            return value  # reported as a wrong type by the check that follows
     if t == "blob" and isinstance(value, str):
         return base64.b64decode(value, validate=True)
     if t == "blob" and isinstance(value, (dict, list)):  # JSON written inline, e.g. a Lambda Payload
@@ -311,21 +314,179 @@ def service_model(name: str) -> ServiceModel:
         raise MockError(f"unknown AWS service {name!r}" + (f"; did you mean {close}?" if close else "")) from None
 
 
-def wire_response(e: dict, model: OperationModel, body: dict) -> dict:
-    """Stub JSON -> parsed response, checked against the botocore output shape."""
+_NUMBER = {"integer": (int,), "long": (int,), "float": (float, Decimal, int), "double": (float, Decimal, int)}
+
+
+def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[str]:
+    """What is wrong with an answer: a wrong type or a field the service does not have. Nothing else.
+    botocore's own validator is written for requests: it also wants every required field and checks lengths and
+    ranges. Answers and requests share shapes, so real answers break those rules (Kinesis PutRecords answers
+    FailedRecordCount 0 where the model says min 1), and a test needs only the fields its code reads."""
+    t = shape.type_name
+
+    def wrong(valid: str) -> list[str]:
+        return [f"Invalid type for parameter {path}, value: {value!r}, type: {type(value)}, valid types: {valid}"]
+
+    if t == "structure":
+        if getattr(shape, "is_document_type", False):
+            try:
+                json.dumps(value)
+            except (TypeError, ValueError):
+                return wrong("JSON")
+            return []
+        if not isinstance(value, dict):
+            return wrong("<class 'dict'>")
+        out = []
+        if getattr(shape, "is_tagged_union", False) and len(value) > 1:
+            out.append(f"{path}: takes one key out of {sorted(shape.members)}, got {sorted(value)}")
+        for k, v in value.items():
+            if k not in shape.members:
+                out.append(f'Unknown parameter in {path}: "{k}", must be one of: {", ".join(shape.members)}')
+            else:
+                out += answer_problems(v, shape.members[k], f"{path}.{k}")
+        return out
+    if t == "list":
+        if not isinstance(value, (list, tuple)):
+            return wrong("<class 'list'>, <class 'tuple'>")
+        return [x for i, v in enumerate(value) for x in answer_problems(v, shape.member, f"{path}[{i}]")]
+    if t == "map":
+        if not isinstance(value, dict):
+            return wrong("<class 'dict'>")
+        out = [
+            f"Invalid type for parameter {path} (key: {k!r}), valid types: <class 'str'>"
+            for k in value
+            if not isinstance(k, str)
+        ]
+        return out + [x for k, v in value.items() for x in answer_problems(v, shape.value, f"{path}.{k}")]
+    if t == "string":
+        return [] if isinstance(value, str) else wrong("<class 'str'>")
+    if t in _NUMBER:
+        ok = isinstance(value, _NUMBER[t]) and not isinstance(value, bool)
+        return [] if ok else wrong(", ".join(str(x) for x in _NUMBER[t]))
+    if t == "boolean":
+        return [] if isinstance(value, bool) else wrong("<class 'bool'>")
+    if t == "timestamp":
+        if isinstance(value, datetime):
+            return []
+        try:
+            if isinstance(value, bool):
+                raise ValueError
+            parse_timestamp(value)
+        except (ValueError, TypeError, OverflowError):
+            return wrong("<class 'datetime.datetime'>, timestamp-string")
+        return []
+    if t == "blob":
+        ok = isinstance(value, (bytes, bytearray, str)) or hasattr(value, "read")
+        return [] if ok else wrong("<class 'bytes'>, <class 'bytearray'>, file-like object")
+    return []
+
+
+class StubEventStream:
+    """What the code gets for an event-stream field (Bedrock ConverseStream `stream`, S3 Select `Payload`).
+    As botocore's EventStream: read once, nothing after `close()`, and an event whose shape is an exception
+    raises EventStreamError when it is reached."""
+
+    def __init__(self, events: list, shape: Shape, operation: str):
+        self._left = iter(events)
+        self._shape, self._operation = shape, operation
+
+    def _next(self) -> Any:
+        from botocore.exceptions import EventStreamError
+
+        event = next(self._left)  # StopIteration ends the stream
+        ((name, body),) = event.items()
+        if self._shape.members[name].metadata.get("exception"):
+            self._left = iter(())
+            text = body.get("message", body.get("Message", "")) if isinstance(body, dict) else ""
+            raise EventStreamError({"Error": {"Code": name, "Message": str(text)}}, self._operation)
+        return event
+
+    def __iter__(self) -> Iterator[dict]:
+        while True:
+            try:
+                yield self._next()
+            except StopIteration:
+                return
+
+    def get_initial_response(self) -> Any:
+        from botocore.eventstream import NoInitialResponseError
+
+        raise NoInitialResponseError()
+
+    def close(self) -> None:
+        self._left = iter(())
+
+
+class AsyncStubEventStream(StubEventStream):
+    """For aiobotocore clients: `async for`; a plain `for` is refused, as aiobotocore's stream does."""
+
+    def __iter__(self) -> Iterator[dict]:
+        raise NotImplementedError("Use async-for instead")
+
+    def __aiter__(self) -> Any:
+        return self
+
+    async def __anext__(self) -> dict:
+        try:
+            event: dict = self._next()
+        except StopIteration:
+            raise StopAsyncIteration from None
+        return event
+
+    async def get_initial_response(self) -> Any:
+        return StubEventStream.get_initial_response(self)
+
+
+def _stream_member(model: OperationModel) -> str | None:
+    if model.output_shape is None:
+        return None
+    return next((k for k, m in model.output_shape.members.items() if m.serialization.get("eventstream")), None)
+
+
+# AWS always sends these, and boto3 reads them without a default (Table.batch_writer). Empty is the true answer
+# of a stub that names no left-over work; nothing else is ever added to an answer.
+_ALWAYS_SENT: dict[tuple[str, str], dict[str, Any]] = {
+    ("dynamodb", "BatchWriteItem"): {"UnprocessedItems": {}},
+    ("dynamodb", "BatchGetItem"): {"UnprocessedKeys": {}},
+}
+
+
+def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = False) -> dict:
+    """Stub JSON -> parsed response, checked against the botocore output shape (types and field names).
+    `body` is not changed."""
+    where = f"{model.service_model.service_name}.{model.name}"
     if model.output_shape is None:
         if body:
             raise MockError(f"{e['_src']}: {model.name} returns no body; remove `response`")
         return {}
+    plain = bool(e.get("plain"))
+    stream_name = _stream_member(model)
+    stream = None
+    if stream_name is not None and isinstance(body, dict) and stream_name in body:
+        es = model.output_shape.members[stream_name]
+        events = body[stream_name]
+        body = {k: v for k, v in body.items() if k != stream_name}
+        if not isinstance(events, list) or not all(isinstance(x, dict) and len(x) == 1 for x in events):
+            raise MockError(
+                f"{e['_src']}: `{stream_name}` of {where} is an event stream: write a list of events, each an "
+                f"object with one key out of {sorted(es.members)}"
+            )
+        wired = [to_wire(es, ev, plain) for ev in events]
+        bad = [x for i, w in enumerate(wired) for x in answer_problems(w, es, f"response.{stream_name}[{i}]")]
+        if bad:
+            raise MockError(f"{e['_src']}: response does not fit the botocore shape of {where}:\n" + "\n".join(bad))
+        stream = (AsyncStubEventStream if is_async else StubEventStream)(wired, es, model.name)
     streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
-    parsed = to_wire(model.output_shape, body, bool(e.get("plain")), streaming)
-    report = ParamValidator().validate(parsed, model.output_shape)
-    if report.has_errors():
-        raise MockError(
-            f"{e['_src']}: response does not fit the botocore shape of "
-            f"{model.service_model.service_name}.{model.name}:\n{report.generate_report()}"
-        )
-    return dict(parsed)
+    parsed = to_wire(model.output_shape, body, plain, streaming)
+    bad = answer_problems(parsed, model.output_shape)
+    if bad:
+        raise MockError(f"{e['_src']}: response does not fit the botocore shape of {where}:\n" + "\n".join(bad))
+    parsed = dict(parsed)
+    for k, v in _ALWAYS_SENT.get((model.service_model.service_name, model.name), {}).items():
+        parsed.setdefault(k, copy.deepcopy(v))
+    if stream is not None:
+        parsed[stream_name] = stream
+    return parsed
 
 
 def check_entry(e: dict) -> None:
@@ -391,6 +552,52 @@ def _async_patchers() -> list[Any]:
     return [mock.patch.object(AioBaseClient, "_make_api_call", wrapper)]
 
 
+def _waiter_config(kwargs: dict) -> dict:
+    """A waiter sleeps between tries (20 s for a DynamoDB table). A stubbed answer does not need the time: the
+    delay is 0 while a mock is active. A mock that records talks to real AWS, so then the delay stays. The delay
+    the caller gave is still checked, so a mistake there fails as it would without mockkit."""
+    with _STATE["lock"]:
+        active = list(_ACTIVE)
+    if not active or any(m.record for m in active):
+        return kwargs
+    config = dict(kwargs.get("WaiterConfig") or {})
+    given = config.get("Delay", 0)
+    if isinstance(given, bool) or not isinstance(given, (int, float)):
+        raise TypeError(f"WaiterConfig Delay must be a number of seconds, got {given!r}")
+    if given < 0:
+        raise ValueError(f"WaiterConfig Delay must not be negative, got {given!r}")
+    return {**kwargs, "WaiterConfig": {**config, "Delay": 0}}
+
+
+def _waiter_patchers() -> list[Any]:
+    from botocore.waiter import Waiter
+
+    original = Waiter.wait
+
+    def wait(self: Any, **kwargs: Any) -> Any:
+        return original(self, **_waiter_config(kwargs))
+
+    patchers = [mock.patch.object(Waiter, "wait", wait)]
+    try:
+        from aiobotocore.waiter import AIOWaiter
+    except ImportError:
+        return patchers
+    original_async = AIOWaiter.wait
+
+    async def wait_async(self: Any, **kwargs: Any) -> Any:
+        return await original_async(self, **_waiter_config(kwargs))
+
+    return [*patchers, mock.patch.object(AIOWaiter, "wait", wait_async)]
+
+
+def _is_async(client: Any) -> bool:
+    try:
+        from aiobotocore.client import AioBaseClient
+    except ImportError:
+        return False
+    return isinstance(client, AioBaseClient)
+
+
 def _attach(client: BaseClient) -> None:
     with _STATE["lock"]:
         if client in _STATE["clients"]:
@@ -432,7 +639,7 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
         if response is None:  # an outer record-mode mock takes the call, or moto
             return None
         if response[0].status_code < 300 or client is None:
-            return response
+            return _attempted(response, attempts)
         emitted = client.meta.events.emit(
             f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
             response=response,
@@ -447,8 +654,16 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
             return response
         retry = first_non_none_response(emitted)
         if retry is None or retry is False:
-            return response
+            return _attempted(response, attempts)
         attempts += 1
+
+
+def _attempted(response: Any, attempts: int) -> Any:
+    """`ResponseMetadata.RetryAttempts` as botocore reports it: the tries before this answer."""
+    meta = response[1].get("ResponseMetadata") if isinstance(response[1], dict) else None
+    if isinstance(meta, dict):
+        meta["RetryAttempts"] = attempts - 1
+    return response
 
 
 def _answer(
@@ -505,7 +720,7 @@ def _answer_one(
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
-            return m._build(hit, model, request)
+            return m._build(hit, model, request, _is_async(client))
     if any(service in m.moto for m in active):
         from . import moto_backend
 
@@ -521,6 +736,10 @@ def _answer_one(
         model.output_shape is not None,
         paste.field_names(model.output_shape),
     )
+    stream_name = _stream_member(model)
+    if stream_name is not None and model.output_shape is not None:
+        names = ", ".join(model.output_shape.members[stream_name].members)
+        stub["response"]["$todo"] += f"; `{stream_name}` is a list of events: {stream_name}[{{{names}}}]"
     with active[-1]._lock:
         active[-1].suggested.append(stub)  # for --mockkit-fill, also when a stub for this operation said no
     hint = "" if near else "\n" + paste.text("aws", stub)
@@ -626,6 +845,7 @@ class AwsMock:
 
                 patchers = [mock.patch.object(BaseClient, "_make_api_call", wrapper)]
                 patchers += _async_patchers()
+                patchers += _waiter_patchers()
                 for p in patchers:
                     p.start()
                 _STATE["patch"] = patchers
@@ -703,7 +923,7 @@ class AwsMock:
                 raise MockError(text) from err
             raise
 
-    def _build(self, e: dict, model: OperationModel, params: dict) -> tuple:
+    def _build(self, e: dict, model: OperationModel, params: dict, is_async: bool = False) -> tuple:
         plain = bool(e.get("plain"))
         if "error" in e:
             err = e["error"]
@@ -721,7 +941,7 @@ class AwsMock:
             body = self._call_answer(e, model, params)
         else:
             body = copy.deepcopy(e.get("response", {}))
-        parsed = wire_response(e, model, body)
+        parsed = wire_response(e, model, body, is_async)
         parsed["ResponseMetadata"] = _meta(200)
         return AWSResponse(None, 200, {}, None), parsed
 

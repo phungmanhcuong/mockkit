@@ -136,6 +136,7 @@ _FAKE = {
     "AWS_ACCESS_KEY_ID": "testing",
     "AWS_SECRET_ACCESS_KEY": "testing",
     "AWS_EC2_METADATA_DISABLED": "true",
+    "AWS_ACCOUNT_ID": "123456789012",  # AWS's documentation example account; account-id endpoints need one
     "AWS_CONFIG_FILE": os.devnull,  # a profile named in code (Session(profile_name=...)) is not found
     "AWS_SHARED_CREDENTIALS_FILE": os.devnull,
     "BOTO_CONFIG": os.devnull,  # the old boto config (~/.boto) is another place real keys can come from
@@ -230,8 +231,10 @@ _STORY = pytest.StashKey["Story"]()
 @pytest.fixture(autouse=True)
 def _mockkit_marker_activates(request: pytest.FixtureRequest) -> None:
     """A `mockkit` marker turns the mocks on even when the test does not take the `mockkit` fixture.
-    Without this, a forgotten fixture argument silently sends the calls to the real service."""
-    if request.node.get_closest_marker("mockkit") is not None and "mockkit" not in request.fixturenames:
+    Without this, a forgotten fixture argument silently sends the calls to the real service.
+    Also when the test does take it: this autouse fixture runs before the fixtures a test names, so in
+    `def test(app, mockkit)` the `app` fixture already runs with the mocks on."""
+    if request.node.get_closest_marker("mockkit") is not None:
         request.getfixturevalue("mockkit")
 
 

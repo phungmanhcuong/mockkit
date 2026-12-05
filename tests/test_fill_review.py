@@ -178,11 +178,12 @@ def test_offline_clears_more_credential_variables(proj, monkeypatch):
     proj.makeini("[pytest]\nmockkit_offline = true")
     proj.makepyfile(
         test_it="import os\ndef test_it():\n"
-        "    assert not [k for k in os.environ if k in ('AWS_ACCOUNT_ID', 'AWS_CREDENTIAL_EXPIRATION')"
+        "    assert not [k for k in os.environ if k == 'AWS_CREDENTIAL_EXPIRATION'"
         " or k.startswith('AWS_BEARER_TOKEN_')]\n"
+        "    assert os.environ['AWS_ACCOUNT_ID'] == '123456789012'  # 0.7: the real one is replaced by a fake one\n"
     )
     proj.runpytest_inprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=1)
-    assert os.environ["AWS_BEARER_TOKEN_SOMETHING"] == "real"
+    assert os.environ["AWS_BEARER_TOKEN_SOMETHING"] == "real" and os.environ["AWS_ACCOUNT_ID"] == "real"
 
 
 def test_offline_lets_a_dot_localhost_name_through(proj, monkeypatch):
