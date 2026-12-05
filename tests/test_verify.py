@@ -439,8 +439,9 @@ def test_the_plugin_fails_a_thread_without_a_stub_and_reads_mockkit_settle(pytes
 
         TIMERS = []
 
-        @pytest.fixture(autouse=True)
-        def _cancel_timers():  # set up before mockkit, so it ends after it: no call outlives the mocks
+        @pytest.fixture(autouse=True, scope="module")
+        def _cancel_timers():  # module scope: it ends after mockkit (0.7 starts the mocks before every
+            # function-scoped fixture), so no call outlives the mocks
             yield
             for t in TIMERS:
                 t.cancel()

@@ -176,6 +176,7 @@ def pytest_configure(config: pytest.Config) -> None:
         'environment variables ("{url}" = the HTTP server)',
     )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
+    config.addinivalue_line("markers", "no_mockkit: with ini mockkit_auto, leave this test without the mocks")
     if config.getoption("mockkit_fill") and config.getoption("mockkit_record"):
         raise pytest.UsageError("--mockkit-fill and --mockkit-record both write the mock file: use one at a time")
     out = config.getoption("mockkit_stories")
@@ -243,8 +244,7 @@ def _mockkit_marker_activates(request: pytest.FixtureRequest) -> None:
     Without this, a forgotten fixture argument silently sends the calls to the real service.
     Also when the test does take it: this autouse fixture runs before the fixtures a test names, so in
     `def test(app, mockkit)` the `app` fixture already runs with the mocks on."""
-    marked = request.node.get_closest_marker("mockkit") is not None
-    if marked or (request.config.getini("mockkit_auto") and isinstance(request.node, pytest.Function)):
+    if _mocks_on(request.node):
         request.getfixturevalue("mockkit")
 
 
@@ -284,13 +284,9 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         fill=fill,
         apply_env=False,  # through monkeypatch below
     )
-    try:
-        for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
-            monkeypatch.setenv(k, v)
-        kit.__enter__()
-    except BaseException:
-        monkeypatch.undo()
-        raise
+    for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
+        monkeypatch.setenv(k, v)
+    kit.__enter__()
     try:
         for k, v in kit.environment(env, "after").items():
             monkeypatch.setenv(k, v)
@@ -333,12 +329,19 @@ def pytest_deselected(items: list[pytest.Item]) -> None:
         item.config.stash.setdefault(_DESELECTED, set()).add(getattr(item, "path", None))
 
 
+def _mocks_on(item: Any) -> bool:
+    """Are the mocks on for this test? With a `mockkit` marker, with the `mockkit` fixture among its arguments
+    (or those of its fixtures), or with ini `mockkit_auto` unless the test is marked `no_mockkit`."""
+    if item.get_closest_marker("mockkit") is not None or "mockkit" in getattr(item, "fixturenames", ()):
+        return True
+    auto = item.config.getini("mockkit_auto") and isinstance(item, pytest.Function)
+    return bool(auto) and item.get_closest_marker("no_mockkit") is None
+
+
 def _uses_own_file(item: Any) -> bool:
     """Does this test load the file found by its name? Only when the mocks are on for it and no marker names a
     file. Otherwise that file would sit there unused."""
-    markers = list(item.iter_markers("mockkit"))
-    on = bool(markers) or item.config.getini("mockkit_auto") or "mockkit" in getattr(item, "fixturenames", ())
-    return bool(on) and not any(m.args for m in markers)
+    return _mocks_on(item) and not any(m.args for m in item.iter_markers("mockkit"))
 
 
 def _content_files(mock_file: Path) -> set[Path]:
@@ -381,10 +384,9 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
         if getattr(item, "path", None) != request.node.path:
             continue
         own = own_file(item)
-        if own is not None:
+        if own is not None and _uses_own_file(item):
             names.append(own.name)
-            if _uses_own_file(item):
-                used.add(own.resolve())
+            used.add(own.resolve())
         for m in item.iter_markers("mockkit"):
             used |= {(path.parent / str(f)).resolve() for f in m.args if isinstance(f, (str, Path))}
     for f in list(used):
@@ -395,7 +397,8 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
     if orphans:  # so an xfail mark or a rerun of the first test cannot hide it
         raise MockError(
             f"{folder}: no test in {path.name} uses {orphans}. A mock file is found by its test's name "
-            f"({', '.join(dict.fromkeys(sorted(names)))}); rename the file, name it in a marker, or delete it"
+            f"({', '.join(dict.fromkeys(sorted(names))) or 'here: none'}); rename the file, name it in a marker, "
+            f"or delete it"
         )
 
 

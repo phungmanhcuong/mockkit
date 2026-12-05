@@ -90,6 +90,13 @@ class AnyOrder(list):
 def same(expected: Any, actual: Any) -> bool:
     """Exact comparison: the same keys, the same length, the same values. Where the file uses a match operator
     ($regex, $exists, $json, $unordered) that operator decides, for ids and times that change on every run."""
+    if isinstance(expected, dict) and set(expected) == {"$unordered"} and isinstance(expected["$unordered"], list):
+        return isinstance(actual, list) and same_items(expected["$unordered"], list(actual))
+    if isinstance(expected, dict) and set(expected) == {"$json"}:
+        try:
+            return isinstance(actual, str) and same(expected["$json"], json.loads(actual))
+        except ValueError:
+            return False
     if isinstance(expected, dict) and set(expected) in OPERATORS:
         return matches(expected, actual)
     if isinstance(expected, dict):
@@ -112,23 +119,21 @@ def same_items(expected: list, actual: list) -> bool:
     """The same things in any order: every expected item paired with its own actual item."""
     if len(expected) != len(actual):
         return False
-    left = list(actual)
+    fits = [[j for j, item in enumerate(actual) if same(want, item)] for want in expected]
+    owner: dict[int, int] = {}  # actual item -> the expected item it is paired with
 
-    def pair(i: int) -> bool:
-        if i == len(expected):
-            return True
-        for j, item in enumerate(left):
-            if item is not _TAKEN and same(expected[i], item):
-                left[j] = _TAKEN
-                if pair(i + 1):
+    def place(i: int, seen: set[int]) -> bool:
+        """Give expected item i an actual item, moving an earlier pair aside when that frees one (so the time
+        stays small even when many items are equal)."""
+        for j in fits[i]:
+            if j not in seen:
+                seen.add(j)
+                if j not in owner or place(owner[j], seen):
+                    owner[j] = i
                     return True
-                left[j] = item
         return False
 
-    return pair(0)
-
-
-_TAKEN: Any = object()
+    return all(place(i, set()) for i in range(len(expected)))
 
 
 class Scene:
@@ -179,12 +184,17 @@ class Scene:
             _only(want, list, f"{name}: expect.tables.{t}", "the list of items the table must hold")
             for item in want:
                 _only(item, dict, f"{name}: expect.tables.{t}: an item", "an object")
+        held: dict[str, dict[str, bytes]] = {}
         for b, want in checks["buckets"].items():
             _only(want, dict, f"{name}: expect.buckets.{b}", "an object of keys to content")
-            checks["buckets"][b] = {k: _body(v, folder, f"{name}: expect.buckets.{b}.{k}") for k, v in want.items()}
+            held[b] = {k: _body(v, folder, f"{name}: expect.buckets.{b}.{k}") for k, v in want.items()}
+        checks["buckets"] = held  # a new object: the document itself is not changed
         for target, n in checks["calls"].items():
             if isinstance(n, bool) or not isinstance(n, int) or n < 0:
                 raise MockError(f"{name}: expect.calls.{target} must be a count (0 = never); got {n!r}")
+            from .calllog import parse_target
+
+            parse_target(target)  # a misspelled service or operation: an error now, not a 0 that always holds
         twice = (
             [f"table {n}" for n in tables if n in self.tables]
             + [f"queue {n}" for n in queues if n in self.queues or queues.count(n) > 1]
@@ -371,10 +381,10 @@ def _show(v: Any) -> str:
 
 
 def _show_objects(objects: dict[str, bytes]) -> str:
-    def text(b: bytes) -> str:
+    def text(b: bytes) -> Any:
         try:
             return b.decode()
         except UnicodeDecodeError:
-            return f"<{len(b)} bytes>"
+            return {"$b64": base64.b64encode(b).decode()}
 
     return _show({k: text(v) for k, v in objects.items()})

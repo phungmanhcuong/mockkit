@@ -15,7 +15,8 @@ that data instead ([guide](docs/auto.md)).
   streams. Write the stream as a list of events. An event that is an error is raised when the code reaches it.
 - The mock file is found by the test's name when the marker names none: `mocks/<test file>/<test>.json`. A JSON
   file there that no test uses is an error, so a misspelled name cannot go unnoticed.
-- ini `mockkit_auto = true`: the mocks are on for every test, marker or not.
+- ini `mockkit_auto = true`: the mocks are on for every test, marker or not. `@pytest.mark.no_mockkit` leaves one
+  test, class or module out.
 - Mock file sections `env`, `resources` (moto tables, queues, topics and buckets, with their first content) and
   `expect` (what queues, tables and buckets hold at the end, and how often calls happened).
 - `docs/services.md`, written by the test that walks all services, and 46 tests of what people use on 37 common
@@ -34,7 +35,9 @@ that data instead ([guide](docs/auto.md)).
 
 ### Fixed
 - In `def test(app, mockkit)`, the `app` fixture ran before the mocks were on, so an AWS call in it was not
-  mocked. The mocks now start before any fixture the test names.
+  mocked. The mocks now start before any function-scoped fixture of the test, also when the test takes the
+  `mockkit` fixture without a marker. Such a fixture therefore ends before the end-of-test wait: one that must
+  outlive the mocks (to stop a timer thread) needs module scope.
 
 ## [0.6.0] - 2026-12-04
 

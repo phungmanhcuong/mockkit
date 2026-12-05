@@ -85,6 +85,7 @@ fails with the first difference for each candidate stub.
 |---|---|
 | `@pytest.mark.mockkit` with no file | The test's own file is used when it exists: `mocks/<test file>/<test>.json` next to the test file (`<Class>__<test>.json` for a method). A JSON file in that folder that no test uses is an error ([start and end](auto.md)) |
 | ini `mockkit_auto` | `true`: the mocks are on for every test, marker or not. A test with no file has no stubs |
+| `@pytest.mark.no_mockkit` | With `mockkit_auto`: leave this test, class or module without the mocks |
 | ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)` |

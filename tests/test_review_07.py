@@ -265,3 +265,130 @@ def test_r3_recording_a_new_test_writes_its_own_file_but_not_an_empty_one(tmp_pa
     with Kit("mocks/t/test_new.json", base=tmp_path, record=True, fill=False):
         pass
     assert not (tmp_path / "mocks/t/test_new.json").exists(), "nothing was recorded: no empty file"
+
+
+# -- R4 ----------------------------------------------------------------------------------------------------------
+def test_r4_an_answer_for_an_operation_without_one_must_be_left_out():
+    for bad in ([], "", 0, False, {"a": 1}):
+        with pytest.raises(MockError, match="returns no body"):
+            AwsMock([{"service": "sqs", "operation": "DeleteMessage", "response": bad}])
+    AwsMock([{"service": "sqs", "operation": "DeleteMessage", "response": {}}])
+
+
+def test_r4_a_fixture_named_before_mockkit_is_mocked_without_a_marker_too(proj):
+    test = """
+import boto3, pytest
+
+@pytest.fixture
+def app():
+    try:
+        return boto3.client("sqs").list_queues()
+    except Exception as e:
+        return type(e).__name__
+
+def test_x(app, mockkit):
+    assert app == "MockError"  # no stub: mockkit took the call. In 0.6 it went out (the offline guard refused it)
+"""
+    proj(test, ini="mockkit_offline = true").assert_outcomes(passed=1)
+
+
+def test_r4_a_failed_start_does_not_undo_what_another_fixture_patched(proj):
+    test = """
+import os, pytest
+
+@pytest.fixture
+def db(monkeypatch):
+    monkeypatch.setenv("DB_URL", "memory")
+    yield
+    assert os.environ.get("DB_URL") == "memory", "undone before this fixture ended"
+
+def test_x(db, mockkit):
+    pass
+"""
+    res = proj(test, {"mocks/test_orders/test_x.json": "{not json"}, ini="mockkit_offline = true")
+    assert "undone before this fixture ended" not in text(res)
+    res.assert_outcomes(errors=1)
+
+
+def test_r4_the_unused_file_message_names_only_files_that_would_be_used(proj):
+    test = """
+import pytest
+
+@pytest.mark.mockkit
+def test_a():
+    pass
+
+@pytest.mark.mockkit("mocks/shared.json")
+def test_b():
+    pass
+"""
+    res = proj(test, {"mocks/shared.json": LIST, "mocks/test_orders/typo.json": LIST}, ini="mockkit_offline = true")
+    line = next(x for x in text(res).splitlines() if "no test in test_orders.py uses" in x)
+    assert "test_a.json" in line and "test_b.json" not in line
+
+
+def test_r4_comparing_many_equal_messages_is_fast():
+    from mockkit.scene import same_items
+
+    want = [{"type": "ping"}] * 40 + [{"type": "stop"}]
+    start = time.monotonic()
+    assert not same_items(want, [{"type": "ping"}] * 40 + [{"type": "other"}])
+    assert same_items(want, [{"type": "stop"}] + [{"type": "ping"}] * 40)
+    assert same_items([{"a": {"$regex": "."}}, {"a": "x"}], [{"a": "x"}, {"a": "y"}])  # needs the right pairing
+    assert time.monotonic() - start < 2
+
+
+def test_r4_match_operators_inside_expect_know_sets_and_exact_numbers(tmp_path, region):
+    from decimal import Decimal
+
+    rows = {"$unordered": [{"tags": ["b", "a"], "price": 19.99}, {"tags": ["c"], "price": 1}]}
+    doc = {"resources": {"tables": {"t": []}}, "expect": {"tables": {"t": [{"pk": "1", "rows": rows}]}}}
+    item = {"pk": "1", "rows": [{"tags": {"c"}, "price": 1}, {"tags": {"a", "b"}, "price": Decimal("19.99")}]}
+    with kit_for(tmp_path, doc):
+        boto3.resource("dynamodb").Table("t").put_item(Item=item)
+    rows["$unordered"][0]["price"] = 19.98
+    with pytest.raises(MockError, match="expect.tables.t"), kit_for(tmp_path, doc, settle=0):
+        boto3.resource("dynamodb").Table("t").put_item(Item=item)
+
+
+def test_r4_two_binary_objects_of_the_same_length_look_different_in_the_message(tmp_path, region):
+    doc = {
+        "resources": {"buckets": {"bin-bkt": {"a.bin": {"$b64": "gAE="}}}},
+        "expect": {"buckets": {"bin-bkt": {"a.bin": {"$b64": "gAI="}}}},
+    }
+    with pytest.raises(MockError) as e, kit_for(tmp_path, doc, settle=0):
+        pass
+    assert "gAE=" in str(e.value) and "gAI=" in str(e.value)
+
+
+def test_r4_a_misspelled_call_in_expect_is_an_error_when_the_file_is_loaded(tmp_path):
+    for bad, needle in (("sqs.send_message", "service.Operation"), ("sqs.SendMesage", "did you mean")):
+        with pytest.raises(MockError, match=needle):
+            kit_for(tmp_path, {"expect": {"calls": {bad: 0}}})
+
+
+def test_r4_one_test_can_opt_out_of_mockkit_auto(proj):
+    test = """
+import os, pytest
+from botocore.model import ServiceModel
+
+@pytest.mark.no_mockkit
+def test_real_thing(request):
+    assert "mockkit" not in request.fixturenames and "A" not in os.environ
+
+def test_mocked():
+    assert os.environ["A"] == "1"
+"""
+    files = {"mocks/test_orders/test_mocked.json": {"env": {"A": "1"}}}
+    proj(test, files, args=("--strict-markers",)).assert_outcomes(passed=2)
+    files["mocks/test_orders/test_real_thing.json"] = {"env": {"A": "1"}}
+    assert "uses ['test_real_thing.json']" in text(proj(test, files))
+
+
+def test_r4_an_empty_bucket_can_be_declared_and_checked(tmp_path, region):
+    doc = {
+        "resources": {"buckets": {"out-bkt": {}}},
+        "expect": {"buckets": {"out-bkt": {"a.txt": "done"}}},
+    }
+    with kit_for(tmp_path, doc):
+        boto3.client("s3").put_object(Bucket="out-bkt", Key="a.txt", Body=b"done")

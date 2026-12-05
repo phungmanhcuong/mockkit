@@ -28,13 +28,17 @@ You can use each one without the others.
 To try it, copy the folder [examples/auto](../examples/auto) and run:
 
 ```bash
+cd auto        # the copied folder: pytest reads the pytest.ini in the folder it is run from
 pip install "mockkit[moto] @ git+https://github.com/phungmanhcuong/mockkit"
 pytest
 ```
 
+moto is a library that imitates AWS services in memory, so a table or a queue keeps what your code puts into it.
+
 ## 1. The mock file is found by the test's name
 
-When the marker names no file, mockkit looks next to the test file:
+The marker is `@pytest.mark.mockkit(...)`, the line that turns the mocks on for a test. When it names no file,
+mockkit looks next to the test file:
 
 ```text
 test_orders.py
@@ -52,7 +56,8 @@ mocks/
 
 - One file for all parameter sets fits only when they make the same calls and end the same way. If they do not,
   write separate tests.
-- A file you name in the marker is used instead: `@pytest.mark.mockkit("mocks/shared.json")`.
+- A file you name in the marker is used instead: `@pytest.mark.mockkit("mocks/shared.json")`. The path is
+  relative to the test file.
 - `pytest --mockkit-fill` creates the file in this place and writes the stubs into it
   ([setting up a test quickly](setup.md)). A stub is a saved answer for one call your code makes.
 - The folder name `mocks` can be changed with `mockkit_mocks_dir` in `pytest.ini`.
@@ -80,7 +85,10 @@ AWS call ([setup](setup.md#1-one-setting-instead-of-a-setup-file)). The second l
 - A test that has no file has no stubs. If its code calls AWS, the call fails with "no stub for ...". A test
   that calls nothing is not affected.
 
-Without this setting, put `@pytest.mark.mockkit` on the tests that need mocks. The file is found the same way.
+To leave one test without the mocks, mark it `@pytest.mark.no_mockkit` (it also works on a class, or for a whole
+file with `pytestmark = pytest.mark.no_mockkit`). `mockkit_offline` still refuses real AWS calls for it.
+
+Without `mockkit_auto`, put `@pytest.mark.mockkit` on the tests that need mocks. The file is found the same way.
 
 ## 3. The mock file sets the test up and checks it at the end
 
@@ -124,6 +132,8 @@ services by what it declares.
 - A `{queue...}` or `{topic...}` name that `resources` does not have is an error. Other braces are kept as they
   are, so a value may hold JSON.
 - The old values come back after the test.
+- The values are set when the test starts. Code that reads a variable at the top of a module, when the file is
+  imported, does not see them: see [setting up a test quickly](setup.md#2-write-the-test).
 
 ### `resources`
 
@@ -136,6 +146,7 @@ services by what it declares.
 | `buckets` | `"labels": {"o-1.txt": "LBL-1"}` | Key to text |
 | | `"files": {"logo.png": {"file": "logo.png"}}` | A file next to the mock file |
 | | `"files": {"raw": {"$b64": "AAH/"}}` | Bytes as base64 |
+| | `"out": {}` | An empty bucket |
 
 These are made before your test starts, and they are gone when it ends. Making them is not counted as a call of
 your test.
@@ -157,7 +168,7 @@ expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]
 | `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A body that is a JSON object or list is compared as JSON; any other body as text (`"42"`) |
 | `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order. A DynamoDB set is written as a list, in any order |
 | `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content |
-| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. This is also how to check a topic: `"sns.Publish": 1` |
+| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the service and the AWS operation (`sqs.SendMessage`, not `send_message`); a misspelled name is an error. This is also how to check a topic: `"sns.Publish": 1` |
 
 The checks are exact: one message too many, or one field too many, fails. For a value that changes on every run,
 use a match operator from the [reference](reference.md#matching), such as `{"$regex": "^o-"}` or

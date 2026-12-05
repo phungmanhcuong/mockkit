@@ -109,7 +109,7 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     if t == "timestamp" and isinstance(value, (str, int, float)):
         try:
             return parse_timestamp(value)
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError, OSError):
             return value  # reported as a wrong type by the check that follows
     if t == "blob" and isinstance(value, str):
         try:
@@ -375,7 +375,7 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
             if isinstance(value, bool):
                 raise ValueError
             parse_timestamp(value)
-        except (ValueError, TypeError, OverflowError):
+        except (ValueError, TypeError, OverflowError, OSError):  # OSError: Windows, a number out of range
             return wrong("<class 'datetime.datetime'>, timestamp-string")
         return []
     if t == "blob":
@@ -461,7 +461,7 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
     `body` is not changed."""
     where = f"{model.service_model.service_name}.{model.name}"
     if model.output_shape is None:
-        if body:
+        if body not in ({}, None) or isinstance(body, bool):
             raise MockError(f"{e['_src']}: {model.name} returns no body; remove `response`")
         return {}
     plain = bool(e.get("plain"))
