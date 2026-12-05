@@ -74,13 +74,17 @@ def plain(v: Any) -> Any:
     if isinstance(v, dict):
         return {k: plain(x) for k, x in v.items()}
     if isinstance(v, (set, frozenset)):
-        return sorted((plain(x) for x in v), key=repr)
+        return AnyOrder(plain(x) for x in v)
     if isinstance(v, (list, tuple)):
         return [plain(x) for x in v]
     if isinstance(v, (bytes, bytearray)) or hasattr(v, "value") and isinstance(getattr(v, "value", None), bytes):
         raw = bytes(v) if isinstance(v, (bytes, bytearray)) else v.value
         return {"$b64": base64.b64encode(raw).decode()}
     return _number(v)
+
+
+class AnyOrder(list):
+    """A DynamoDB set: it has no order, so the file's list may give its values in any order."""
 
 
 def same(expected: Any, actual: Any) -> bool:
@@ -95,6 +99,8 @@ def same(expected: Any, actual: Any) -> bool:
         if set(expected) - absent != set(actual):
             return False
         return all(same(v, actual[k]) for k, v in expected.items() if k not in absent)
+    if isinstance(expected, list) and isinstance(actual, AnyOrder):
+        return same_items(expected, list(actual))
     if isinstance(expected, list):
         return isinstance(actual, list) and len(expected) == len(actual) and all(map(same, expected, actual))
     if isinstance(expected, bool) or isinstance(actual, bool):
@@ -135,7 +141,7 @@ class Scene:
         self.expect: dict[str, dict] = {k: {} for k in EXPECT}
         self.names: dict[str, str] = {}  # "queue.ship" -> its URL, "topic.x" -> its ARN, once created
         self.checked = False  # the end checks ran (once, also when the plugin ran them before the mocks stop)
-        self._read: dict[str, list] = {}  # messages already taken from each queue by an earlier look
+        self._read: dict[str, list] = {}  # only when moto cannot be looked into: messages taken out so far
 
     # -- loading -------------------------------------------------------------------------------------------
     def add(self, doc: dict, name: str, folder: Path) -> None:
@@ -280,8 +286,7 @@ class Scene:
 
             with moto_backend.setup():
                 for q, want in self.expect["queues"].items():
-                    got = self._read.setdefault(q, [])  # reading takes a message out: keep what was read
-                    got += self._messages(boto3.client("sqs"), self.names[f"queue.{q}"])
+                    got = self._messages(boto3.client("sqs"), q, self.names[f"queue.{q}"])
                     ok = same(want, got) if q.endswith(".fifo") else same_items(want, got)
                     if not ok:
                         order = "in this order" if q.endswith(".fifo") else "in any order"
@@ -306,22 +311,26 @@ class Scene:
                 out.append(f"expect.calls: {str(e).strip()}")
         return out
 
-    @staticmethod
-    def _messages(sqs: Any, url: str) -> list:
-        """Every message that can be received now. Each is deleted once read, so the loop ends whatever the
-        queue's visibility timeout is. A message the code received and did not delete is not visible."""
-        out: list = []
-        while len(out) < MAX_MESSAGES:
-            batch = sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10, WaitTimeSeconds=0).get("Messages", [])
-            if not batch:
-                break
-            for m in batch:
-                try:
-                    out.append(json.loads(m["Body"]))
-                except ValueError:
-                    out.append(m["Body"])
-                sqs.delete_message(QueueUrl=url, ReceiptHandle=m["ReceiptHandle"])
-        return out
+    def _messages(self, sqs: Any, name: str, url: str) -> list:
+        """Every message the queue holds, oldest first: also one that was received and not deleted, and one that
+        is delayed. They are read from moto's own list, so nothing is taken out of the queue and a worker thread
+        that still reads it is not disturbed."""
+        try:
+            from moto.core.models import DEFAULT_ACCOUNT_ID
+            from moto.sqs.models import sqs_backends
+
+            held = sqs_backends[DEFAULT_ACCOUNT_ID][sqs.meta.region_name].queues[name]._messages
+            return [_message(m.body) for m in list(held)]
+        except (ImportError, KeyError, AttributeError):  # another moto: read the queue as a client would
+            got = self._read.setdefault(name, [])
+            while len(got) < MAX_MESSAGES:
+                batch = sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10).get("Messages", [])
+                if not batch:
+                    break
+                for m in batch:
+                    got.append(_message(m["Body"]))
+                    sqs.delete_message(QueueUrl=url, ReceiptHandle=m["ReceiptHandle"])
+            return got
 
     @staticmethod
     def _items(table: Any) -> list:
@@ -341,6 +350,20 @@ class Scene:
             for o in page.get("Contents", []):
                 out[o["Key"]] = s3.get_object(Bucket=bucket, Key=o["Key"])["Body"].read()
         return out
+
+
+def _message(body: str) -> Any:
+    """A body that holds a JSON object or list is compared as JSON; any other body as the text it is ("42")."""
+    if body[:1] in ("{", "["):
+        try:
+            return json.loads(body, parse_constant=_no_constant)
+        except ValueError:
+            pass
+    return body
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(name)  # NaN, Infinity: not JSON
 
 
 def _show(v: Any) -> str:

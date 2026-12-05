@@ -25,6 +25,13 @@ shows the three things that make it work:
 
 You can use each one without the others.
 
+To try it, copy the folder [examples/auto](../examples/auto) and run:
+
+```bash
+pip install "mockkit[moto] @ git+https://github.com/phungmanhcuong/mockkit"
+pytest
+```
+
 ## 1. The mock file is found by the test's name
 
 When the marker names no file, mockkit looks next to the test file:
@@ -41,18 +48,20 @@ mocks/
 |---|---|
 | `def test_ship()` in `test_orders.py` | `mocks/test_orders/test_ship.json` |
 | `def test_ship(self)` in `class TestOrders` | `mocks/test_orders/TestOrders__test_ship.json` |
-| A parametrized test | One file for all its parameter sets |
+| `test_ship[paid]`, `test_ship[new]` (a parametrized test) | `mocks/test_orders/test_ship.json` for all its parameter sets |
 
-- A file you name in the marker still wins: `@pytest.mark.mockkit("mocks/shared.json")`.
+- One file for all parameter sets fits only when they make the same calls and end the same way. If they do not,
+  write separate tests.
+- A file you name in the marker is used instead: `@pytest.mark.mockkit("mocks/shared.json")`.
 - `pytest --mockkit-fill` creates the file in this place and writes the stubs into it
-  ([setting up a test quickly](setup.md)).
+  ([setting up a test quickly](setup.md)). A stub is a saved answer for one call your code makes.
 - The folder name `mocks` can be changed with `mockkit_mocks_dir` in `pytest.ini`.
 
 > [!WARNING]
 > A file with a misspelled name would never be used, and the test would run without its stubs and checks. So
 > mockkit refuses it: a JSON file in `mocks/test_orders/` that no test in `test_orders.py` uses is an error. The
 > message lists the names it expected. The check is skipped when you run only some of the tests (`-k`, `-m`, or a
-> test id).
+> test id). A file that a mock file uses as bucket content (`{"file": "payload.json"}`) is not counted.
 
 ## 2. One setting turns the mocks on for every test
 
@@ -63,7 +72,9 @@ mockkit_offline = true
 mockkit_auto = true
 ```
 
-With `mockkit_auto = true` every test runs with the mocks on, marker or not.
+The first line is not new: `mockkit_offline` gives every test fake AWS keys and a region, and refuses any real
+AWS call ([setup](setup.md#1-one-setting-instead-of-a-setup-file)). The second line is the new one. With
+`mockkit_auto = true` every test runs with the mocks on, marker or not.
 
 - A test that has a file uses it.
 - A test that has no file has no stubs. If its code calls AWS, the call fails with "no stub for ...". A test
@@ -118,7 +129,7 @@ services by what it declares.
 
 | Kind | You write | Notes |
 |---|---|---|
-| `tables` | `"orders": [{"pk": "o-1"}]` | A list of items. The key is `pk` |
+| `tables` | `"orders": [{"pk": "o-1"}]` | A list of items. The key is `pk`. `[]` makes an empty table |
 | | `"prices": {"key": "sku", "sort": "day", "items": [...]}` | Your own key names, and a sort key |
 | `queues` | `["ship", "jobs.fifo"]` | A name that ends in `.fifo` makes a FIFO queue |
 | `topics` | `["news"]` | |
@@ -143,17 +154,17 @@ expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]
 
 | Check | You write | It holds when |
 |---|---|---|
-| `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A JSON body is compared as JSON |
-| `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order |
+| `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A body that is a JSON object or list is compared as JSON; any other body as text (`"42"`) |
+| `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order. A DynamoDB set is written as a list, in any order |
 | `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content |
-| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never |
+| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. This is also how to check a topic: `"sns.Publish": 1` |
 
 The checks are exact: one message too many, or one field too many, fails. For a value that changes on every run,
 use a match operator from the [reference](reference.md#matching), such as `{"$regex": "^o-"}` or
 `{"$exists": true}`.
 
 `queues`, `tables` and `buckets` look into moto, so each name must be in `resources`. `calls` works for stubbed
-calls too:
+calls too. In the next file, `"plain": true` lets you write DynamoDB values as plain JSON:
 
 <!-- file: examples/auto/mocks/test_orders/test_unpaid_order_is_skipped.json -->
 ```json
@@ -173,10 +184,11 @@ calls too:
 ```
 
 > [!NOTE]
-> - A message that your code received and did not delete is not in the queue, so `expect.queues` does not see it.
-> - Checking a queue takes its messages out. This is fine at the end of a test.
+> - `expect.queues` sees every message the queue holds. A message that your code received and did not delete
+>   is still in the queue, so it counts. So does a delayed message.
+> - Looking at a queue does not take anything out of it.
 > - If a check does not hold yet, mockkit waits up to `mockkit_settle` seconds (default 1) for a call from
->   another thread, then looks again. A test whose checks hold does not wait.
+>   another thread, and looks again after each new call. A test whose checks hold does not wait.
 > - `calls` with `0` is checked when the test body ends. A call that a thread makes later is not seen by it; use
 >   `mockkit.verify(..., times=0, after=1)` in the test for that ([Mockito guide](mockito.md)).
 
@@ -189,8 +201,8 @@ calls too:
 | `expect` names a queue that `resources` does not have | Error before the test starts |
 | `{queue.shpi}` in `env` | Error before the test starts |
 | The test body fails | The test fails with its own error; `expect` is not run on top of it |
-| `--mockkit-fill` or `--mockkit-record` writes the file | `env`, `resources` and `expect` are kept as they are |
-| `--mockkit-record` on a file with `resources` | Refused: a recording holds real answers, not moto's |
+| `--mockkit-fill` writes the file | `env`, `resources` and `expect` are kept as they are |
+| `--mockkit-record` writes the file | `env` and `expect` are kept. A file with `resources` is refused: a recording holds real answers, not moto's |
 
 ## How much it saves
 

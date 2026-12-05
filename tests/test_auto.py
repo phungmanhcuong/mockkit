@@ -344,7 +344,7 @@ def test_many():
     doc = {
         "env": {"Q": "{queue.q}"},
         "resources": {"queues": ["q"]},
-        "expect": {"queues": {"q": [*range(25), "late"]}, "calls": {"sqs.SendMessage": 26}},
+        "expect": {"queues": {"q": [*map(str, range(25)), "late"]}, "calls": {"sqs.SendMessage": 26}},
     }
     proj(
         test, {"mocks/test_orders/test_many.json": doc}, ini="mockkit_auto = true\nmockkit_offline = true"

@@ -112,7 +112,10 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
         except (ValueError, OverflowError):
             return value  # reported as a wrong type by the check that follows
     if t == "blob" and isinstance(value, str):
-        return base64.b64decode(value, validate=True)
+        try:
+            return base64.b64decode(value, validate=True)
+        except ValueError:
+            return value  # reported by the check that follows
     if t == "blob" and isinstance(value, (dict, list)):  # JSON written inline, e.g. a Lambda Payload
         return json.dumps(value).encode()
     return value
@@ -330,7 +333,7 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
     if t == "structure":
         if getattr(shape, "is_document_type", False):
             try:
-                json.dumps(value)
+                json.dumps(value, allow_nan=False)  # NaN and Infinity are not JSON
             except (TypeError, ValueError):
                 return wrong("JSON")
             return []
@@ -376,8 +379,10 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
             return wrong("<class 'datetime.datetime'>, timestamp-string")
         return []
     if t == "blob":
-        ok = isinstance(value, (bytes, bytearray, str)) or hasattr(value, "read")
-        return [] if ok else wrong("<class 'bytes'>, <class 'bytearray'>, file-like object")
+        if isinstance(value, str):  # to_wire could not decode it
+            return [f"Invalid value for parameter {path}: write bytes as base64 text; {value!r} is not base64"]
+        ok = isinstance(value, (bytes, bytearray)) or hasattr(value, "read")
+        return [] if ok else wrong("base64 text, inline JSON")
     return []
 
 
@@ -560,12 +565,14 @@ def _waiter_config(kwargs: dict) -> dict:
         active = list(_ACTIVE)
     if not active or any(m.record for m in active):
         return kwargs
-    config = dict(kwargs.get("WaiterConfig") or {})
+    config = kwargs.get("WaiterConfig", {})
+    if not isinstance(config, dict):
+        return kwargs  # botocore fails on it, as without mockkit
     given = config.get("Delay", 0)
     if isinstance(given, bool) or not isinstance(given, (int, float)):
         raise TypeError(f"WaiterConfig Delay must be a number of seconds, got {given!r}")
-    if given < 0:
-        raise ValueError(f"WaiterConfig Delay must not be negative, got {given!r}")
+    if not given >= 0 or given == float("inf"):  # also NaN
+        raise ValueError(f"WaiterConfig Delay must be a number of seconds, 0 or more; got {given!r}")
     return {**kwargs, "WaiterConfig": {**config, "Delay": 0}}
 
 

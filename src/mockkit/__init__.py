@@ -58,7 +58,8 @@ class Kit:
 
     def load(self, file: str | Path) -> dict:
         p = self.base / file
-        if self.fill and not self.files and not p.exists():  # a new test: its first file is written at the end
+        new = (self.fill or self.record) and not self.files and not p.exists()
+        if new:  # a new test: its first file is written at the end
             self.files.append(p)
             return {}
         doc = load(p) if not self.fill else self._load_skipping_todo(p)
@@ -142,40 +143,62 @@ class Kit:
         if need:  # the file names its resources, so it names the moto services too
             self.moto = tuple(sorted({*self.moto, *need}))
             self.aws.moto = self.moto
-        if self.moto:
-            from . import moto_backend
-
-            self._moto = moto_backend.start(self.moto)
-        self.aws.__enter__()
+        started = False
         try:
+            # values that need nothing from the start (a region, a table name) first: the resources are made
+            # with them, in the region the test will use
+            self._set_env(self.environment(self._env, "before"))
+            if self.moto:
+                from . import moto_backend
+
+                self._moto = moto_backend.start(self.moto)
+            self.aws.__enter__()
+            started = True
             if self.http.entries:
                 self.http.start()
             self.scene.create(self)
-            if self._apply_env:
-                import os
-
-                for k, v in self.environment(self._env).items():
-                    self._env_before.setdefault(k, os.environ.get(k))
-                    os.environ[k] = v
+            self._set_env(self.environment(self._env, "after"))
         except BaseException:
             try:
                 self.http.stop()
             finally:
-                self.aws.__exit__(None, None, None)
-                self._stop_moto()
-                self._restore_env()
+                try:
+                    if started:
+                        self.aws.__exit__(None, None, None)
+                finally:
+                    try:
+                        self._stop_moto()
+                    finally:
+                        self._restore_env()
             raise
         self._entered = True
         return self
 
-    def environment(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+    def _set_env(self, values: dict[str, str]) -> None:
+        if not self._apply_env:
+            return
+        import os
+
+        for k, v in values.items():
+            self._env_before.setdefault(k, os.environ.get(k))
+            os.environ[k] = v
+
+    def environment(self, extra: dict[str, str] | None = None, part: str | None = None) -> dict[str, str]:
         """The environment variables of this test: `env` from the mock files, then `extra` (the marker's `env=`,
         which wins). `{url}` is the HTTP server, `{queue.NAME}` a declared queue's URL, `{topic.NAME}` a topic's
-        ARN; other braces are kept as they are."""
+        ARN; other braces are kept as they are. `part="before"` gives the values that need nothing from the
+        start (set before the resources are made), `part="after"` the others."""
+        from .scene import PLACE
+
         out = {}
         for k, v in {**self.scene.env, **(extra or {})}.items():
-            v = self.scene.expand(k, v)
-            out[k] = v.replace("{url}", self.url) if "{url}" in v else v
+            late = "{url}" in v or PLACE.search(v) is not None
+            if part is not None and late != (part == "after"):
+                continue
+            if late:
+                v = self.scene.expand(k, v)
+                v = v.replace("{url}", self.url) if "{url}" in v else v
+            out[k] = v
         return out
 
     def _restore_env(self) -> None:
@@ -234,9 +257,11 @@ class Kit:
                 try:
                     self.aws.__exit__(exc_type, *rest)
                 finally:
-                    self._stop_moto()
-                    self._restore_env()
-                    self._entered = False
+                    try:
+                        self._stop_moto()
+                    finally:
+                        self._restore_env()
+                        self._entered = False
         if exc_type is None:  # a failing test keeps its own error
             self.http.raise_handler_errors()
             if self._busy_left:
@@ -249,7 +274,9 @@ class Kit:
             problems = self._thread_errors() if exc_type is None else []
             if problems:  # another thread failed: the recording would be incomplete
                 raise MockError("\n".join(problems))
-            if self.files and exc_type is None:  # a failed run must not overwrite a committed file
+            # a failed run must not overwrite a committed file; a test that called nothing gets no new file
+            if self.files and exc_type is None and (self.aws.recorded or self.files[0].exists()):
+                self.files[0].parent.mkdir(parents=True, exist_ok=True)
                 write_recording(self.files[0], self.aws.recorded)
             return
         if exc_type is None and expected:

@@ -265,7 +265,8 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     moto = next((m.kwargs["moto"] for m in request.node.iter_markers("mockkit") if "moto" in m.kwargs), ())
     _no_orphans(request)
     own = own_file(request.node)
-    if not files and own is not None and (own.exists() or request.config.getoption("mockkit_fill")):
+    writes = request.config.getoption("mockkit_fill") or request.config.getoption("mockkit_record")
+    if not files and own is not None and (own.exists() or writes):
         files = [str(own)]  # no file named: the test's own file, <mocks dir>/<test file>/<test>.json
     record = request.config.getoption("mockkit_record")
     if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):
@@ -283,9 +284,15 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         fill=fill,
         apply_env=False,  # through monkeypatch below
     )
-    kit.__enter__()
     try:
-        for k, v in kit.environment(env).items():
+        for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
+            monkeypatch.setenv(k, v)
+        kit.__enter__()
+    except BaseException:
+        monkeypatch.undo()
+        raise
+    try:
+        for k, v in kit.environment(env, "after").items():
             monkeypatch.setenv(k, v)
     except BaseException as e:
         kit.__exit__(type(e), e, e.__traceback__)  # a failed start: record mode must not write a recording
@@ -311,19 +318,46 @@ def own_file(node: Any) -> Path | None:
     path = getattr(node, "path", None)
     if path is None or not isinstance(node, pytest.Function):
         return None
-    parts = [p.split("[")[0] for p in node.nodeid.split("::")[1:-1]]
-    parts.append(getattr(node, "originalname", None) or node.name.split("[")[0])
+    parts = [n.name for n in node.listchain() if isinstance(n, pytest.Class)]  # not from the node id: a
+    parts.append(getattr(node, "originalname", None) or node.name.split("[")[0])  # parameter id may hold "::"
     folder = Path(path).parent / str(node.config.getini("mockkit_mocks_dir")) / Path(path).stem
     return folder / ("__".join(parts) + ".json")
 
 
 _CHECKED = pytest.StashKey[set]()
-_DESELECTED = pytest.StashKey[bool]()
+_DESELECTED = pytest.StashKey[set]()
 
 
 def pytest_deselected(items: list[pytest.Item]) -> None:
-    if items:
-        items[0].config.stash[_DESELECTED] = True
+    for item in items:  # per test file: tests left out of one file say nothing about the others
+        item.config.stash.setdefault(_DESELECTED, set()).add(getattr(item, "path", None))
+
+
+def _uses_own_file(item: Any) -> bool:
+    """Does this test load the file found by its name? Only when the mocks are on for it and no marker names a
+    file. Otherwise that file would sit there unused."""
+    markers = list(item.iter_markers("mockkit"))
+    on = bool(markers) or item.config.getini("mockkit_auto") or "mockkit" in getattr(item, "fixturenames", ())
+    return bool(on) and not any(m.args for m in markers)
+
+
+def _content_files(mock_file: Path) -> set[Path]:
+    """Files a mock file uses as bucket content ({"file": "payload.json"}): they are not mock files."""
+    import json
+
+    try:
+        doc = json.loads(mock_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    out = set()
+    for section in ("resources", "expect"):
+        part = doc.get(section) if isinstance(doc, dict) else None
+        buckets = part.get("buckets") if isinstance(part, dict) else None
+        for objects in buckets.values() if isinstance(buckets, dict) else ():
+            for body in objects.values() if isinstance(objects, dict) else ():
+                if isinstance(body, dict) and isinstance(body.get("file"), str):
+                    out.add((mock_file.parent / body["file"]).resolve())
+    return out
 
 
 def _no_orphans(request: pytest.FixtureRequest) -> None:
@@ -335,25 +369,33 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
     done = config.stash.setdefault(_CHECKED, set())
     if folder in done:
         return
-    done.add(folder)
-    picked = config.stash.get(_DESELECTED, False) or any("::" in str(a) for a in config.args)
+    picked = path in config.stash.get(_DESELECTED, set()) or any(
+        "::" in str(a) and (Path(config.invocation_params.dir) / str(a).split("::")[0]).resolve() == path.resolve()
+        for a in config.args
+    )
     if picked or not folder.is_dir():
+        done.add(folder)
         return
-    used = set()
+    used, names = set(), []
     for item in request.session.items:
         if getattr(item, "path", None) != request.node.path:
             continue
         own = own_file(item)
         if own is not None:
-            used.add(own.resolve())
+            names.append(own.name)
+            if _uses_own_file(item):
+                used.add(own.resolve())
         for m in item.iter_markers("mockkit"):
             used |= {(path.parent / str(f)).resolve() for f in m.args if isinstance(f, (str, Path))}
+    for f in list(used):
+        used |= _content_files(f)
     orphans = sorted(f.name for f in folder.glob("*.json") if f.resolve() not in used)
-    if orphans:
-        names = sorted(own_file(i).name for i in request.session.items if getattr(i, "path", None) == path)  # type: ignore[union-attr]
+    if not orphans:
+        done.add(folder)  # only a clean folder is remembered: the error is raised for every test of the file,
+    if orphans:  # so an xfail mark or a rerun of the first test cannot hide it
         raise MockError(
             f"{folder}: no test in {path.name} uses {orphans}. A mock file is found by its test's name "
-            f"({', '.join(dict.fromkeys(names))}); rename the file, name it in a marker, or delete it"
+            f"({', '.join(dict.fromkeys(sorted(names)))}); rename the file, name it in a marker, or delete it"
         )
 
 
