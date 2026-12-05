@@ -255,14 +255,14 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     in the right order with what the test itself set through monkeypatch."""
     files: list[str] = []
     strict = None
-    for m in request.node.iter_markers("mockkit"):
+    for m in _markers(request.node):
         unknown = sorted(set(m.kwargs) - {"strict", "moto", "env"})
         if unknown:  # a typo such as evn= would otherwise be ignored without a word
             raise MockError(f"@pytest.mark.mockkit: unknown option {unknown[0]}=; the options are strict, moto, env")
         files += m.args
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
-    moto = next((m.kwargs["moto"] for m in request.node.iter_markers("mockkit") if "moto" in m.kwargs), ())
+    moto = next((m.kwargs["moto"] for m in _markers(request.node) if "moto" in m.kwargs), ())
     _no_orphans(request)
     own = own_file(request.node)
     writes = request.config.getoption("mockkit_fill") or request.config.getoption("mockkit_record")
@@ -329,22 +329,34 @@ def pytest_deselected(items: list[pytest.Item]) -> None:
         item.config.stash.setdefault(_DESELECTED, set()).add(getattr(item, "path", None))
 
 
+def _markers(node: Any) -> list[Any]:
+    """The `mockkit` markers that apply to a test, closest first. A `no_mockkit` marker on the way out ends the
+    list: what a file says beyond it does not reach the test."""
+    out = []
+    for m in node.iter_markers():
+        if m.name == "no_mockkit":
+            break
+        if m.name == "mockkit":
+            out.append(m)
+    return out
+
+
 def _mocks_on(item: Any) -> bool:
     """Are the mocks on for this test? With a `mockkit` marker, with the `mockkit` fixture among its arguments
     (or those of its fixtures), or with ini `mockkit_auto`. A `no_mockkit` marker turns them off; when both
     markers apply, the nearer one wins (a test's own over its class's, a class's over its module's)."""
+    if "mockkit" in getattr(item, "fixturenames", ()):
+        return True  # pytest runs a fixture the test asks for, whatever a marker says
     for m in item.iter_markers():  # closest first: the nearer of `mockkit` and `no_mockkit` decides
         if m.name in ("mockkit", "no_mockkit"):
             return bool(m.name == "mockkit")
-    if "mockkit" in getattr(item, "fixturenames", ()):
-        return True
     return bool(item.config.getini("mockkit_auto")) and isinstance(item, pytest.Function)
 
 
 def _uses_own_file(item: Any) -> bool:
     """Does this test load the file found by its name? Only when the mocks are on for it and no marker names a
     file. Otherwise that file would sit there unused."""
-    return _mocks_on(item) and not any(m.args for m in item.iter_markers("mockkit"))
+    return _mocks_on(item) and not any(m.args for m in _markers(item))
 
 
 def _content_files(mock_file: Path) -> set[Path]:
@@ -382,7 +394,8 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
     if picked or not folder.is_dir():
         done.add(folder)
         return
-    used, names, off = set(), [], set()
+    used, names = set(), []
+    off: dict[str, bool] = {}  # file name -> its test is marked no_mockkit
     for item in request.session.items:
         if getattr(item, "path", None) != request.node.path:
             continue
@@ -391,8 +404,8 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
             names.append(own.name)
             used.add(own.resolve())
         elif own is not None and not _mocks_on(item):
-            off.add(own.name)
-        for m in item.iter_markers("mockkit"):
+            off[own.name] = item.get_closest_marker("no_mockkit") is not None
+        for m in _markers(item):
             used |= {(path.parent / str(f)).resolve() for f in m.args if isinstance(f, (str, Path))}
     for f in list(used):
         if f.parent == folder.resolve() and f.exists():
@@ -400,15 +413,17 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
 
             try:
                 json.loads(f.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                return  # a mock file with a JSON mistake: its own error follows when it is loaded
+            except (OSError, ValueError) as e:  # said here: the test that owns the file may be skipped
+                raise MockError(f"mock file {f}: {e}") from None
         used |= _content_files(f)
     orphans = sorted(f.name for f in folder.glob("*.json") if f.resolve() not in used)
     if not orphans:
         done.add(folder)  # only a clean folder is remembered: the error is raised for every test of the file,
     if orphans:  # so an xfail mark or a rerun of the first test cannot hide it
         hint = "".join(
-            f" {n} belongs to a test that runs without the mocks: mark it @pytest.mark.mockkit, or set "
+            f" {n} belongs to a test marked no_mockkit."
+            if off[n]
+            else f" {n} belongs to a test that runs without the mocks: mark it @pytest.mark.mockkit, or set "
             f"mockkit_auto = true."
             for n in orphans
             if n in off
@@ -437,7 +452,7 @@ def _env(request: pytest.FixtureRequest) -> dict[str, str]:
     """`env={...}` from the mockkit markers, the closest marker winning. "{url}" is replaced with the HTTP server URL
     once it runs (plain text replace, so other braces are kept)."""
     env: dict[str, str] = {}
-    for m in reversed(list(request.node.iter_markers("mockkit"))):
+    for m in reversed(list(_markers(request.node))):
         if "env" not in m.kwargs:
             continue
         given = m.kwargs["env"]

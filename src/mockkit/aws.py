@@ -452,7 +452,7 @@ def _stream_member(model: OperationModel) -> str | None:
 # of a stub that names no left-over work; nothing else is ever added to an answer.
 _ALWAYS_SENT: dict[tuple[str, str], dict[str, Any]] = {
     ("dynamodb", "BatchWriteItem"): {"UnprocessedItems": {}},
-    ("dynamodb", "BatchGetItem"): {"UnprocessedKeys": {}},
+    ("dynamodb", "BatchGetItem"): {"Responses": {}, "UnprocessedKeys": {}},
 }
 
 

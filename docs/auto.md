@@ -59,8 +59,9 @@ mocks/
   test does not use fails it at the end. If the parameter sets differ, write separate tests.
 - A file you name in the marker is used instead: `@pytest.mark.mockkit("mocks/shared.json")`. The path is
   relative to the test file.
-- `pytest --mockkit-fill` creates the file in this place and writes the stubs into it
-  ([setting up a test quickly](setup.md)). A stub is a saved answer for one call your code makes.
+- `pytest --mockkit-fill` creates the file in this place and writes the stubs into it. If your code reads
+  environment variables, create the file first with only its `env` section, or the code stops before its first call
+  ([setting up a test quickly](setup.md)). A stub is a saved answer for a call your code makes; it answers every call that matches it.
 - The folder name `mocks` can be changed with `mockkit_mocks_dir` in `pytest.ini`.
 
 > [!WARNING]
@@ -78,7 +79,10 @@ mockkit_offline = true
 mockkit_auto = true
 ```
 
-The first line is not new: `mockkit_offline` gives every test fake AWS keys and a region, and refuses any real
+The same two settings can go under `[tool.pytest.ini_options]` in `pyproject.toml`. A project uses one of the
+two files: when `pytest.ini` exists, pytest does not read the settings in `pyproject.toml`.
+
+The first line is not new: `mockkit_offline` gives every test fake AWS keys and a region (`us-east-1`, if none is set), and refuses any real
 AWS call ([setup](setup.md#1-one-setting-instead-of-a-setup-file)). Only `--mockkit-record`, which records
 real answers, turns it off for that run. The second line is the new one. With
 `mockkit_auto = true` every test runs with the mocks on, marker or not.
@@ -119,6 +123,10 @@ API calls ([getting started](getting-started.md)):
   }
 }
 ```
+
+A file can hold stubs and `resources` together. A stub is asked first; moto answers a call that no stub
+matches, for the services it runs. Use `resources` when your code reads back what it wrote, and stubs when one
+answer per call is enough.
 
 `resources` needs moto: install `mockkit[moto]`. You do not have to write `moto=[...]`; the file names the
 services by what it declares.
@@ -175,7 +183,7 @@ expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]
 | `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A body that is a JSON object or list is compared as JSON; any other body as text (`"42"`) |
 | `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order. A DynamoDB set is written as a list, in any order |
 | `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content, written as in `resources` (text, `{"file": ...}` or `{"$b64": ...}`) |
-| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the service and the AWS operation: the boto3 method name without underscores, each word with a capital (`send_message` is `sqs.SendMessage`, `table.update_item` is `dynamodb.UpdateItem`). A misspelled name is an error. This is also how to check a topic: `"sns.Publish": 1` |
+| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the boto3 service name and the AWS operation, as the boto3 documentation of the method names it: `send_message` is `sqs.SendMessage`, `table.update_item` is `dynamodb.UpdateItem`. A wrong name is an error that lists the names that are close. This is also how to check a topic: `"sns.Publish": 1` |
 
 The checks are exact: one message too many, or one field too many, fails. For a value that changes on every run,
 use a match operator from the [reference](reference.md#matching), such as `{"$regex": "^o-"}` or

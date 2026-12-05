@@ -502,3 +502,70 @@ def test_b():
 """
     res = proj(test, {"mocks/test_orders/test_b.json": LIST}, ini="mockkit_offline = true")
     assert "test_b.json belongs to a test that runs without the mocks" in text(res)
+
+
+# -- R7 ----------------------------------------------------------------------------------------------------------
+def test_r7_batch_get_item_always_has_responses():
+    with AwsMock([{"service": "dynamodb", "operation": "BatchGetItem", "response": {}}]):
+        r = boto3.client("dynamodb", region_name="us-east-1").batch_get_item(
+            RequestItems={"t": {"Keys": [{"pk": {"S": "a"}}]}}
+        )
+    assert r["Responses"] == {} and r["UnprocessedKeys"] == {}
+
+
+def test_r7_a_test_that_takes_the_fixture_has_the_mocks_on_whatever_no_mockkit_says(proj):
+    test = """
+import boto3, pytest
+
+pytestmark = pytest.mark.no_mockkit
+
+def test_u(mockkit):
+    assert boto3.client("sqs").list_queues()["QueueUrls"] == ["u"]
+"""
+    proj(test, {"mocks/test_orders/test_u.json": LIST}).assert_outcomes(passed=1)
+
+
+def test_r7_a_mockkit_marker_beyond_a_no_mockkit_marker_does_not_reach_the_test(proj):
+    test = """
+import os, pytest
+
+pytestmark = pytest.mark.mockkit("mocks/shared.json", env={"OUTER": "1"})
+
+@pytest.mark.no_mockkit
+class TestX:
+    @pytest.mark.mockkit(env={"INNER": "1"})
+    def test_a(self):
+        assert os.environ["INNER"] == "1" and "OUTER" not in os.environ
+"""
+    proj(test, {"mocks/shared.json": {"env": {"S": "1"}}}, ini="mockkit_offline = true").assert_outcomes(passed=1)
+
+
+def test_r7_a_json_mistake_in_a_skipped_tests_file_is_still_an_error(proj):
+    test = """
+import pytest
+
+@pytest.mark.skip
+def test_old():
+    pass
+
+def test_ok():
+    pass
+"""
+    res = proj(test, {"mocks/test_orders/test_old.json": "{not json", "mocks/test_orders/typo.json": LIST})
+    assert res.ret != 0 and "test_old.json" in text(res)
+
+
+def test_r7_the_hint_for_a_no_mockkit_test_does_not_suggest_the_switch_that_is_on(proj):
+    test = """
+import pytest
+
+@pytest.mark.no_mockkit
+def test_live():
+    pass
+
+def test_ok():
+    pass
+"""
+    res = proj(test, {"mocks/test_orders/test_live.json": LIST})
+    assert "test_live.json belongs to a test marked no_mockkit" in text(res)
+    assert "set mockkit_auto = true" not in text(res)
