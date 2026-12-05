@@ -98,7 +98,7 @@ To leave one test without the mocks, mark it `@pytest.mark.no_mockkit` (it also 
 file with `pytestmark = pytest.mark.no_mockkit`). This is for a test that brings its own mocks, such as moto's
 `mock_aws` or a fake endpoint on your machine. When `mockkit` and `no_mockkit` both apply to a test, the
 nearer one wins: the test's own marker over its class's, and the class's over the file's. `mockkit_offline` still refuses real AWS calls for it, because that setting is for the whole run. To run tests
-against real AWS, start a separate run with `pytest -o mockkit_offline=false`.
+against real AWS, start a separate run with both settings off: `pytest -o mockkit_offline=false -o mockkit_auto=false`.
 
 Without `mockkit_auto`, put `@pytest.mark.mockkit` on the tests that need mocks. The file is found the same way.
 
@@ -150,6 +150,8 @@ services by what it declares.
 - A `{queue...}` or `{topic...}` name that `resources` does not have is an error. Other braces are kept as they
   are, so a value may hold JSON.
 - The old values come back after the test.
+- `env` and `resources` are ready before the test's own fixtures run, so a fixture can use them. A fixture with
+  module or session scope runs earlier and does not see them.
 - The values are set when the test starts. Code that reads a variable at the top of a module, when the file is
   imported, does not see them: see [setting up a test quickly](setup.md#2-write-the-test).
 

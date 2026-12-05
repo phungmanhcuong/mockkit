@@ -618,3 +618,14 @@ def test_r9_a_number_in_the_failure_message_looks_like_a_number(tmp_path, region
     with pytest.raises(MockError) as e, kit_for(tmp_path, doc, settle=0):
         boto3.resource("dynamodb").Table("t").put_item(Item={"pk": "1", "price": Decimal("19.99")})
     assert '"price": 19.99' in str(e.value)
+
+
+# -- R10 ---------------------------------------------------------------------------------------------------------
+def test_r10_json_written_with_the_json_operator_matches_a_json_message(tmp_path, region):
+    """A queue message that holds JSON is already read as JSON; `$json`, a habit from stubs, must not fail on it."""
+    want = [{"$json": {"id": "o-1", "at": {"$regex": "^2026"}}}]
+    doc = {"env": {"Q": "{queue.q}"}, "resources": {"queues": ["q"]}, "expect": {"queues": {"q": want}}}
+    with kit_for(tmp_path, doc):
+        boto3.client("sqs").send_message(QueueUrl=os.environ["Q"], MessageBody='{"id": "o-1", "at": "2026-12-05"}')
+    with pytest.raises(MockError, match="expect.queues.q"), kit_for(tmp_path, doc, settle=0):
+        boto3.client("sqs").send_message(QueueUrl=os.environ["Q"], MessageBody='{"id": "o-2", "at": "2026-12-05"}')

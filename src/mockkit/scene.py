@@ -93,6 +93,8 @@ def same(expected: Any, actual: Any) -> bool:
     if isinstance(expected, dict) and set(expected) == {"$unordered"} and isinstance(expected["$unordered"], list):
         return isinstance(actual, list) and same_items(expected["$unordered"], list(actual))
     if isinstance(expected, dict) and set(expected) == {"$json"}:
+        if not isinstance(actual, str):  # a queue message that holds JSON was read as JSON already
+            return same(expected["$json"], actual)
         try:
             return isinstance(actual, str) and same(expected["$json"], json.loads(actual, parse_constant=_no_constant))
         except ValueError:
