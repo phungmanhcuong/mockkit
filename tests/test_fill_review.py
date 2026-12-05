@@ -66,10 +66,10 @@ def test_fill_names_files_from_the_project_root_so_two_folders_do_not_merge(proj
     assert "a/mocks/x.json" in out and "b/mocks/x.json" in out
 
 
-def test_no_fill_message_when_no_file_was_written(proj):
+def test_fill_with_a_bare_marker_writes_the_tests_own_file(proj):
     proj.makepyfile(test_it="import pytest, rv_app\n@pytest.mark.mockkit\ndef test_it():\n    rv_app.get('a')\n")
     out = proj.runpytest_inprocess("-q", "-p", "no:cacheprovider", "--mockkit-fill").stdout.str()
-    assert "needs a mock file" in out and "Fill in each $todo in these files" not in out
+    assert "added 1 stub to mocks/test_it/test_it.json" in out  # 0.7: the test's own file, found by its name
 
 
 # -- R3: mockkit_offline and env= -------------------------------------------------------------------------------------

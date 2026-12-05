@@ -196,6 +196,176 @@
           }
         }
       }
+    },
+    "env": {
+      "description": "Environment variables for the test. {url} is mockkit's HTTP server, {queue.NAME} a declared queue's URL, {topic.NAME} a declared topic's ARN. The marker's env= wins.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "resources": {
+      "description": "Made in moto when the test starts (needs mockkit[moto]).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "description": "DynamoDB tables: a list of items (key \"pk\"), or {key, sort, items}.",
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "key": {
+                    "type": "string"
+                  },
+                  "sort": {
+                    "type": "string"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "queues": {
+          "description": "SQS queue names; a name ending in .fifo makes a FIFO queue.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "topics": {
+          "description": "SNS topic names.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "buckets": {
+          "description": "S3 buckets: bucket name -> key -> content.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "description": "Content of an object: text, {\"$b64\": \"...\"} for bytes, or {\"file\": \"name\"} (a file next to the mock file).",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "$b64": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$b64"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "expect": {
+      "description": "Checked when the test body has passed, with the mocks still on. Exact: nothing more and nothing less. Match operators ($regex, $exists, $json, $unordered) work inside messages and items.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "queues": {
+          "description": "Queue name -> every message it must hold (JSON bodies as JSON), in any order; in order for a .fifo queue.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array"
+          }
+        },
+        "tables": {
+          "description": "Table name -> every item it must hold, in any order.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "buckets": {
+          "description": "Bucket name -> every key it must hold, with its content.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "description": "Content of an object: text, {\"$b64\": \"...\"} for bytes, or {\"file\": \"name\"} (a file next to the mock file).",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "$b64": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$b64"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "file"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        },
+        "calls": {
+          "description": "Call -> how often it must have happened, e.g. {\"sqs.SendMessage\": 1, \"s3.DeleteObject\": 0}.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
     }
   }
 }

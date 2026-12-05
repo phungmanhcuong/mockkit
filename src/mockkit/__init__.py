@@ -10,6 +10,8 @@ from typing import Any
 from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
 from .http import HttpMock
+from .scene import KEYS as SCENE_KEYS
+from .scene import Scene
 from .spec import MockError, load, prepare_doc
 
 __all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "Call", "load"]
@@ -27,6 +29,8 @@ class Kit:
         moto: tuple[str, ...] | list[str] = (),
         settle: float = 1.0,
         fill: bool = False,
+        env: dict[str, str] | None = None,
+        apply_env: bool = True,
     ):
         if record and moto:
             raise MockError("record mode writes real answers; do not combine it with moto")
@@ -45,6 +49,10 @@ class Kit:
         self.memory = self.http.memory = self.aws.memory  # one memory for AWS and HTTP stubs
         self.log = self.aws.log = self.http.log = CallLog()  # one numbered list of AWS and HTTP calls
         self.files: list[Path] = []
+        self.scene = Scene()  # env / resources / expect from the mock files
+        self._env, self._apply_env = dict(env or {}), apply_env  # the pytest plugin sets env through monkeypatch
+        self._env_before: dict[str, str | None] = {}
+        self._entered = self._settled = False
         for f in files:
             self.load(f)
 
@@ -55,7 +63,7 @@ class Kit:
             return {}
         doc = load(p) if not self.fill else self._load_skipping_todo(p)
         self.files.append(p)
-        return self._add(doc, p.parent)
+        return self._add(doc, p.parent, p.name)
 
     @staticmethod
     def _load_skipping_todo(p: Path) -> dict:
@@ -81,7 +89,7 @@ class Kit:
 
         return self._add(prepare_doc(copy.deepcopy(doc), name, self.base), self.base)
 
-    def _add(self, doc: dict, folder: Path) -> dict:
+    def _add(self, doc: dict, folder: Path, name: str = "mock document") -> dict:
         names = [e["name"] for e in self.aws.entries + self.http.entries if "name" in e]
         for e in doc.get("aws", []) + doc.get("http", []):
             if isinstance(e, dict) and "name" in e:
@@ -89,8 +97,15 @@ class Kit:
                     raise MockError(f"two stubs are named {e['name']!r}; names must be unique in a test")
                 names.append(e["name"])
         n_aws, n_http = len(self.aws.entries), len(self.http.entries)
+        if self._entered and any(k in doc for k in SCENE_KEYS):
+            raise MockError(
+                f"{name}: `env`, `resources` and `expect` set a test up before it starts; put them in a file the "
+                f"marker names (or the test's own file), not one loaded while the test runs"
+            )
         try:
-            return self._add_checked(doc, folder)
+            self._add_checked(doc, folder)
+            self.scene.add(doc, name, folder)  # last: it only changes the scene when everything in it is valid
+            return doc
         except BaseException:  # a file that fails to load leaves nothing behind
             del self.aws.entries[n_aws:]
             del self.http.entries[n_http:]
@@ -121,6 +136,12 @@ class Kit:
         import threading
 
         self._thread = threading.get_ident()
+        need = self.scene.services()
+        if need and self.record:
+            raise MockError("record mode writes real answers; a mock file with `resources` (moto) cannot be recorded")
+        if need:  # the file names its resources, so it names the moto services too
+            self.moto = tuple(sorted({*self.moto, *need}))
+            self.aws.moto = self.moto
         if self.moto:
             from . import moto_backend
 
@@ -129,17 +150,80 @@ class Kit:
         try:
             if self.http.entries:
                 self.http.start()
+            self.scene.create(self)
+            if self._apply_env:
+                import os
+
+                for k, v in self.environment(self._env).items():
+                    self._env_before.setdefault(k, os.environ.get(k))
+                    os.environ[k] = v
         except BaseException:
-            self.aws.__exit__(None, None, None)
-            self._stop_moto()
+            try:
+                self.http.stop()
+            finally:
+                self.aws.__exit__(None, None, None)
+                self._stop_moto()
+                self._restore_env()
             raise
+        self._entered = True
         return self
 
+    def environment(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        """The environment variables of this test: `env` from the mock files, then `extra` (the marker's `env=`,
+        which wins). `{url}` is the HTTP server, `{queue.NAME}` a declared queue's URL, `{topic.NAME}` a topic's
+        ARN; other braces are kept as they are."""
+        out = {}
+        for k, v in {**self.scene.env, **(extra or {})}.items():
+            v = self.scene.expand(k, v)
+            out[k] = v.replace("{url}", self.url) if "{url}" in v else v
+        return out
+
+    def _restore_env(self) -> None:
+        import os
+
+        for k, old in self._env_before.items():
+            if old is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = old
+        self._env_before = {}
+
+    def check_expect(self) -> None:
+        """Run the mock file's `expect` checks now (the pytest plugin calls this when the test body has passed, so
+        a broken expectation is a test failure). Waits for late calls first, as the end of a test does."""
+        if not self.scene.has_expect or self.scene.checked or self.record:
+            return
+        self._wait_for_unused()
+        self._settled = True
+        problems = self._expect_problems()
+        if problems:
+            raise MockError("\n".join(problems))
+
+    def _expect_problems(self) -> list[str]:
+        """The `expect` checks. While one does not hold yet, a call from another thread may still be on its way
+        (an audit message sent after the function returned): look again after each new call, for up to `settle`
+        seconds. A test whose expectations hold does not wait."""
+        import time
+
+        end = time.monotonic() + self.settle
+        while True:
+            seen = self.log.rev
+            self.drain()
+            problems = self.scene.problems(self)
+            left = end - time.monotonic()
+            if not problems or left <= 0:
+                return problems
+            self.log.wait_for_more(seen, left)
+
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
+        expected: list[str] = []
         try:
             # with the mocks still on: a late call from a thread must not reach AWS; a failed test only waits
             # for an answer still running, not for unused stubs
-            self._wait_for_unused(failed=exc_type is not None)
+            if not self._settled:
+                self._wait_for_unused(failed=exc_type is not None)
+            if exc_type is None and not self.record and self.scene.has_expect and not self.scene.checked:
+                expected = self._expect_problems()  # `with Kit(...)` without the plugin
         finally:
             try:
                 try:
@@ -151,6 +235,8 @@ class Kit:
                     self.aws.__exit__(exc_type, *rest)
                 finally:
                     self._stop_moto()
+                    self._restore_env()
+                    self._entered = False
         if exc_type is None:  # a failing test keeps its own error
             self.http.raise_handler_errors()
             if self._busy_left:
@@ -166,6 +252,8 @@ class Kit:
             if self.files and exc_type is None:  # a failed run must not overwrite a committed file
                 write_recording(self.files[0], self.aws.recorded)
             return
+        if exc_type is None and expected:
+            raise MockError("\n".join(expected))
         if exc_type is None and self.strict:
             self._end_checks()
         elif exc_type is None:  # strict=False skips the end checks (as in 0.4), but not an error a thread hid

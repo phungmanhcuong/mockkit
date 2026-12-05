@@ -1,0 +1,357 @@
+"""The parts of a mock file that start a test and check it at the end.
+
+`env`        environment variables for the test
+`resources`  moto tables (with items), queues, topics and buckets (with objects), made when the test starts
+`expect`     what must be true when the test ends: queue contents, table contents, bucket contents, call counts
+
+All three are checked when the file is loaded: a misspelled key is an error, never a check that is skipped."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+from decimal import Decimal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .spec import MockError, matches
+
+if TYPE_CHECKING:
+    from . import Kit
+
+KEYS = ("env", "resources", "expect")
+SERVICES = {"tables": "dynamodb", "queues": "sqs", "topics": "sns", "buckets": "s3"}
+EXPECT = ("queues", "tables", "buckets", "calls")
+TABLE_KEYS = {"key", "sort", "items"}
+PLACE = re.compile(r"\{(queue|topic)\.([^{}\s]+)\}")
+OPERATORS = ({"$regex"}, {"$exists"}, {"$json"}, {"$unordered"})
+MAX_MESSAGES = 10_000
+
+
+def _only(value: Any, kind: type | tuple[type, ...], what: str, example: str) -> Any:
+    if not isinstance(value, kind) or isinstance(value, bool):
+        raise MockError(f"{what} must be {example}; got {value!r}")
+    return value
+
+
+def _keys(given: dict, allowed: Any, what: str) -> None:
+    bad = sorted(set(given) - set(allowed))
+    if bad:
+        raise MockError(f"{what}: unknown key(s) {bad}; allowed {sorted(allowed)}")
+
+
+def _body(value: Any, folder: Path, what: str) -> bytes:
+    """An object's content: text, {"$b64": "..."} for bytes, or {"file": "x.pdf"} (next to the mock file)."""
+    if isinstance(value, str):
+        return value.encode()
+    if isinstance(value, dict) and set(value) == {"$b64"} and isinstance(value["$b64"], str):
+        try:
+            return base64.b64decode(value["$b64"], validate=True)
+        except ValueError:
+            raise MockError(f"{what}: $b64 is not valid base64") from None
+    if isinstance(value, dict) and set(value) == {"file"} and isinstance(value["file"], str):
+        try:
+            return (folder / value["file"]).read_bytes()
+        except OSError as e:
+            raise MockError(f"{what}: {e}") from None
+    raise MockError(f'{what} must be text, {{"$b64": "..."}} or {{"file": "name"}}; got {value!r}')
+
+
+def _number(v: Any) -> Any:
+    """Numbers as DynamoDB keeps them, so 19.99 in a file equals Decimal("19.99") in a table."""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, float):
+        v = Decimal(str(v))
+    if isinstance(v, Decimal):
+        return int(v) if v == v.to_integral_value() else v
+    return v
+
+
+def plain(v: Any) -> Any:
+    """What a table item or a message looks like in a mock file: sets as sorted lists, bytes as {"$b64": ...}."""
+    if isinstance(v, dict):
+        return {k: plain(x) for k, x in v.items()}
+    if isinstance(v, (set, frozenset)):
+        return sorted((plain(x) for x in v), key=repr)
+    if isinstance(v, (list, tuple)):
+        return [plain(x) for x in v]
+    if isinstance(v, (bytes, bytearray)) or hasattr(v, "value") and isinstance(getattr(v, "value", None), bytes):
+        raw = bytes(v) if isinstance(v, (bytes, bytearray)) else v.value
+        return {"$b64": base64.b64encode(raw).decode()}
+    return _number(v)
+
+
+def same(expected: Any, actual: Any) -> bool:
+    """Exact comparison: the same keys, the same length, the same values. Where the file uses a match operator
+    ($regex, $exists, $json, $unordered) that operator decides, for ids and times that change on every run."""
+    if isinstance(expected, dict) and set(expected) in OPERATORS:
+        return matches(expected, actual)
+    if isinstance(expected, dict):
+        if not isinstance(actual, dict):
+            return False
+        absent = {k for k, v in expected.items() if v == {"$exists": False}}
+        if set(expected) - absent != set(actual):
+            return False
+        return all(same(v, actual[k]) for k, v in expected.items() if k not in absent)
+    if isinstance(expected, list):
+        return isinstance(actual, list) and len(expected) == len(actual) and all(map(same, expected, actual))
+    if isinstance(expected, bool) or isinstance(actual, bool):
+        return expected is actual
+    return bool(_number(expected) == _number(actual))
+
+
+def same_items(expected: list, actual: list) -> bool:
+    """The same things in any order: every expected item paired with its own actual item."""
+    if len(expected) != len(actual):
+        return False
+    left = list(actual)
+
+    def pair(i: int) -> bool:
+        if i == len(expected):
+            return True
+        for j, item in enumerate(left):
+            if item is not _TAKEN and same(expected[i], item):
+                left[j] = _TAKEN
+                if pair(i + 1):
+                    return True
+                left[j] = item
+        return False
+
+    return pair(0)
+
+
+_TAKEN: Any = object()
+
+
+class Scene:
+    def __init__(self) -> None:
+        self.env: dict[str, str] = {}
+        self.tables: dict[str, dict] = {}
+        self.queues: list[str] = []
+        self.topics: list[str] = []
+        self.buckets: dict[str, dict[str, bytes]] = {}
+        self.expect: dict[str, dict] = {k: {} for k in EXPECT}
+        self.names: dict[str, str] = {}  # "queue.ship" -> its URL, "topic.x" -> its ARN, once created
+        self.checked = False  # the end checks ran (once, also when the plugin ran them before the mocks stop)
+        self._read: dict[str, list] = {}  # messages already taken from each queue by an earlier look
+
+    # -- loading -------------------------------------------------------------------------------------------
+    def add(self, doc: dict, name: str, folder: Path) -> None:
+        """Check a mock document's env / resources / expect and merge them. A value an earlier file gave wins for
+        `env` (the closest marker's file is loaded first); a resource or a check named twice is an error."""
+        env = _only(doc.get("env", {}), dict, f"{name}: `env`", 'an object of names to text, e.g. {"TABLE": "orders"}')
+        for k, v in env.items():
+            ok = isinstance(v, str) and k and "=" not in k and "\x00" not in k and "\x00" not in v
+            if not ok:
+                raise MockError(f"{name}: env.{k} must be text (and a name has no '=' or null character); got {v!r}")
+        res = _only(doc.get("resources", {}), dict, f"{name}: `resources`", "an object")
+        _keys(res, SERVICES, f"{name}: resources")
+        exp = _only(doc.get("expect", {}), dict, f"{name}: `expect`", "an object")
+        _keys(exp, EXPECT, f"{name}: expect")
+        tables = {
+            n: self._table(n, t, name)
+            for n, t in _only(
+                res.get("tables", {}), dict, f"{name}: resources.tables", "an object of table names"
+            ).items()
+        }
+        queues = _only(res.get("queues", []), list, f"{name}: resources.queues", 'a list of names, e.g. ["jobs"]')
+        topics = _only(res.get("topics", []), list, f"{name}: resources.topics", 'a list of names, e.g. ["news"]')
+        for n in [*queues, *topics]:
+            _only(n, str, f"{name}: a queue or topic name", "text")
+        buckets: dict[str, dict[str, bytes]] = {}
+        for b, objects in _only(
+            res.get("buckets", {}), dict, f"{name}: resources.buckets", "an object of bucket names"
+        ).items():
+            _only(objects, dict, f"{name}: resources.buckets.{b}", 'an object of keys to content, e.g. {"a.txt": "hi"}')
+            buckets[b] = {k: _body(v, folder, f"{name}: resources.buckets.{b}.{k}") for k, v in objects.items()}
+        checks: dict[str, dict] = {k: _only(exp.get(k, {}), dict, f"{name}: expect.{k}", "an object") for k in EXPECT}
+        for q, want in checks["queues"].items():
+            _only(want, list, f"{name}: expect.queues.{q}", "the list of messages the queue must hold")
+        for t, want in checks["tables"].items():
+            _only(want, list, f"{name}: expect.tables.{t}", "the list of items the table must hold")
+            for item in want:
+                _only(item, dict, f"{name}: expect.tables.{t}: an item", "an object")
+        for b, want in checks["buckets"].items():
+            _only(want, dict, f"{name}: expect.buckets.{b}", "an object of keys to content")
+            checks["buckets"][b] = {k: _body(v, folder, f"{name}: expect.buckets.{b}.{k}") for k, v in want.items()}
+        for target, n in checks["calls"].items():
+            if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+                raise MockError(f"{name}: expect.calls.{target} must be a count (0 = never); got {n!r}")
+        twice = (
+            [f"table {n}" for n in tables if n in self.tables]
+            + [f"queue {n}" for n in queues if n in self.queues or queues.count(n) > 1]
+            + [f"topic {n}" for n in topics if n in self.topics or topics.count(n) > 1]
+            + [f"bucket {n}" for n in buckets if n in self.buckets]
+            + [f"expect.{k}.{n}" for k in EXPECT for n in checks[k] if n in self.expect[k]]
+        )
+        if twice:
+            raise MockError(f"{name}: {twice[0]} is declared twice (in this file or in another file of this test)")
+        for k, v in env.items():
+            self.env.setdefault(k, v)
+        self.tables.update(tables)
+        self.queues += queues
+        self.topics += topics
+        self.buckets.update(buckets)
+        for k in EXPECT:
+            self.expect[k].update(checks[k])
+
+    @staticmethod
+    def _table(n: str, t: Any, name: str) -> dict:
+        what = f"{name}: resources.tables.{n}"
+        if isinstance(t, list):
+            t = {"items": t}
+        _only(t, dict, what, 'a list of items, or {"key": "pk", "sort": "sk", "items": [...]}')
+        _keys(t, TABLE_KEYS, what)
+        out = {"key": t.get("key", "pk"), "sort": t.get("sort"), "items": t.get("items", [])}
+        _only(out["key"], str, f"{what}.key", "the name of the partition key")
+        if out["sort"] is not None:
+            _only(out["sort"], str, f"{what}.sort", "the name of the sort key")
+        _only(out["items"], list, f"{what}.items", "a list of items")
+        for item in out["items"]:
+            _only(item, dict, f"{what}: an item", "an object")
+            missing = [k for k in (out["key"], out["sort"]) if k is not None and k not in item]
+            if missing:
+                raise MockError(f"{what}: the item {item!r} has no {missing[0]!r} (the table's key)")
+        return out
+
+    @property
+    def has_any(self) -> bool:
+        return bool(self.env or self.services() or any(self.expect.values()))
+
+    @property
+    def has_expect(self) -> bool:
+        return any(self.expect.values())
+
+    def services(self) -> tuple[str, ...]:
+        """The moto services the declared resources need."""
+        used = {"tables": self.tables, "queues": self.queues, "topics": self.topics, "buckets": self.buckets}
+        return tuple(sorted(SERVICES[k] for k, v in used.items() if v))
+
+    # -- start ---------------------------------------------------------------------------------------------
+    def create(self, kit: Kit) -> None:
+        """Make the resources in moto. These calls are not part of the test: they are not logged or counted."""
+        from . import moto_backend
+
+        for part, declared in (("queues", self.queues), ("tables", self.tables), ("buckets", self.buckets)):
+            for n in self.expect[part]:
+                if n not in declared:
+                    raise MockError(
+                        f"expect.{part}.{n}: no such name in resources.{part} (it holds {sorted(declared)})"
+                    )
+        for n, t in self.tables.items():
+            kit.table(n, *t["items"], key=t["key"], sort=t["sort"])
+        for n in self.queues:
+            self.names[f"queue.{n}"] = kit.queue(n)
+        for n in self.topics:
+            self.names[f"topic.{n}"] = kit.topic(n)
+        if self.buckets:
+            import boto3
+
+            for b, objects in self.buckets.items():
+                kit.bucket(b)
+                with moto_backend.setup():
+                    s3 = boto3.client("s3")
+                    for key, body in objects.items():
+                        s3.put_object(Bucket=b, Key=key, Body=body)
+
+    def expand(self, name: str, text: str) -> str:
+        """`{queue.NAME}` -> the queue's URL, `{topic.NAME}` -> the topic's ARN. Other braces are left alone."""
+
+        def one(m: re.Match[str]) -> str:
+            key = f"{m.group(1)}.{m.group(2)}"
+            if key not in self.names:
+                have = sorted(k for k in self.names if k.startswith(m.group(1)))
+                raise MockError(f"env {name}: {m.group(0)} names no {m.group(1)} in `resources` (it holds {have})")
+            return self.names[key]
+
+        return PLACE.sub(one, text)
+
+    # -- end -----------------------------------------------------------------------------------------------
+    def problems(self, kit: Kit) -> list[str]:
+        """Run the `expect` checks with the mocks still on. Reads go to moto and are not counted as calls."""
+        self.checked = True
+        out: list[str] = []
+        if self.expect["queues"] or self.expect["tables"] or self.expect["buckets"]:
+            import boto3
+
+            from . import moto_backend
+
+            with moto_backend.setup():
+                for q, want in self.expect["queues"].items():
+                    got = self._read.setdefault(q, [])  # reading takes a message out: keep what was read
+                    got += self._messages(boto3.client("sqs"), self.names[f"queue.{q}"])
+                    ok = same(want, got) if q.endswith(".fifo") else same_items(want, got)
+                    if not ok:
+                        order = "in this order" if q.endswith(".fifo") else "in any order"
+                        out.append(
+                            f"expect.queues.{q}: the queue holds {_show(got)}\n  the file says ({order}) {_show(want)}"
+                        )
+                for t, want in self.expect["tables"].items():
+                    got = self._items(boto3.resource("dynamodb").Table(t))
+                    if not same_items(want, got):
+                        out.append(f"expect.tables.{t}: the table holds {_show(got)}\n  the file says {_show(want)}")
+                for b, want_objects in self.expect["buckets"].items():
+                    got_objects = self._objects(boto3.client("s3"), b)
+                    if got_objects != want_objects:
+                        out.append(
+                            f"expect.buckets.{b}: the bucket holds {_show_objects(got_objects)}\n"
+                            f"  the file says {_show_objects(want_objects)}"
+                        )
+        for target, n in self.expect["calls"].items():
+            try:
+                kit.verify(target, times=n)
+            except AssertionError as e:
+                out.append(f"expect.calls: {str(e).strip()}")
+        return out
+
+    @staticmethod
+    def _messages(sqs: Any, url: str) -> list:
+        """Every message that can be received now. Each is deleted once read, so the loop ends whatever the
+        queue's visibility timeout is. A message the code received and did not delete is not visible."""
+        out: list = []
+        while len(out) < MAX_MESSAGES:
+            batch = sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10, WaitTimeSeconds=0).get("Messages", [])
+            if not batch:
+                break
+            for m in batch:
+                try:
+                    out.append(json.loads(m["Body"]))
+                except ValueError:
+                    out.append(m["Body"])
+                sqs.delete_message(QueueUrl=url, ReceiptHandle=m["ReceiptHandle"])
+        return out
+
+    @staticmethod
+    def _items(table: Any) -> list:
+        out: list = []
+        kw: dict[str, Any] = {}
+        while True:
+            page = table.scan(ConsistentRead=True, **kw)
+            out += [plain(i) for i in page.get("Items", [])]
+            if "LastEvaluatedKey" not in page:
+                return out
+            kw = {"ExclusiveStartKey": page["LastEvaluatedKey"]}
+
+    @staticmethod
+    def _objects(s3: Any, bucket: str) -> dict[str, bytes]:
+        out = {}
+        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+            for o in page.get("Contents", []):
+                out[o["Key"]] = s3.get_object(Bucket=bucket, Key=o["Key"])["Body"].read()
+        return out
+
+
+def _show(v: Any) -> str:
+    return json.dumps(v, default=str, ensure_ascii=False, sort_keys=True)
+
+
+def _show_objects(objects: dict[str, bytes]) -> str:
+    def text(b: bytes) -> str:
+        try:
+            return b.decode()
+        except UnicodeDecodeError:
+            return f"<{len(b)} bytes>"
+
+    return _show({k: text(v) for k, v in objects.items()})

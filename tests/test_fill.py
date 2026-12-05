@@ -254,10 +254,13 @@ def test_fill_and_record_together_are_refused(fill_project, monkeypatch):
     assert "--mockkit-fill and --mockkit-record" in out.stdout.str() + out.stderr.str()
 
 
-def test_fill_without_a_mock_file_says_so(fill_project):
+def test_fill_without_a_file_in_the_marker_writes_the_tests_own_file(fill_project, pytester):
+    """0.7: with no file named, a test's mock file is found by its name, so fill knows where to write."""
     run, _ = fill_project
     out = run("@pytest.mark.mockkit\ndef test_it():\n    fill_app.get('a')\n", "--mockkit-fill")
-    assert "--mockkit-fill needs a mock file in the marker" in out.stdout.str()
+    assert "added 1 stub to mocks/test_it/test_it.json" in out.stdout.str()
+    doc = json.loads((pytester.path / "mocks/test_it/test_it.json").read_text())
+    assert doc["aws"][0]["operation"] == "GetItem"
 
 
 # -- mockkit_offline --------------------------------------------------------------------------------------------------

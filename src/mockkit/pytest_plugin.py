@@ -43,7 +43,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
     )
     parser.addini(
-        "mockkit_mocks_dir", "folder, next to the test, that story stub names are looked up in", default="mocks"
+        "mockkit_mocks_dir",
+        "folder, next to the test file, that holds its mock files: <folder>/<test file>/<test>.json is used when "
+        "the marker names no file; story stub names are looked up here too",
+        default="mocks",
+    )
+    parser.addini(
+        "mockkit_auto",
+        "mocks on for every test, marker or not; a test with no mock file has no stubs, so any AWS call fails",
+        type="bool",
+        default=False,
     )
 
 
@@ -234,7 +243,8 @@ def _mockkit_marker_activates(request: pytest.FixtureRequest) -> None:
     Without this, a forgotten fixture argument silently sends the calls to the real service.
     Also when the test does take it: this autouse fixture runs before the fixtures a test names, so in
     `def test(app, mockkit)` the `app` fixture already runs with the mocks on."""
-    if request.node.get_closest_marker("mockkit") is not None:
+    marked = request.node.get_closest_marker("mockkit") is not None
+    if marked or (request.config.getini("mockkit_auto") and isinstance(request.node, pytest.Function)):
         request.getfixturevalue("mockkit")
 
 
@@ -253,6 +263,10 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
     moto = next((m.kwargs["moto"] for m in request.node.iter_markers("mockkit") if "moto" in m.kwargs), ())
+    _no_orphans(request)
+    own = own_file(request.node)
+    if not files and own is not None and (own.exists() or request.config.getoption("mockkit_fill")):
+        files = [str(own)]  # no file named: the test's own file, <mocks dir>/<test file>/<test>.json
     record = request.config.getoption("mockkit_record")
     if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):
         pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
@@ -267,11 +281,12 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         moto=moto,
         settle=settle,
         fill=fill,
+        apply_env=False,  # through monkeypatch below
     )
     kit.__enter__()
     try:
-        for k, v in env.items():
-            monkeypatch.setenv(k, v.replace("{url}", kit.url) if "{url}" in v else v)
+        for k, v in kit.environment(env).items():
+            monkeypatch.setenv(k, v)
     except BaseException as e:
         kit.__exit__(type(e), e, e.__traceback__)  # a failed start: record mode must not write a recording
         raise
@@ -288,6 +303,71 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
             del request.node.stash[_KIT]  # a rerun of the test must not see this kit
             if fill:  # after the end-of-test wait, so a late call from another thread is included
                 _fill(request, kit)
+
+
+def own_file(node: Any) -> Path | None:
+    """The mock file a test gets when its marker names none: `<mocks dir>/<test file>/<test>.json` next to the test
+    file, `<Class>__<test>.json` for a method. All parameter sets of a parametrized test share the one file."""
+    path = getattr(node, "path", None)
+    if path is None or not isinstance(node, pytest.Function):
+        return None
+    parts = [p.split("[")[0] for p in node.nodeid.split("::")[1:-1]]
+    parts.append(getattr(node, "originalname", None) or node.name.split("[")[0])
+    folder = Path(path).parent / str(node.config.getini("mockkit_mocks_dir")) / Path(path).stem
+    return folder / ("__".join(parts) + ".json")
+
+
+_CHECKED = pytest.StashKey[set]()
+_DESELECTED = pytest.StashKey[bool]()
+
+
+def pytest_deselected(items: list[pytest.Item]) -> None:
+    if items:
+        items[0].config.stash[_DESELECTED] = True
+
+
+def _no_orphans(request: pytest.FixtureRequest) -> None:
+    """A JSON file in a test file's own mock folder that none of its tests uses is a mistake: a misspelled name, or
+    a test that was renamed. Without this check such a file is silently not used. Checked once per test file, with
+    the first of its tests that uses mockkit; not when only some tests were selected (-k, -m, a node id)."""
+    config, path = request.config, Path(request.node.path)
+    folder = path.parent / str(config.getini("mockkit_mocks_dir")) / path.stem
+    done = config.stash.setdefault(_CHECKED, set())
+    if folder in done:
+        return
+    done.add(folder)
+    picked = config.stash.get(_DESELECTED, False) or any("::" in str(a) for a in config.args)
+    if picked or not folder.is_dir():
+        return
+    used = set()
+    for item in request.session.items:
+        if getattr(item, "path", None) != request.node.path:
+            continue
+        own = own_file(item)
+        if own is not None:
+            used.add(own.resolve())
+        for m in item.iter_markers("mockkit"):
+            used |= {(path.parent / str(f)).resolve() for f in m.args if isinstance(f, (str, Path))}
+    orphans = sorted(f.name for f in folder.glob("*.json") if f.resolve() not in used)
+    if orphans:
+        names = sorted(own_file(i).name for i in request.session.items if getattr(i, "path", None) == path)  # type: ignore[union-attr]
+        raise MockError(
+            f"{folder}: no test in {path.name} uses {orphans}. A mock file is found by its test's name "
+            f"({', '.join(dict.fromkeys(names))}); rename the file, name it in a marker, or delete it"
+        )
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, None]:
+    """The mock file's `expect` checks run when the test body has passed, with the mocks still on, so a broken
+    expectation is a failure of the test itself (and an xfail test stays an xfail)."""
+    outcome: Any = yield
+    kit = item.stash.get(_KIT, None)
+    if kit is not None and outcome.excinfo is None:
+        try:
+            kit.check_expect()
+        except BaseException as e:
+            outcome.force_exception(e)
 
 
 def _env(request: pytest.FixtureRequest) -> dict[str, str]:
