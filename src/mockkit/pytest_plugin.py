@@ -332,7 +332,9 @@ def pytest_deselected(items: list[pytest.Item]) -> None:
 def _markers(node: Any) -> list[Any]:
     """The `mockkit` markers that apply to a test, closest first. A `no_mockkit` marker on the way out ends the
     list: what a file says beyond it does not reach the test."""
-    out = []
+    out: list[Any] = []
+    if any(m.name == "no_mockkit" for m in getattr(node, "own_markers", ())):
+        return out  # on the test itself, or on one of its parameter sets (pytest lists those last)
     for m in node.iter_markers():
         if m.name == "no_mockkit":
             break
@@ -347,6 +349,8 @@ def _mocks_on(item: Any) -> bool:
     markers apply, the nearer one wins (a test's own over its class's, a class's over its module's)."""
     if "mockkit" in getattr(item, "fixturenames", ()):
         return True  # pytest runs a fixture the test asks for, whatever a marker says
+    if any(m.name == "no_mockkit" for m in getattr(item, "own_markers", ())):
+        return False  # on the test itself or on one parameter set: off, also next to a `mockkit` marker
     for m in item.iter_markers():  # closest first: the nearer of `mockkit` and `no_mockkit` decides
         if m.name in ("mockkit", "no_mockkit"):
             return bool(m.name == "mockkit")

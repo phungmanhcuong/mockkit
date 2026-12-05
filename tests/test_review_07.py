@@ -569,3 +569,35 @@ def test_ok():
     res = proj(test, {"mocks/test_orders/test_live.json": LIST})
     assert "test_live.json belongs to a test marked no_mockkit" in text(res)
     assert "set mockkit_auto = true" not in text(res)
+
+
+# -- R8 ----------------------------------------------------------------------------------------------------------
+def test_r8_no_mockkit_on_one_parameter_set_turns_the_mocks_off_for_it(proj):
+    test = """
+import os, pytest
+
+@pytest.mark.mockkit(env={"A": "1"})
+@pytest.mark.parametrize("x", [pytest.param(1, marks=pytest.mark.no_mockkit), 2])
+def test_p(x):
+    assert ("A" in os.environ) == (x == 2)
+"""
+    proj(test, ini="mockkit_offline = true").assert_outcomes(passed=2)
+
+
+def test_r8_a_json_body_with_leading_space_is_compared_as_json(tmp_path, region):
+    doc = {"env": {"Q": "{queue.q}"}, "resources": {"queues": ["q"]}, "expect": {"queues": {"q": [{"id": 1}]}}}
+    with kit_for(tmp_path, doc):
+        boto3.client("sqs").send_message(QueueUrl=os.environ["Q"], MessageBody=' \n{"id": 1}')
+
+
+def test_r8_a_section_of_the_wrong_kind_is_a_mock_error(tmp_path):
+    for doc in ({"aws": None}, {"aws": {"service": "s3"}}, {"http": "x"}):
+        with pytest.raises(MockError):
+            kit_for(tmp_path, doc)
+
+
+def test_r8_offline_can_be_switched_off_for_one_run(proj, monkeypatch):
+    monkeypatch.setenv("AWS_PROFILE", "sandbox")  # offline would take it away
+    test = "import os\n\ndef test_x():\n    assert os.environ.get('AWS_PROFILE') == 'sandbox'\n"
+    res = proj(test, ini="mockkit_offline = true", args=("-o", "mockkit_offline=false"))
+    res.assert_outcomes(passed=1)

@@ -53,7 +53,7 @@ mocks/
 |---|---|
 | `def test_ship()` in `test_orders.py` | `mocks/test_orders/test_ship.json` |
 | `def test_ship(self)` in `class TestOrders` | `mocks/test_orders/TestOrders__test_ship.json` |
-| `test_ship[paid]`, `test_ship[new]` (a parametrized test) | `mocks/test_orders/test_ship.json` for all its parameter sets |
+| `test_ship[o-1]`, `test_ship[o-7]` (a parametrized test) | `mocks/test_orders/test_ship.json` for all its parameter sets |
 
 - One file for all parameter sets fits only when they make the same calls and end the same way: a stub that a
   test does not use fails it at the end. If the parameter sets differ, write separate tests.
@@ -92,8 +92,10 @@ real answers, turns it off for that run. The second line is the new one. With
   that calls nothing is not affected.
 
 To leave one test without the mocks, mark it `@pytest.mark.no_mockkit` (it also works on a class, or for a whole
-file with `pytestmark = pytest.mark.no_mockkit`). When `mockkit` and `no_mockkit` both apply to a test, the
-nearer one wins: the test's own marker over its class's, and the class's over the file's. `mockkit_offline` still refuses real AWS calls for it.
+file with `pytestmark = pytest.mark.no_mockkit`). This is for a test that brings its own mocks, such as moto's
+`mock_aws` or a fake endpoint on your machine. When `mockkit` and `no_mockkit` both apply to a test, the
+nearer one wins: the test's own marker over its class's, and the class's over the file's. `mockkit_offline` still refuses real AWS calls for it, because that setting is for the whole run. To run tests
+against real AWS, start a separate run with `pytest -o mockkit_offline=false`.
 
 Without `mockkit_auto`, put `@pytest.mark.mockkit` on the tests that need mocks. The file is found the same way.
 
@@ -183,7 +185,7 @@ expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]
 | `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A body that is a JSON object or list is compared as JSON; any other body as text (`"42"`) |
 | `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order. A DynamoDB set is written as a list, in any order |
 | `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content, written as in `resources` (text, `{"file": ...}` or `{"$b64": ...}`) |
-| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the boto3 service name and the AWS operation, as the boto3 documentation of the method names it: `send_message` is `sqs.SendMessage`, `table.update_item` is `dynamodb.UpdateItem`. A wrong name is an error that lists the names that are close. This is also how to check a topic: `"sns.Publish": 1` |
+| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the boto3 service name and the AWS name of the operation: `send_message` is `sqs.SendMessage`, `table.update_item` is `dynamodb.UpdateItem`. It is the name in a "no stub for ..." message and in a stub's `operation`. A wrong name is an error that lists the names that are close. This is also how to check a topic: `"sns.Publish": 1` |
 
 The checks are exact: one message too many, or one field too many, fails. For a value that changes on every run,
 use a match operator from the [reference](reference.md#matching), such as `{"$regex": "^o-"}` or
@@ -192,7 +194,8 @@ use a match operator from the [reference](reference.md#matching), such as `{"$re
 `queues`, `tables` and `buckets` look into moto, so each name must be in `resources`. `calls` works for stubbed
 calls too. A call that has no stub already fails the test, so with stubs a count is most useful for "exactly
 once"; a count of `0` is for services that moto answers. In the next file, `"plain": true` lets you write
-DynamoDB values as plain JSON:
+DynamoDB values as plain JSON in a stub. Without it a stub uses DynamoDB's own form, `{"S": "o-2"}`. `resources`
+and `expect` always take plain JSON:
 
 <!-- file: examples/auto/mocks/test_orders/test_unpaid_order_is_skipped.json -->
 ```json

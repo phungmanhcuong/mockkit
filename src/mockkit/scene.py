@@ -264,7 +264,7 @@ class Scene:
         if self.services():
             import boto3
 
-            self._region = boto3.client("sts").meta.region_name  # the test's code may switch region later
+            self._region = boto3.session.Session().region_name  # the test's code may switch region later
         for n, t in self.tables.items():
             kit.table(n, *t["items"], key=t["key"], sort=t["sort"])
         for n in self.queues:
@@ -374,7 +374,7 @@ class Scene:
 
 def _message(body: str) -> Any:
     """A body that holds a JSON object or list is compared as JSON; any other body as the text it is ("42")."""
-    if body[:1] in ("{", "["):
+    if body.lstrip()[:1] in ("{", "["):
         try:
             return json.loads(body, parse_constant=_no_constant)
         except ValueError:
