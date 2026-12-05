@@ -244,6 +244,8 @@ def _mockkit_marker_activates(request: pytest.FixtureRequest) -> None:
     Without this, a forgotten fixture argument silently sends the calls to the real service.
     Also when the test does take it: this autouse fixture runs before the fixtures a test names, so in
     `def test(app, mockkit)` the `app` fixture already runs with the mocks on."""
+    if getattr(request.node, "path", None) is not None:
+        _no_orphans(request)  # for every test: a file whose only test lacks the marker is never loaded either
     if _mocks_on(request.node):
         request.getfixturevalue("mockkit")
 

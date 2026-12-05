@@ -387,7 +387,10 @@ def _no_constant(name: str) -> Any:
 
 
 def _show(v: Any) -> str:
-    return json.dumps(v, default=str, ensure_ascii=False, sort_keys=True)
+    def other(o: Any) -> Any:
+        return float(o) if isinstance(o, Decimal) else str(o)  # a number stays a number in the message
+
+    return json.dumps(v, default=other, ensure_ascii=False, sort_keys=True)
 
 
 def _show_objects(objects: dict[str, bytes]) -> str:

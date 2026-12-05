@@ -137,7 +137,7 @@ def test_a():
     pass
 '''
     res = proj(test, {"mocks/test_orders/old.json": LIST}, args=("--doctest-modules",))
-    assert "no test in test_orders.py uses ['old.json']" in text(res) and "AttributeError" not in text(res)
+    assert "no test in test_orders.py uses ['old.json']" in text(res) and "object has no attribute" not in text(res)
 
 
 def test_r3_deselecting_in_one_file_keeps_the_check_in_the_others(proj, pytester):
@@ -601,3 +601,20 @@ def test_r8_offline_can_be_switched_off_for_one_run(proj, monkeypatch):
     test = "import os\n\ndef test_x():\n    assert os.environ.get('AWS_PROFILE') == 'sandbox'\n"
     res = proj(test, ini="mockkit_offline = true", args=("-o", "mockkit_offline=false"))
     res.assert_outcomes(passed=1)
+
+
+# -- R9 ----------------------------------------------------------------------------------------------------------
+def test_r9_a_mock_file_is_checked_even_when_no_test_of_the_file_turns_the_mocks_on(proj):
+    """The only test lacks the marker: its file would never be loaded, and nothing would say so."""
+    res = proj("def test_charge():\n    pass\n", {"mocks/test_orders/test_charge.json": LIST}, ini="")
+    assert res.ret != 0
+    assert "test_charge.json belongs to a test that runs without the mocks" in text(res)
+
+
+def test_r9_a_number_in_the_failure_message_looks_like_a_number(tmp_path, region):
+    from decimal import Decimal
+
+    doc = {"resources": {"tables": {"t": []}}, "expect": {"tables": {"t": [{"pk": "1", "price": 20.5}]}}}
+    with pytest.raises(MockError) as e, kit_for(tmp_path, doc, settle=0):
+        boto3.resource("dynamodb").Table("t").put_item(Item={"pk": "1", "price": Decimal("19.99")})
+    assert '"price": 19.99' in str(e.value)
