@@ -3,6 +3,39 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-05
+
+The common AWS services, checked, and less to write at the start and end of a test. A test now walks every
+operation of every boto3 service through mockkit: 19,354 of 19,385 pass ([which services work](docs/services.md)).
+On four sample apps, the 14 lines of test code that only started or ended a test are gone; the mock file holds
+that data instead ([guide](docs/auto.md)).
+
+### Added
+- Event streams: Bedrock `ConverseStream` and `InvokeModelWithResponseStream`, S3 Select, Lambda response
+  streams. Write the stream as a list of events. An event that is an error is raised when the code reaches it.
+- The mock file is found by the test's name when the marker names none: `mocks/<test file>/<test>.json`. A JSON
+  file there that no test uses is an error, so a misspelled name cannot go unnoticed.
+- ini `mockkit_auto = true`: the mocks are on for every test, marker or not.
+- Mock file sections `env`, `resources` (moto tables, queues, topics and buckets, with their first content) and
+  `expect` (what queues, tables and buckets hold at the end, and how often calls happened).
+- `docs/services.md`, written by the test that walks all services, and 46 tests of what people use on 37 common
+  services (paginators, waiters, S3 transfers, presigned URLs, `boto3.resource`, retries, async clients).
+
+### Changed
+- An answer is checked for its field names and types only. It no longer needs every field the service model
+  calls required, and it may hold values the model allows only in a request (Kinesis `FailedRecordCount: 0`).
+- A waiter does not sleep between tries while a mock is on (a DynamoDB `table_exists` waiter took 20 s per try).
+- `--mockkit-fill` on a test with no file in the marker writes the test's own file. Before, it said that it
+  needed a file.
+- `ResponseMetadata.RetryAttempts` counts the tries before the answer, as botocore reports it.
+- DynamoDB `BatchWriteItem` and `BatchGetItem` answers get the empty `UnprocessedItems` / `UnprocessedKeys` that
+  AWS always sends, so `Table.batch_writer()` works with a short stub.
+- `mockkit_offline` sets a fake `AWS_ACCOUNT_ID`.
+
+### Fixed
+- In `def test(app, mockkit)`, the `app` fixture ran before the mocks were on, so an AWS call in it was not
+  mocked. The mocks now start before any fixture the test names.
+
 ## [0.6.0] - 2026-12-04
 
 Easier test setup. We set up three small apps from an empty folder to a passing test. With 0.5 that took 221 lines

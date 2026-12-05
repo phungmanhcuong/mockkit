@@ -1,0 +1,12 @@
+{
+  "env": {"ORDERS_TABLE": "orders", "LABELS_BUCKET": "labels", "SHIP_QUEUE": "{queue.ship}"},
+  "resources": {
+    "tables": {"orders": [{"pk": "o-1", "status": "paid"}]},
+    "queues": ["ship"],
+    "buckets": {"labels": {"o-1.txt": "LBL-1"}}
+  },
+  "expect": {
+    "queues": {"ship": [{"id": "o-1", "label": "LBL-1"}]},
+    "tables": {"orders": [{"pk": "o-1", "status": "shipping"}]}
+  }
+}

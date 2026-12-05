@@ -1,0 +1,208 @@
+# The start and the end of a test, done for you
+
+A test has three parts: set things up, call your code, check what happened. With mockkit 0.7 the first and the
+last part can live in the test's mock file. The test itself keeps only the call and its result:
+
+<!-- file: examples/auto/test_orders.py -->
+```python
+import orders
+
+
+def test_ship():
+    assert orders.ship("o-1") == "queued"
+
+
+def test_unpaid_order_is_skipped():
+    assert orders.ship("o-2") == "skipped"
+```
+
+There is no marker, no file name, no `import pytest`, and no line that creates a table or reads a queue. This page
+shows the three things that make it work:
+
+1. [The mock file is found by the test's name](#1-the-mock-file-is-found-by-the-tests-name).
+2. [One setting turns the mocks on for every test](#2-one-setting-turns-the-mocks-on-for-every-test).
+3. [The mock file sets the test up and checks it at the end](#3-the-mock-file-sets-the-test-up-and-checks-it-at-the-end).
+
+You can use each one without the others.
+
+## 1. The mock file is found by the test's name
+
+When the marker names no file, mockkit looks next to the test file:
+
+```text
+test_orders.py
+mocks/
+  test_orders/                          <- the test file's name
+    test_ship.json                      <- the test's name
+    test_unpaid_order_is_skipped.json
+```
+
+| Test | Its file |
+|---|---|
+| `def test_ship()` in `test_orders.py` | `mocks/test_orders/test_ship.json` |
+| `def test_ship(self)` in `class TestOrders` | `mocks/test_orders/TestOrders__test_ship.json` |
+| A parametrized test | One file for all its parameter sets |
+
+- A file you name in the marker still wins: `@pytest.mark.mockkit("mocks/shared.json")`.
+- `pytest --mockkit-fill` creates the file in this place and writes the stubs into it
+  ([setting up a test quickly](setup.md)).
+- The folder name `mocks` can be changed with `mockkit_mocks_dir` in `pytest.ini`.
+
+> [!WARNING]
+> A file with a misspelled name would never be used, and the test would run without its stubs and checks. So
+> mockkit refuses it: a JSON file in `mocks/test_orders/` that no test in `test_orders.py` uses is an error. The
+> message lists the names it expected. The check is skipped when you run only some of the tests (`-k`, `-m`, or a
+> test id).
+
+## 2. One setting turns the mocks on for every test
+
+<!-- file: examples/auto/pytest.ini -->
+```ini
+[pytest]
+mockkit_offline = true
+mockkit_auto = true
+```
+
+With `mockkit_auto = true` every test runs with the mocks on, marker or not.
+
+- A test that has a file uses it.
+- A test that has no file has no stubs. If its code calls AWS, the call fails with "no stub for ...". A test
+  that calls nothing is not affected.
+
+Without this setting, put `@pytest.mark.mockkit` on the tests that need mocks. The file is found the same way.
+
+## 3. The mock file sets the test up and checks it at the end
+
+A mock file can hold three more sections next to `aws` and `http`:
+
+| Section | When | What it does |
+|---|---|---|
+| `env` | start | Sets environment variables for the test |
+| `resources` | start | Makes tables, queues, topics and buckets in [moto](flows.md#moto), with their first content |
+| `expect` | end | Checks what the queues, tables and buckets hold, and how often calls happened |
+
+<!-- file: examples/auto/mocks/test_orders/test_ship.json -->
+```json
+{
+  "env": {"ORDERS_TABLE": "orders", "LABELS_BUCKET": "labels", "SHIP_QUEUE": "{queue.ship}"},
+  "resources": {
+    "tables": {"orders": [{"pk": "o-1", "status": "paid"}]},
+    "queues": ["ship"],
+    "buckets": {"labels": {"o-1.txt": "LBL-1"}}
+  },
+  "expect": {
+    "queues": {"ship": [{"id": "o-1", "label": "LBL-1"}]},
+    "tables": {"orders": [{"pk": "o-1", "status": "shipping"}]}
+  }
+}
+```
+
+`resources` needs moto: install `mockkit[moto]`. You do not have to write `moto=[...]`; the file names the
+services by what it declares.
+
+### `env`
+
+| You write | The test gets |
+|---|---|
+| `"TABLE": "orders"` | `orders` |
+| `"PAY_URL": "{url}"` | The address of mockkit's HTTP server |
+| `"SHIP_QUEUE": "{queue.ship}"` | The URL of the queue `ship` from `resources` |
+| `"NEWS": "{topic.news}"` | The ARN of the topic `news` from `resources` |
+
+- `env=` on the marker wins over the file, and can use the same `{...}` names.
+- A `{queue...}` or `{topic...}` name that `resources` does not have is an error. Other braces are kept as they
+  are, so a value may hold JSON.
+- The old values come back after the test.
+
+### `resources`
+
+| Kind | You write | Notes |
+|---|---|---|
+| `tables` | `"orders": [{"pk": "o-1"}]` | A list of items. The key is `pk` |
+| | `"prices": {"key": "sku", "sort": "day", "items": [...]}` | Your own key names, and a sort key |
+| `queues` | `["ship", "jobs.fifo"]` | A name that ends in `.fifo` makes a FIFO queue |
+| `topics` | `["news"]` | |
+| `buckets` | `"labels": {"o-1.txt": "LBL-1"}` | Key to text |
+| | `"files": {"logo.png": {"file": "logo.png"}}` | A file next to the mock file |
+| | `"files": {"raw": {"$b64": "AAH/"}}` | Bytes as base64 |
+
+These are made before your test starts, and they are gone when it ends. Making them is not counted as a call of
+your test.
+
+Indexes, versioned buckets and anything else: make them in Python with the [moto helpers](flows.md#moto) or boto3.
+
+### `expect`
+
+`expect` runs when the test body has passed, while the mocks are still on. A check that does not hold fails the
+test, and the message shows both sides:
+
+```text
+expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]
+  the file says [{"pk": "o-1", "status": "shipping"}]
+```
+
+| Check | You write | It holds when |
+|---|---|---|
+| `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A JSON body is compared as JSON |
+| `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order |
+| `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content |
+| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never |
+
+The checks are exact: one message too many, or one field too many, fails. For a value that changes on every run,
+use a match operator from the [reference](reference.md#matching), such as `{"$regex": "^o-"}` or
+`{"$exists": true}`.
+
+`queues`, `tables` and `buckets` look into moto, so each name must be in `resources`. `calls` works for stubbed
+calls too:
+
+<!-- file: examples/auto/mocks/test_orders/test_unpaid_order_is_skipped.json -->
+```json
+{
+  "env": {"ORDERS_TABLE": "orders"},
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {"TableName": "orders", "Key": {"pk": "o-2"}},
+      "response": {"Item": {"pk": "o-2", "status": "new"}}
+    }
+  ],
+  "expect": {"calls": {"sqs.SendMessage": 0, "dynamodb.UpdateItem": 0}}
+}
+```
+
+> [!NOTE]
+> - A message that your code received and did not delete is not in the queue, so `expect.queues` does not see it.
+> - Checking a queue takes its messages out. This is fine at the end of a test.
+> - If a check does not hold yet, mockkit waits up to `mockkit_settle` seconds (default 1) for a call from
+>   another thread, then looks again. A test whose checks hold does not wait.
+> - `calls` with `0` is checked when the test body ends. A call that a thread makes later is not seen by it; use
+>   `mockkit.verify(..., times=0, after=1)` in the test for that ([Mockito guide](mockito.md)).
+
+## What can go wrong, and what mockkit does
+
+| Mistake | What happens |
+|---|---|
+| The file name does not match a test | Error: no test uses this file, with the names that were expected |
+| A misspelled section or key, such as `"expects"` or `"queue"` | Error when the file is loaded, with the allowed keys |
+| `expect` names a queue that `resources` does not have | Error before the test starts |
+| `{queue.shpi}` in `env` | Error before the test starts |
+| The test body fails | The test fails with its own error; `expect` is not run on top of it |
+| `--mockkit-fill` or `--mockkit-record` writes the file | `env`, `resources` and `expect` are kept as they are |
+| `--mockkit-record` on a file with `resources` | Refused: a recording holds real answers, not moto's |
+
+## How much it saves
+
+Lines of test code that only start or end a test, on four small sample apps:
+
+| App | 0.6 | 0.7 | Lines in the mock file instead |
+|---|---:|---:|---:|
+| Refunds (DynamoDB, an HTTP payment, SQS) | 2 | 0 | 1 |
+| Shipping (two HTTP calls) | 1 | 0 | 1 |
+| Worker (SQS, S3, DynamoDB) | 2 | 0 | 1 |
+| Orders with moto (the example on this page) | 9 | 0 | 10 |
+| **Total** | **14** | **0** | **13** |
+
+The number of lines you write stays about the same. What changes is where they are: the test file holds only
+the call and its result, and the data sits in one JSON file per test, where `--mockkit-fill` also puts the stubs.

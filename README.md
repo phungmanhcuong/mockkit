@@ -25,7 +25,8 @@ and no network.
 
 | | |
 |---|---|
-| 🧩 **Any boto3 service** | DynamoDB, Lambda, S3, SQS, Textract, OpenSearch… one format for all |
+| 🧩 **Any boto3 service** | One format for all. A test walks all 19,385 operations of 434 services; [99.8% pass](docs/services.md) |
+| ⚙️ **Start and end done for you** | The mock file is found by the test's name, sets up env, tables and queues, and checks them [at the end](docs/auto.md) |
 | ✅ **Stubs checked on load** | Keys, types, operations and error codes are checked against botocore's own models |
 | 🔁 **Real retry behaviour** | A stubbed throttle goes through botocore's retry decision, as it would against AWS |
 | 🌐 **HTTP on a real server** | `requests`, `httpx`, `urllib3`, `opensearch-py`: anything that opens a socket |
@@ -154,6 +155,8 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 |---|---|
 | [Getting started](docs/getting-started.md) | Install, first test, project layout |
 | [Setting up a test quickly](docs/setup.md) | One ini line instead of a conftest; mockkit writes the stub files, you fill in the answers |
+| [The start and the end of a test](docs/auto.md) | No marker and no setup lines: the mock file is found by name, creates tables and queues, and checks them at the end |
+| [Which AWS services work](docs/services.md) | Every operation of every service, checked by a test; what a stub does not cover |
 | [Testing a whole flow](docs/flows.md) | Steps that depend on each other: messages, timing, memory, moto |
 | [Coming from Mockito](docs/mockito.md) | How often and in what order calls happened; lists in any order; answer functions |
 | [Writing stories](docs/writing-stories.md) | Given / When / Then tests and the living document |

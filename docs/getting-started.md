@@ -78,6 +78,8 @@ needs the HTTP server's URL (`mockkit.url`) or the call log (`mockkit.aws.calls`
 ## Next
 
 - Let mockkit write the stubs for you: [setting up a test quickly](setup.md) (`pytest --mockkit-fill`).
+- Keep setup and end checks out of the test: [the start and the end of a test](auto.md).
+- See [which AWS services work](services.md).
 
 - Copy a recipe from the [cookbook](cookbook.md).
 - Look up a key in the [reference](reference.md).

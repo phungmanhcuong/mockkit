@@ -12,6 +12,9 @@ allowed ones.
 | `openapi` | path | Contract for the `http` stubs (relative to the file): stub responses are checked on load, requests at teardown |
 | `description` | string | Free text |
 | `$schema` | string | For editors, see [editor help](#editor-help) |
+| `env` | object | Environment variables for the test; `{url}`, `{queue.NAME}`, `{topic.NAME}` are filled in ([start and end](auto.md#env)) |
+| `resources` | object | `tables`, `queues`, `topics`, `buckets` made in moto when the test starts ([start and end](auto.md#resources)) |
+| `expect` | object | `queues`, `tables`, `buckets`, `calls` checked when the test body has passed ([start and end](auto.md#expect)) |
 
 ## AWS stubs (`"aws": [...]`)
 
@@ -20,7 +23,7 @@ allowed ones.
 | `service` | string | boto3 service name: `dynamodb`, `lambda`, `s3`, `textract`, … |
 | `operation` | string | API operation: `GetItem`, `Invoke`, … (did-you-mean on a typo) |
 | `match` | object | Partial match on the request parameters (see [matching](#matching)) |
-| `response` | object | The parsed response as JSON. Timestamps as ISO strings, blobs as base64 or inline JSON, streams (Lambda `Payload`, S3 `Body`) as JSON, text, or `{"$b64": …}` |
+| `response` | object | The parsed response as JSON. Only the fields your code reads are needed; a wrong type or an unknown field is refused. Timestamps as ISO strings, blobs as base64 or inline JSON, streams (Lambda `Payload`, S3 `Body`) as JSON, text, or `{"$b64": …}`. An event stream (Bedrock `stream`, S3 Select `Payload`) is a list of events, each an object with one key; an event that is an error is raised when the code reaches it |
 | `error` | object | `code`, `message`, `status` (default 400), `extra` (modeled fields such as `Item`), `unmodeled: true` for real codes the model lacks |
 | `plain` | bool | DynamoDB items, keys and values in plain JSON; `null` becomes `{"NULL": true}` |
 | `times` | int ≥ 1 | Serve at most N times; with file order this makes sequences |
@@ -32,6 +35,10 @@ allowed ones.
 | `description` | string | Free text |
 
 Use exactly one of `response`, `error`, `from_document`, `response_file`.
+
+> [!NOTE]
+> A waiter (`client.get_waiter(...)`) does not sleep between tries while a mock is on, so a stubbed
+> "CREATING, then ACTIVE" takes no time. While `--mockkit-record` talks to real AWS, the real delay stays.
 
 > [!NOTE]
 > A stubbed error goes through botocore's own retry decision (all three retry modes). Throttle-then-success ends in
@@ -76,11 +83,14 @@ fails with the first difference for each candidate stub.
 
 | Item | Meaning |
 |---|---|
+| `@pytest.mark.mockkit` with no file | The test's own file is used when it exists: `mocks/<test file>/<test>.json` next to the test file (`<Class>__<test>.json` for a method). A JSON file in that folder that no test uses is an error ([start and end](auto.md)) |
+| ini `mockkit_auto` | `true`: the mocks are on for every test, marker or not. A test with no file has no stubs |
+| ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)` |
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
 | `env={"PAY_URL": "{url}"}` on the marker | Environment variables for the test; `{url}` is replaced with the HTTP server's address. The closest marker wins; the old values come back after the test |
-| ini `mockkit_offline` | `true`: fake AWS keys, no AWS profile or other credential source, and any AWS call to a host that is not local is refused, from before the root `conftest.py` is imported. Off with `--mockkit-record` |
+| ini `mockkit_offline` | `true`: fake AWS keys and a fake account id, no AWS profile or other credential source, and any AWS call to a host that is not local is refused, from before the root `conftest.py` is imported. Off with `--mockkit-record` |
 | `--mockkit-fill` | At the end of each test, write a stub to start from for every call no stub answered into the test's first mock file (created if missing). Stubs already there are never changed; see [setup](setup.md) |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
 

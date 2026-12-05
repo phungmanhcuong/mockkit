@@ -216,6 +216,11 @@ needs a real answer before it can make the next call. What goes away is the copy
 - no stubs pasted from the terminal;
 - no copied timestamp that breaks the next run.
 
+## Less in the test file
+
+From 0.7 the test needs no file name, and with `mockkit_auto = true` no marker. The mock file can also hold the
+environment variables, so `env=` moves out of the test. See [the start and the end of a test](auto.md).
+
 ## What we left out, and why
 
 | Idea | Why not |

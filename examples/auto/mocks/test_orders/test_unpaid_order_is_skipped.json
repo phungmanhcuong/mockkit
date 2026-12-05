@@ -1,0 +1,13 @@
+{
+  "env": {"ORDERS_TABLE": "orders"},
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {"TableName": "orders", "Key": {"pk": "o-2"}},
+      "response": {"Item": {"pk": "o-2", "status": "new"}}
+    }
+  ],
+  "expect": {"calls": {"sqs.SendMessage": 0, "dynamodb.UpdateItem": 0}}
+}

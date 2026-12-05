@@ -129,6 +129,46 @@ def test_living_document_matches_the_story_examples():
         fresh.unlink(missing_ok=True)
 
 
+def test_the_auto_guide_shows_the_real_files():
+    text = (ROOT / "docs/auto.md").read_text()
+    blocks = re.findall(r"<!-- file: ([^ ]+) -->\n```\w*\n(.*?)\n```", text, re.S)
+    assert len(blocks) == 4
+    for ref, code in blocks:
+        assert code == (ROOT / ref).read_text().rstrip(), ref
+
+
+def _auto_project(pytester, monkeypatch):
+    import shutil
+
+    shutil.copytree(ROOT / "examples/auto", pytester.path, dirs_exist_ok=True)
+    monkeypatch.syspath_prepend(pytester.path)
+    for k in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION"):
+        monkeypatch.delenv(k, raising=False)
+    for name in ("orders", "test_orders"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+
+def test_the_auto_example_passes_with_only_its_ini_and_its_mock_files(pytester, monkeypatch):
+    _auto_project(pytester, monkeypatch)
+    pytester.runpytest_subprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=2)
+
+
+def test_the_auto_guide_failure_message_and_the_misspelled_file_are_real(pytester, monkeypatch):
+    _auto_project(pytester, monkeypatch)
+    guide = (ROOT / "docs/auto.md").read_text()
+    f = pytester.path / "mocks/test_orders/test_ship.json"
+    app = pytester.path / "orders.py"  # a bug: the order is queued but its status is never updated
+    app.write_text(app.read_text().replace("    table.update_item(", "    return 'queued'\n    table.update_item("))
+    out = pytester.runpytest_subprocess("-q", "-p", "no:cacheprovider", "-k", "test_ship")
+    out.assert_outcomes(failed=1, deselected=1)
+    shown = 'expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]'
+    assert shown in guide and shown in out.stdout.str()
+    assert '  the file says [{"pk": "o-1", "status": "shipping"}]' in guide
+    f.rename(f.with_name("test_shpi.json"))
+    out = pytester.runpytest_subprocess("-q", "-p", "no:cacheprovider")
+    assert "no test in test_orders.py uses ['test_shpi.json']" in out.stdout.str()
+
+
 def _setup_project(pytester, monkeypatch):
     """examples/setup copied as a project of its own: its pytest.ini (mockkit_offline) is the only setup."""
     import shutil
