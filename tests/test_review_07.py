@@ -464,3 +464,41 @@ def test_r5_json_text_with_infinity_is_a_mismatch_not_a_crash(tmp_path, region):
     doc = {"resources": {"tables": {"t": [{"pk": "1", "raw": '{"x": Infinity}'}]}}, "expect": {"tables": {"t": want}}}
     with pytest.raises(MockError, match="expect.tables.t"), kit_for(tmp_path, doc, settle=0):
         pass
+
+
+# -- R6 ----------------------------------------------------------------------------------------------------------
+def test_r6_no_mockkit_on_a_test_wins_over_a_mockkit_marker_on_its_module(proj):
+    test = """
+import os, pytest
+
+pytestmark = pytest.mark.mockkit(env={"A": "1"})
+
+@pytest.mark.no_mockkit
+def test_live():
+    assert "A" not in os.environ
+
+def test_mocked():
+    assert os.environ["A"] == "1"
+
+@pytest.mark.no_mockkit
+class TestLive:
+    @pytest.mark.mockkit(env={"A": "2"})
+    def test_back_on(self):
+        assert os.environ["A"] == "2"
+"""
+    proj(test, ini="mockkit_offline = true").assert_outcomes(passed=3)
+
+
+def test_r6_the_unused_file_message_says_when_its_test_has_the_mocks_off(proj):
+    test = """
+import pytest
+
+@pytest.mark.mockkit
+def test_a():
+    pass
+
+def test_b():
+    pass
+"""
+    res = proj(test, {"mocks/test_orders/test_b.json": LIST}, ini="mockkit_offline = true")
+    assert "test_b.json belongs to a test that runs without the mocks" in text(res)

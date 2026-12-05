@@ -30,7 +30,7 @@ To try it:
 ```bash
 git clone https://github.com/phungmanhcuong/mockkit
 cd mockkit/examples/auto      # run pytest inside this folder, so that its pytest.ini is used
-pip install "mockkit[moto] @ git+https://github.com/phungmanhcuong/mockkit"
+pip install "../..[moto]"     # mockkit from the clone, with moto
 pytest
 ```
 
@@ -88,13 +88,15 @@ real answers, turns it off for that run. The second line is the new one. With
   that calls nothing is not affected.
 
 To leave one test without the mocks, mark it `@pytest.mark.no_mockkit` (it also works on a class, or for a whole
-file with `pytestmark = pytest.mark.no_mockkit`). `mockkit_offline` still refuses real AWS calls for it.
+file with `pytestmark = pytest.mark.no_mockkit`). When `mockkit` and `no_mockkit` both apply to a test, the
+nearer one wins: the test's own marker over its class's, and the class's over the file's. `mockkit_offline` still refuses real AWS calls for it.
 
 Without `mockkit_auto`, put `@pytest.mark.mockkit` on the tests that need mocks. The file is found the same way.
 
 ## 3. The mock file sets the test up and checks it at the end
 
-A mock file can hold three more sections next to `aws` and `http`:
+A mock file can hold three more sections next to `aws` and `http`, the lists of stubs for AWS calls and for web
+API calls ([getting started](getting-started.md)):
 
 | Section | When | What it does |
 |---|---|---|
@@ -153,7 +155,10 @@ services by what it declares.
 These are made before your test starts, and they are gone when it ends. Making them is not counted as a call of
 your test.
 
-Indexes, versioned buckets and anything else: make them in Python with the [moto helpers](flows.md#moto) or boto3.
+Indexes, versioned buckets, an empty table with a number key, and anything else: make them in Python with the
+[moto helpers](flows.md#moto) or boto3. For a service that the file's `resources` do not use, name it on the
+marker, such as `@pytest.mark.mockkit(moto=["dynamodb"])`. `expect` can only check what `resources` declares;
+check the rest in the test.
 
 ### `expect`
 
@@ -170,7 +175,7 @@ expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]
 | `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A body that is a JSON object or list is compared as JSON; any other body as text (`"42"`) |
 | `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order. A DynamoDB set is written as a list, in any order |
 | `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content, written as in `resources` (text, `{"file": ...}` or `{"$b64": ...}`) |
-| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the service and the AWS operation (`sqs.SendMessage`, not `send_message`); a misspelled name is an error. This is also how to check a topic: `"sns.Publish": 1` |
+| `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the service and the AWS operation: the boto3 method name without underscores, each word with a capital (`send_message` is `sqs.SendMessage`, `table.update_item` is `dynamodb.UpdateItem`). A misspelled name is an error. This is also how to check a topic: `"sns.Publish": 1` |
 
 The checks are exact: one message too many, or one field too many, fails. For a value that changes on every run,
 use a match operator from the [reference](reference.md#matching), such as `{"$regex": "^o-"}` or
@@ -202,7 +207,7 @@ DynamoDB values as plain JSON:
 > - `expect.queues` sees every message the queue holds. A message that your code received and did not delete
 >   is still in the queue, so it counts. So does a delayed message.
 > - Looking at a queue does not take anything out of it.
-> - If a check does not hold yet, mockkit waits up to `mockkit_settle` seconds (default 1) for a call from
+> - If a check does not hold yet, mockkit waits up to `mockkit_settle` seconds (set in `pytest.ini`, default 1) for a call from
 >   another thread, and looks again after each new call. A test whose checks hold does not wait.
 > - `calls` with `0` is checked when the test body ends. A call that a thread makes later is not seen by it; use
 >   `mockkit.verify(..., times=0, after=1)` in the test for that, where `mockkit` is the fixture the test takes

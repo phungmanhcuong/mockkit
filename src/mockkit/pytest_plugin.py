@@ -331,11 +331,14 @@ def pytest_deselected(items: list[pytest.Item]) -> None:
 
 def _mocks_on(item: Any) -> bool:
     """Are the mocks on for this test? With a `mockkit` marker, with the `mockkit` fixture among its arguments
-    (or those of its fixtures), or with ini `mockkit_auto` unless the test is marked `no_mockkit`."""
-    if item.get_closest_marker("mockkit") is not None or "mockkit" in getattr(item, "fixturenames", ()):
+    (or those of its fixtures), or with ini `mockkit_auto`. A `no_mockkit` marker turns them off; when both
+    markers apply, the nearer one wins (a test's own over its class's, a class's over its module's)."""
+    for m in item.iter_markers():  # closest first: the nearer of `mockkit` and `no_mockkit` decides
+        if m.name in ("mockkit", "no_mockkit"):
+            return bool(m.name == "mockkit")
+    if "mockkit" in getattr(item, "fixturenames", ()):
         return True
-    auto = item.config.getini("mockkit_auto") and isinstance(item, pytest.Function)
-    return bool(auto) and item.get_closest_marker("no_mockkit") is None
+    return bool(item.config.getini("mockkit_auto")) and isinstance(item, pytest.Function)
 
 
 def _uses_own_file(item: Any) -> bool:
@@ -379,7 +382,7 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
     if picked or not folder.is_dir():
         done.add(folder)
         return
-    used, names = set(), []
+    used, names, off = set(), [], set()
     for item in request.session.items:
         if getattr(item, "path", None) != request.node.path:
             continue
@@ -387,6 +390,8 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
         if own is not None and _uses_own_file(item):
             names.append(own.name)
             used.add(own.resolve())
+        elif own is not None and not _mocks_on(item):
+            off.add(own.name)
         for m in item.iter_markers("mockkit"):
             used |= {(path.parent / str(f)).resolve() for f in m.args if isinstance(f, (str, Path))}
     for f in list(used):
@@ -402,10 +407,16 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
     if not orphans:
         done.add(folder)  # only a clean folder is remembered: the error is raised for every test of the file,
     if orphans:  # so an xfail mark or a rerun of the first test cannot hide it
+        hint = "".join(
+            f" {n} belongs to a test that runs without the mocks: mark it @pytest.mark.mockkit, or set "
+            f"mockkit_auto = true."
+            for n in orphans
+            if n in off
+        )
         raise MockError(
             f"{folder}: no test in {path.name} uses {orphans}. A mock file is found by its test's name "
             f"({', '.join(dict.fromkeys(sorted(names))) or 'here: none'}); rename the file, name it in a marker, "
-            f"or delete it"
+            f"or delete it.{hint}"
         )
 
 
