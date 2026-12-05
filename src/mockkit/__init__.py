@@ -137,6 +137,8 @@ class Kit:
         import threading
 
         self._thread = threading.get_ident()
+        self._settled = False  # a Kit entered again starts, checks and waits again
+        self.scene.reset()
         need = self.scene.services()
         if need and self.record:
             raise MockError("record mode writes real answers; a mock file with `resources` (moto) cannot be recorded")
@@ -234,8 +236,10 @@ class Kit:
             self.drain()
             problems = self.scene.problems(self)
             left = end - time.monotonic()
-            if not problems or left <= 0:
+            if not problems:
                 return problems
+            if left <= 0:  # an error in another thread is often why a check does not hold: show it with it
+                return problems + self._thread_errors()
             self.log.wait_for_more(seen, left)
 
     def __exit__(self, exc_type: Any, *rest: Any) -> None:

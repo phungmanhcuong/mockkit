@@ -9,5 +9,5 @@
       "response": {"Item": {"pk": "o-2", "status": "new"}}
     }
   ],
-  "expect": {"calls": {"sqs.SendMessage": 0, "dynamodb.UpdateItem": 0}}
+  "expect": {"calls": {"dynamodb.GetItem": 1}}
 }

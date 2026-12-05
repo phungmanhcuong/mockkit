@@ -390,6 +390,13 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
         for m in item.iter_markers("mockkit"):
             used |= {(path.parent / str(f)).resolve() for f in m.args if isinstance(f, (str, Path))}
     for f in list(used):
+        if f.parent == folder.resolve() and f.exists():
+            import json
+
+            try:
+                json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return  # a mock file with a JSON mistake: its own error follows when it is loaded
         used |= _content_files(f)
     orphans = sorted(f.name for f in folder.glob("*.json") if f.resolve() not in used)
     if not orphans:

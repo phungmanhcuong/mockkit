@@ -25,10 +25,11 @@ shows the three things that make it work:
 
 You can use each one without the others.
 
-To try it, copy the folder [examples/auto](../examples/auto) and run:
+To try it:
 
 ```bash
-cd auto        # the copied folder: pytest reads the pytest.ini in the folder it is run from
+git clone https://github.com/phungmanhcuong/mockkit
+cd mockkit/examples/auto      # run pytest inside this folder, so that its pytest.ini is used
 pip install "mockkit[moto] @ git+https://github.com/phungmanhcuong/mockkit"
 pytest
 ```
@@ -54,8 +55,8 @@ mocks/
 | `def test_ship(self)` in `class TestOrders` | `mocks/test_orders/TestOrders__test_ship.json` |
 | `test_ship[paid]`, `test_ship[new]` (a parametrized test) | `mocks/test_orders/test_ship.json` for all its parameter sets |
 
-- One file for all parameter sets fits only when they make the same calls and end the same way. If they do not,
-  write separate tests.
+- One file for all parameter sets fits only when they make the same calls and end the same way: a stub that a
+  test does not use fails it at the end. If the parameter sets differ, write separate tests.
 - A file you name in the marker is used instead: `@pytest.mark.mockkit("mocks/shared.json")`. The path is
   relative to the test file.
 - `pytest --mockkit-fill` creates the file in this place and writes the stubs into it
@@ -78,7 +79,8 @@ mockkit_auto = true
 ```
 
 The first line is not new: `mockkit_offline` gives every test fake AWS keys and a region, and refuses any real
-AWS call ([setup](setup.md#1-one-setting-instead-of-a-setup-file)). The second line is the new one. With
+AWS call ([setup](setup.md#1-one-setting-instead-of-a-setup-file)). Only `--mockkit-record`, which records
+real answers, turns it off for that run. The second line is the new one. With
 `mockkit_auto = true` every test runs with the mocks on, marker or not.
 
 - A test that has a file uses it.
@@ -140,7 +142,7 @@ services by what it declares.
 | Kind | You write | Notes |
 |---|---|---|
 | `tables` | `"orders": [{"pk": "o-1"}]` | A list of items. The key is `pk`. `[]` makes an empty table |
-| | `"prices": {"key": "sku", "sort": "day", "items": [...]}` | Your own key names, and a sort key |
+| | `"prices": {"key": "sku", "sort": "day", "items": [...]}` | Your own key names. `sort` (a sort key) and `items` can be left out. A key is text unless the first item gives it a number |
 | `queues` | `["ship", "jobs.fifo"]` | A name that ends in `.fifo` makes a FIFO queue |
 | `topics` | `["news"]` | |
 | `buckets` | `"labels": {"o-1.txt": "LBL-1"}` | Key to text |
@@ -167,7 +169,7 @@ expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]
 |---|---|---|
 | `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A body that is a JSON object or list is compared as JSON; any other body as text (`"42"`) |
 | `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order. A DynamoDB set is written as a list, in any order |
-| `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content |
+| `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content, written as in `resources` (text, `{"file": ...}` or `{"$b64": ...}`) |
 | `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the service and the AWS operation (`sqs.SendMessage`, not `send_message`); a misspelled name is an error. This is also how to check a topic: `"sns.Publish": 1` |
 
 The checks are exact: one message too many, or one field too many, fails. For a value that changes on every run,
@@ -175,7 +177,9 @@ use a match operator from the [reference](reference.md#matching), such as `{"$re
 `{"$exists": true}`.
 
 `queues`, `tables` and `buckets` look into moto, so each name must be in `resources`. `calls` works for stubbed
-calls too. In the next file, `"plain": true` lets you write DynamoDB values as plain JSON:
+calls too. A call that has no stub already fails the test, so with stubs a count is most useful for "exactly
+once"; a count of `0` is for services that moto answers. In the next file, `"plain": true` lets you write
+DynamoDB values as plain JSON:
 
 <!-- file: examples/auto/mocks/test_orders/test_unpaid_order_is_skipped.json -->
 ```json
@@ -190,7 +194,7 @@ calls too. In the next file, `"plain": true` lets you write DynamoDB values as p
       "response": {"Item": {"pk": "o-2", "status": "new"}}
     }
   ],
-  "expect": {"calls": {"sqs.SendMessage": 0, "dynamodb.UpdateItem": 0}}
+  "expect": {"calls": {"dynamodb.GetItem": 1}}
 }
 ```
 
@@ -201,7 +205,8 @@ calls too. In the next file, `"plain": true` lets you write DynamoDB values as p
 > - If a check does not hold yet, mockkit waits up to `mockkit_settle` seconds (default 1) for a call from
 >   another thread, and looks again after each new call. A test whose checks hold does not wait.
 > - `calls` with `0` is checked when the test body ends. A call that a thread makes later is not seen by it; use
->   `mockkit.verify(..., times=0, after=1)` in the test for that ([Mockito guide](mockito.md)).
+>   `mockkit.verify(..., times=0, after=1)` in the test for that, where `mockkit` is the fixture the test takes
+>   as an argument ([Mockito guide](mockito.md)).
 
 ## What can go wrong, and what mockkit does
 
@@ -224,7 +229,7 @@ Lines of test code that only start or end a test, on four small sample apps:
 | Refunds (DynamoDB, an HTTP payment, SQS) | 2 | 0 | 1 |
 | Shipping (two HTTP calls) | 1 | 0 | 1 |
 | Worker (SQS, S3, DynamoDB) | 2 | 0 | 1 |
-| Orders with moto (the example on this page) | 9 | 0 | 10 |
+| Orders with moto (`test_ship` on this page) | 9 | 0 | 10 |
 | **Total** | **14** | **0** | **13** |
 
 The number of lines you write stays about the same. What changes is where they are: the test file holds only

@@ -65,7 +65,7 @@ def _number(v: Any) -> Any:
     if isinstance(v, float):
         v = Decimal(str(v))
     if isinstance(v, Decimal):
-        return int(v) if v == v.to_integral_value() else v
+        return int(v) if v.is_finite() and v == v.to_integral_value() else v
     return v
 
 
@@ -94,7 +94,7 @@ def same(expected: Any, actual: Any) -> bool:
         return isinstance(actual, list) and same_items(expected["$unordered"], list(actual))
     if isinstance(expected, dict) and set(expected) == {"$json"}:
         try:
-            return isinstance(actual, str) and same(expected["$json"], json.loads(actual))
+            return isinstance(actual, str) and same(expected["$json"], json.loads(actual, parse_constant=_no_constant))
         except ValueError:
             return False
     if isinstance(expected, dict) and set(expected) in OPERATORS:
@@ -147,6 +147,11 @@ class Scene:
         self.names: dict[str, str] = {}  # "queue.ship" -> its URL, "topic.x" -> its ARN, once created
         self.checked = False  # the end checks ran (once, also when the plugin ran them before the mocks stop)
         self._read: dict[str, list] = {}  # only when moto cannot be looked into: messages taken out so far
+        self._region: str | None = None  # where the resources were made; the end checks look there
+
+    def reset(self) -> None:
+        """Before each start: nothing is left of an earlier run of the same Kit."""
+        self.names, self.checked, self._read, self._region = {}, False, {}, None
 
     # -- loading -------------------------------------------------------------------------------------------
     def add(self, doc: dict, name: str, folder: Path) -> None:
@@ -256,6 +261,10 @@ class Scene:
                     raise MockError(
                         f"expect.{part}.{n}: no such name in resources.{part} (it holds {sorted(declared)})"
                     )
+        if self.services():
+            import boto3
+
+            self._region = boto3.client("sts").meta.region_name  # the test's code may switch region later
         for n, t in self.tables.items():
             kit.table(n, *t["items"], key=t["key"], sort=t["sort"])
         for n in self.queues:
@@ -294,9 +303,10 @@ class Scene:
 
             from . import moto_backend
 
+            r = self._region
             with moto_backend.setup():
                 for q, want in self.expect["queues"].items():
-                    got = self._messages(boto3.client("sqs"), q, self.names[f"queue.{q}"])
+                    got = self._messages(boto3.client("sqs", region_name=r), q, self.names[f"queue.{q}"])
                     ok = same(want, got) if q.endswith(".fifo") else same_items(want, got)
                     if not ok:
                         order = "in this order" if q.endswith(".fifo") else "in any order"
@@ -304,11 +314,11 @@ class Scene:
                             f"expect.queues.{q}: the queue holds {_show(got)}\n  the file says ({order}) {_show(want)}"
                         )
                 for t, want in self.expect["tables"].items():
-                    got = self._items(boto3.resource("dynamodb").Table(t))
+                    got = self._items(boto3.resource("dynamodb", region_name=r).Table(t))
                     if not same_items(want, got):
                         out.append(f"expect.tables.{t}: the table holds {_show(got)}\n  the file says {_show(want)}")
                 for b, want_objects in self.expect["buckets"].items():
-                    got_objects = self._objects(boto3.client("s3"), b)
+                    got_objects = self._objects(boto3.client("s3", region_name=r), b)
                     if got_objects != want_objects:
                         out.append(
                             f"expect.buckets.{b}: the bucket holds {_show_objects(got_objects)}\n"

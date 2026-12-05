@@ -392,3 +392,75 @@ def test_r4_an_empty_bucket_can_be_declared_and_checked(tmp_path, region):
     }
     with kit_for(tmp_path, doc):
         boto3.client("s3").put_object(Bucket="out-bkt", Key="a.txt", Body=b"done")
+
+
+# -- R5 ----------------------------------------------------------------------------------------------------------
+def test_r5_a_failed_expectation_is_seen_by_other_plugins_call_hooks(proj, pytester):
+    pytester.makeconftest(
+        """
+import pytest
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    outcome = yield
+    print("SEEN", "failed" if outcome.excinfo else "passed")
+"""
+    )
+    doc = {"expect": {"calls": {"sqs.ListQueues": 1}}}
+    res = proj("def test_x():\n    pass\n", {"mocks/test_orders/test_x.json": doc}, args=("-s",))
+    res.assert_outcomes(failed=1)
+    assert "SEEN failed" in text(res)
+
+
+def test_r5_a_mock_file_with_a_json_mistake_is_reported_as_that(proj):
+    files = {
+        "mocks/test_orders/test_x.json": '{"resources": {"buckets": {"bkt-one": {"a": {"file": "payload.json"}}}},}',
+        "mocks/test_orders/payload.json": "{}",
+    }
+    res = proj("def test_x():\n    pass\n", files)
+    res.assert_outcomes(errors=1)
+    assert "test_x.json" in text(res) and "no test in test_orders.py uses" not in text(res)
+
+
+def test_r5_a_failed_expectation_shows_the_error_a_thread_hid(tmp_path, region):
+    doc = {
+        "env": {"Q": "{queue.q}"},
+        "resources": {"queues": ["q"]},
+        "expect": {"queues": {"q": ["done"]}},
+    }
+    with pytest.raises(MockError) as e, kit_for(tmp_path, doc, settle=0):
+
+        def worker():
+            try:
+                boto3.client("dynamodb").get_item(TableName="t", Key={"pk": {"S": "1"}})  # no stub: the cause
+                boto3.client("sqs").send_message(QueueUrl=os.environ["Q"], MessageBody="done")
+            except Exception:
+                pass  # code that catches everything hides it
+
+        t = threading.Thread(target=worker)
+        t.start()
+        t.join()
+    assert "expect.queues.q" in str(e.value) and "no stub for dynamodb.GetItem" in str(e.value)
+
+
+def test_r5_the_end_checks_look_where_the_resources_were_made(tmp_path, region, monkeypatch):
+    doc = {"resources": {"tables": {"t": [{"pk": "1"}]}}, "expect": {"tables": {"t": [{"pk": "1"}]}}}
+    with kit_for(tmp_path, doc):
+        monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-west-1")  # the code under test switched region
+
+
+def test_r5_a_kit_used_twice_checks_twice(tmp_path, region):
+    doc = {"env": {"Q": "{queue.q}"}, "resources": {"queues": ["q"]}, "expect": {"queues": {"q": ["hi"]}}}
+    kit = kit_for(tmp_path, doc)
+    with kit:
+        boto3.client("sqs").send_message(QueueUrl=os.environ["Q"], MessageBody="hi")
+    kit.settle = 0
+    with pytest.raises(MockError, match="expect.queues.q"), kit:
+        pass
+
+
+def test_r5_json_text_with_infinity_is_a_mismatch_not_a_crash(tmp_path, region):
+    want = [{"pk": "1", "raw": {"$json": {"x": 1}}}]
+    doc = {"resources": {"tables": {"t": [{"pk": "1", "raw": '{"x": Infinity}'}]}}, "expect": {"tables": {"t": want}}}
+    with pytest.raises(MockError, match="expect.tables.t"), kit_for(tmp_path, doc, settle=0):
+        pass
