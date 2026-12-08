@@ -17,19 +17,22 @@ from typing import Any
 
 import boto3
 import requests
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 REGION = "ap-southeast-1"
+# A Lambda function must not hang on a slow call until its own timeout: every client gets explicit limits.
+CLIENT = Config(connect_timeout=3, read_timeout=10, retries={"max_attempts": 3})
 WEIGHT_G = {"kettle": 750, "mug": 300}
 PRICE_CENTS = {"kettle": 3150, "mug": 900}
 
 
 def _table(name: str) -> Any:
-    return boto3.resource("dynamodb", region_name=REGION).Table(os.environ[name])
+    return boto3.resource("dynamodb", region_name=REGION, config=CLIENT).Table(os.environ[name])
 
 
 def _send(queue: str, body: dict) -> None:
-    boto3.client("sqs", region_name=REGION).send_message(QueueUrl=os.environ[queue], MessageBody=json.dumps(body))
+    boto3.client("sqs", region_name=REGION, config=CLIENT).send_message(QueueUrl=os.environ[queue], MessageBody=json.dumps(body))
 
 
 # -- A ----------------------------------------------------------------------------------------------------------
