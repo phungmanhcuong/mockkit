@@ -32,7 +32,8 @@ def _table(name: str) -> Any:
 
 
 def _send(queue: str, body: dict) -> None:
-    boto3.client("sqs", region_name=REGION, config=CLIENT).send_message(QueueUrl=os.environ[queue], MessageBody=json.dumps(body))
+    sqs = boto3.client("sqs", region_name=REGION, config=CLIENT)
+    sqs.send_message(QueueUrl=os.environ[queue], MessageBody=json.dumps(body))
 
 
 # -- A ----------------------------------------------------------------------------------------------------------
