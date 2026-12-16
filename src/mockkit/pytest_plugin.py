@@ -49,6 +49,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default="mocks",
     )
     parser.addini(
+        "mockkit_aws",
+        "AWS stubs on (default). false: AWS calls are left to another tool, such as a service simulator, and "
+        "`story` and HTTP stubs still work",
+        type="bool",
+        default=True,
+    )
+    parser.addini(
         "mockkit_auto",
         "mocks on for every test, marker or not; a test with no mock file has no stubs, so any AWS call fails",
         type="bool",
@@ -172,8 +179,8 @@ def pytest_configure(config: pytest.Config) -> None:
         config.stash[_OFFLINE_ON] = True
     config.addinivalue_line(
         "markers",
-        "mockkit(*files, strict=True, moto=[], env={}): mock files (paths relative to the test file), moto services, "
-        'environment variables ("{url}" = the HTTP server)',
+        "mockkit(*files, strict=True, moto=[], env={}, aws=True): mock files (paths relative to the test file), "
+        'moto services, environment variables ("{url}" = the HTTP server), aws=False leaves AWS to another tool',
     )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
     config.addinivalue_line("markers", "no_mockkit: with ini mockkit_auto, leave this test without the mocks")
@@ -258,13 +265,19 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     files: list[str] = []
     strict = None
     for m in _markers(request.node):
-        unknown = sorted(set(m.kwargs) - {"strict", "moto", "env"})
+        unknown = sorted(set(m.kwargs) - {"strict", "moto", "env", "aws"})
         if unknown:  # a typo such as evn= would otherwise be ignored without a word
-            raise MockError(f"@pytest.mark.mockkit: unknown option {unknown[0]}=; the options are strict, moto, env")
+            raise MockError(
+                f"@pytest.mark.mockkit: unknown option {unknown[0]}=; the options are strict, moto, env, aws"
+            )
         files += m.args
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
     moto = next((m.kwargs["moto"] for m in _markers(request.node) if "moto" in m.kwargs), ())
+    aws = next(
+        (bool(m.kwargs["aws"]) for m in _markers(request.node) if "aws" in m.kwargs),
+        bool(request.config.getini("mockkit_aws")),
+    )
     _no_orphans(request)
     own = own_file(request.node)
     writes = request.config.getoption("mockkit_fill") or request.config.getoption("mockkit_record")
@@ -285,6 +298,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         settle=settle,
         fill=fill,
         apply_env=False,  # through monkeypatch below
+        aws=aws,
     )
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)

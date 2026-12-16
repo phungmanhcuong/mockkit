@@ -826,3 +826,132 @@ def test_dyn(request):
         "--mockkit-stories=docs/stories.md",
     )
     assert "**Given** 12 kettles are in stock" in (project.path / "docs" / "stories.md").read_text()
+
+
+# -- stories next to another tool that answers AWS (aws=False / mockkit_aws = false) -----------------------------
+OTHER_TOOL = '''
+import boto3
+from botocore.stub import Stubber
+
+
+def stubbed_table():
+    """Stands in for a service simulator: something other than mockkit answers the AWS call."""
+    client = boto3.client("dynamodb", region_name="ap-southeast-1")
+    stub = Stubber(client)
+    stub.add_response("get_item", {"Item": {"pk": {"S": "SKU#kettle"}, "qty": {"N": "12"}}})
+    stub.activate()
+    return client
+
+
+def qty(client):
+    return int(client.get_item(TableName="inventory", Key={"pk": {"S": "SKU#kettle"}})["Item"]["qty"]["N"])
+'''
+
+
+def test_with_aws_off_a_story_runs_next_to_another_tool_that_answers_aws(project):
+    project.makepyfile(other=OTHER_TOOL)
+    r = run(
+        project,
+        """
+import other
+
+@pytest.mark.mockkit(aws=False)
+def test_stock(story):
+    \"\"\"A simulator answers the AWS call; the story only tells it.\"\"\"
+    story.given("12 kettles are in stock")
+    client = other.stubbed_table()
+    with story.when("the stock is read") as left:
+        left.value = other.qty(client)
+    with story.then("it is 12"):
+        assert left.value == 12
+""",
+    )
+    r.assert_outcomes(passed=1)
+
+
+def test_the_ini_setting_turns_aws_stubs_off_for_every_test(project):
+    project.makepyfile(other=OTHER_TOOL)
+    project.makeini("[pytest]\nmockkit_aws = false\n")
+    r = run(
+        project,
+        """
+import other
+
+def test_stock(story):
+    client = other.stubbed_table()
+    left = story.when("the stock is read", other.qty, client)
+    with story.then("it is 12"):
+        assert left.value == 12
+""",
+    )
+    r.assert_outcomes(passed=1)
+
+
+def test_with_aws_on_mockkit_still_refuses_a_call_it_has_no_stub_for(project):
+    project.makepyfile(other=OTHER_TOOL)
+    r = run(
+        project,
+        """
+import other
+
+def test_stock(story):
+    client = other.stubbed_table()
+    left = story.when("the stock is read", other.qty, client)
+    with story.then("it is 12"):
+        assert left.value == 12
+""",
+    )
+    r.assert_outcomes(failed=1)
+    r.stdout.fnmatch_lines(["*no stub for dynamodb.GetItem*"])
+
+
+def test_with_aws_off_an_aws_stub_is_refused_with_a_reason(project):
+    r = run(
+        project,
+        """
+@pytest.mark.mockkit(aws=False)
+def test_stock(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+""",
+    )
+    r.assert_outcomes(failed=1)
+    r.stdout.fnmatch_lines(["*AWS stubs are off for this test*"])
+
+
+def test_aws_off_cannot_be_combined_with_moto():
+    from mockkit import Kit, MockError
+
+    with pytest.raises(MockError, match="aws=False"):
+        Kit(aws=False, moto=["sqs"])
+
+
+def test_the_document_says_stubs_answer_only_when_stubs_were_used(project, tmp_path):
+    project.makepyfile(other=OTHER_TOOL)
+    run(
+        project,
+        """
+import other
+
+@pytest.mark.mockkit(aws=False)
+def test_simulated(story):
+    story.given("12 kettles are in stock")
+    client = other.stubbed_table()
+    with story.when("the stock is read") as left:
+        left.value = other.qty(client)
+    with story.then("it is 12"):
+        assert left.value == 12
+""",
+        f"--mockkit-stories={tmp_path / 'plain.md'}",
+    )
+    assert "answered from mockkit stub files" not in (tmp_path / "plain.md").read_text()
+    run(
+        project,
+        """
+def test_stubbed(story):
+    story.given("12 kettles are in stock", stub="stock/kettles_12")
+    with story.then("the stub is loaded"):
+        assert True
+""",
+        f"--mockkit-stories={tmp_path / 'stubbed.md'}",
+    )
+    assert "answered from mockkit stub files" in (tmp_path / "stubbed.md").read_text()

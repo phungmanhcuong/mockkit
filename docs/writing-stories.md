@@ -31,6 +31,7 @@ def test_customer_cannot_reserve_more_than_in_stock(story):
 - [Features, titles and examples](#features-titles-and-examples)
 - [When a story fails](#when-a-story-fails)
 - [The living document](#the-living-document)
+- [Stories with a service simulator](#stories-with-a-service-simulator)
 - [Style rules](#style-rules)
 
 ## The `story` fixture
@@ -251,6 +252,38 @@ document cannot go stale. The same check fits any project:
 ```bash
 pytest tests --mockkit-stories=docs/stories.md && git diff --exit-code docs/stories.md
 ```
+
+## Stories with a service simulator
+
+A story can tell a test that a service simulator (or moto, or LocalStack) answers instead of mockkit's stubs. Turn
+AWS stubs off, so mockkit leaves the AWS calls alone; the steps, the failure report and the living document work as
+usual:
+
+```ini
+# pytest.ini (or [tool.pytest.ini_options] in pyproject.toml): for every test
+mockkit_aws = false
+```
+
+or for one test, `@pytest.mark.mockkit(aws=False)`. The Given is then a sentence, with the setup as plain code under
+it; a When block keeps an error for the Then to check:
+
+```python
+def test_a_failed_job_comes_back(story, sqs_client, sqs_simulator):
+    """A job that is not deleted comes back after its visibility timeout."""
+    story.given("a queue with one job")
+    url = sqs_client.create_queue(QueueName="jobs")["QueueUrl"]
+    sqs_client.send_message(QueueUrl=url, MessageBody="job")
+
+    with story.when("a worker takes it, crashes, and 31 seconds pass"):
+        sqs_client.receive_message(QueueUrl=url)
+        sqs_simulator.clock.advance(31)
+
+    with story.then("the job is visible again"):
+        assert sqs_simulator.inspect("jobs").visible_bodies == ["job"]
+```
+
+With AWS stubs off, an AWS stub in a Given (`stub=` with an `aws` section) is refused with a reason, and `moto=` or
+record mode cannot be used. HTTP stubs still work.
 
 ## Style rules
 
