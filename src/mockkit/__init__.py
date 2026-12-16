@@ -31,12 +31,16 @@ class Kit:
         fill: bool = False,
         env: dict[str, str] | None = None,
         apply_env: bool = True,
+        aws: bool = True,
     ):
+        if not aws and (record or moto):
+            raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
         if record and moto:
             raise MockError("record mode writes real answers; do not combine it with moto")
         if isinstance(moto, str):
             raise MockError(f"moto takes a list of services, e.g. moto=[{moto!r}]")
         self.base, self.record, self.strict = Path(base), record, strict
+        self.aws_on = aws  # False: AWS calls are left to another tool (a simulator, moto, LocalStack)
         self.fill = fill  # --mockkit-fill: a missing mock file is fine, write_suggestions() creates it
         self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
         self._thread = 0  # id of the thread that entered the Kit (the test's thread)
@@ -113,6 +117,11 @@ class Kit:
             raise
 
     def _add_checked(self, doc: dict, folder: Path) -> dict:
+        if doc.get("aws") and not self.aws_on:
+            raise MockError(
+                "AWS stubs are off for this test (aws=False / mockkit_aws = false): another tool answers AWS calls; "
+                "remove the `aws` stubs or turn AWS stubs on"
+            )
         self.aws.add(doc.get("aws", []))
         self.http.add(doc.get("http", []))
         if doc.get("openapi"):
@@ -154,8 +163,9 @@ class Kit:
                 from . import moto_backend
 
                 self._moto = moto_backend.start(self.moto)
-            self.aws.__enter__()
-            started = True
+            if self.aws_on:
+                self.aws.__enter__()
+                started = True
             if self.http.entries:
                 self.http.start()
             self.scene.create(self)
@@ -259,7 +269,8 @@ class Kit:
                     self._busy_left = self.drain()  # then a call it let a thread start, before the AWS mocks stop
             finally:
                 try:
-                    self.aws.__exit__(exc_type, *rest)
+                    if self.aws_on:
+                        self.aws.__exit__(exc_type, *rest)
                 finally:
                     try:
                         self._stop_moto()

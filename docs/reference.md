@@ -87,6 +87,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_auto` | `true`: the mocks are on for every test, marker or not. A test with no file has no stubs |
 | `@pytest.mark.no_mockkit` | With `mockkit_auto`: leave this test, class or module without the mocks |
 | ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
+| ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)` |
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
