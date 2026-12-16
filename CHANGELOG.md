@@ -3,6 +3,16 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-16
+
+### Added
+- `mockkit_aws = false` (ini) and `@pytest.mark.mockkit(aws=False)`: AWS stubs off, so a story can run next to a
+  service simulator, moto or LocalStack that answers the AWS calls. An AWS stub, `moto=` or record mode is refused
+  in that mode with a reason ([guide](docs/writing-stories.md#stories-with-a-service-simulator)).
+
+### Fixed
+- The stories document says its scenarios are answered from stub files only when a scenario used stub files.
+
 ## [0.7.0] - 2026-12-05
 
 The common AWS services, checked, and less to write at the start and end of a test. A test now walks every
