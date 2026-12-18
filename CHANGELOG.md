@@ -3,6 +3,20 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-18
+
+### Added
+- MySQL: a server for the real wire protocol (`mysql` stubs and `mysql_server` in a mock file, `MysqlMock` in
+  Python). Text and binary (prepared) results, OK packets and errors with MySQL's numbers, TLS and
+  `require_tls`, `mysql_native_password` / `caching_sha2_password` / `mysql_clear_password` (RDS IAM tokens),
+  faults and delays. `{mysql_host}`, `{mysql_port}`, `{mysql_url}` in `env=`. Guide: [MySQL](docs/mysql.md).
+- AWS MySQL: `mockkit.rds` builds RDS and Aurora answers (instances, clusters, snapshots, errors, waiters), Data API
+  answers (`ExecuteStatement`, batch, transactions, JSON records), Secrets Manager secrets and IAM-auth users.
+  `data_api: true` on a `mysql` stub makes `rds-data` answer the same statement; `{mysql_host}` / `{mysql_port}` in an
+  AWS stub's response show the mock server as the endpoint; `flavor: aurora` answers `@@aurora_server_id`,
+  `@@innodb_read_only` and `AURORA_VERSION()`.
+- One CA for a `tls=True` test: HTTP and MySQL servers share it (`kit.ca_cert`, `{ca}`).
+
 ## [0.9.0] - 2026-12-18
 
 ### Added

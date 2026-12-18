@@ -366,6 +366,165 @@
           }
         }
       }
+    },
+    "mysql": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [],
+        "additionalProperties": false,
+        "properties": {
+          "affected_rows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "data_api": {
+            "type": "boolean",
+            "description": "Also answer rds-data ExecuteStatement with the same rows"
+          },
+          "delay": {
+            "type": "number"
+          },
+          "description": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "integer"
+              },
+              "state": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          },
+          "fault": {
+            "enum": [
+              "connection_reset",
+              "empty_response"
+            ]
+          },
+          "last_insert_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lenient": {
+            "type": "boolean",
+            "description": "Not using this stub is fine (times still applies)"
+          },
+          "match": {
+            "type": "object",
+            "description": "Partial match; $regex, $exists, $json, $unordered, ${name}"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Unique name, shown in messages and usable in verify(stub=...)"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": [
+                "array",
+                "object"
+              ]
+            }
+          },
+          "sql": {
+            "type": "string",
+            "description": "The statement, whitespace and a final ; ignored (? for a prepared statement)"
+          },
+          "sql_regex": {
+            "type": "string",
+            "description": "re.search on the statement"
+          },
+          "times": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Serve at most this many times"
+          },
+          "warnings": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "mysql_server": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "require_tls": {
+          "type": "boolean"
+        },
+        "default_plugin": {
+          "enum": [
+            "mysql_native_password",
+            "caching_sha2_password"
+          ]
+        },
+        "users": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "password": {
+                "type": [
+                  "string",
+                  "object"
+                ]
+              },
+              "plugin": {
+                "enum": [
+                  "mysql_native_password",
+                  "caching_sha2_password",
+                  "mysql_clear_password"
+                ]
+              }
+            }
+          }
+        },
+        "flavor": {
+          "enum": [
+            "mysql",
+            "rds",
+            "aurora"
+          ]
+        },
+        "instance_id": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "writer",
+            "reader"
+          ]
+        }
+      }
     }
   }
 }

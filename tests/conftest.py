@@ -1,6 +1,8 @@
 import json
 
 import pytest
+import trustme  # noqa: F401 - loaded now: pytester restores sys.modules after each in-process run, and a library
+# first imported inside one is imported again later, with new classes (cryptography then fails to find extensions)
 
 pytest_plugins = ["pytester"]
 
