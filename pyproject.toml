@@ -52,6 +52,8 @@ filterwarnings = ["error"]
 [tool.coverage.run]
 branch = true
 source = ["mockkit"]
+# the services walk runs in worker processes, where coverage does not look; the test that drives it does run
+omit = ["tests/aws_walk.py"]
 
 [tool.coverage.report]
 fail_under = 90
