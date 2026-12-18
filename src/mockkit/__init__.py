@@ -32,6 +32,7 @@ class Kit:
         env: dict[str, str] | None = None,
         apply_env: bool = True,
         aws: bool = True,
+        tls: bool = False,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -49,7 +50,7 @@ class Kit:
         self.moto, self._moto = tuple(moto), None
         self.aws = AwsMock(record=record)
         self.aws.moto = self.moto
-        self.http = HttpMock()
+        self.http = HttpMock(tls=tls)
         self.memory = self.http.memory = self.aws.memory  # one memory for AWS and HTTP stubs
         self.log = self.aws.log = self.http.log = CallLog()  # one numbered list of AWS and HTTP calls
         self.files: list[Path] = []
@@ -197,19 +198,21 @@ class Kit:
 
     def environment(self, extra: dict[str, str] | None = None, part: str | None = None) -> dict[str, str]:
         """The environment variables of this test: `env` from the mock files, then `extra` (the marker's `env=`,
-        which wins). `{url}` is the HTTP server, `{queue.NAME}` a declared queue's URL, `{topic.NAME}` a topic's
+        which wins). `{url}` is the HTTP server, `{ca}` the CA file of a `tls=True` server,
+        `{queue.NAME}` a declared queue's URL, `{topic.NAME}` a topic's
         ARN; other braces are kept as they are. `part="before"` gives the values that need nothing from the
         start (set before the resources are made), `part="after"` the others."""
         from .scene import PLACE
 
         out = {}
         for k, v in {**self.scene.env, **(extra or {})}.items():
-            late = "{url}" in v or PLACE.search(v) is not None
+            late = "{url}" in v or "{ca}" in v or PLACE.search(v) is not None
             if part is not None and late != (part == "after"):
                 continue
             if late:
                 v = self.scene.expand(k, v)
                 v = v.replace("{url}", self.url) if "{url}" in v else v
+                v = v.replace("{ca}", self.http.ca_cert) if "{ca}" in v else v
             out[k] = v
         return out
 

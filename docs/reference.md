@@ -51,7 +51,7 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 |---|---|---|
 | `method` | string | `GET` (default), `POST`, … |
 | `path` | string | `/users/{id}`: one path segment per placeholder |
-| `match` | object | `query`, `headers` (case-insensitive), `json` (subset), `json_exact`, `body_contains`, `sigv4_service` (`es`, `aoss`, …; also presigned URLs) |
+| `match` | object | `query`, `headers` (case-insensitive), `json` (subset), `json_exact`, `body_contains`, `ndjson` (a body of JSON lines, matched line by line; `_bulk`, `_msearch`), `sigv4_service` (`es`, `aoss`, …; also presigned URLs), `sigv4_region` |
 | `status` | int | Default 200 |
 | `json` / `text` / `body_b64` | any | The body; one of them |
 | `headers` | object | Response headers; `Content-Length` and hop-by-hop headers are dropped |
@@ -92,6 +92,7 @@ fails with the first difference for each candidate stub.
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)` |
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
 | `env={"PAY_URL": "{url}"}` on the marker | Environment variables for the test; `{url}` is replaced with the HTTP server's address. The closest marker wins; the old values come back after the test |
+| `tls=True` on the marker (`HttpMock(tls=True)`) | The HTTP server speaks HTTPS with a certificate for `127.0.0.1` and `localhost`, signed by a throwaway CA. `{ca}` in `env=` (or `mockkit.http.ca_cert`) is the CA's PEM file; give it to the client so it checks the certificate ([OpenSearch guide](opensearch.md#https-and-tls)) |
 | ini `mockkit_offline` | `true`: fake AWS keys and a fake account id, no AWS profile or other credential source, and any AWS call to a host that is not local is refused, from before the root `conftest.py` is imported. Off with `--mockkit-record` |
 | `--mockkit-fill` | At the end of each test, write a stub to start from for every call no stub answered into the test's first mock file (created if missing). Stubs already there are never changed; see [setup](setup.md) |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
