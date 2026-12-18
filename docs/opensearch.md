@@ -20,8 +20,8 @@ Every row below is a test in [`tests/test_opensearch.py`](../tests/test_opensear
 | Sync and async clients (`opensearch-py`, `AsyncOpenSearch`) | the same stubs | works |
 | Managed domains, Serverless, Ingestion (control plane) | AWS stubs for `opensearch`, `opensearchserverless`, `osis`, checked against botocore's models | works; all 96 operations of `opensearch` are walked ([services](services.md)) |
 | Other languages (Java, Go, JS, .NET clients) | point them at `mockkit.url` | untested here; it is plain HTTP |
-| HTTPS / TLS | | not served: use `use_ssl=False` or an `http://` URL |
-| Transport protocol (port 9300), gRPC, CBOR / SMILE bodies | | not supported |
+| HTTPS / TLS | `tls=True`, certificate checking stays on | works with `opensearch-py` (sync, async, SigV4), `requests`, `httpx`, `urllib3` |
+| Transport protocol (port 9300), gRPC, CBOR / SMILE bodies, client certificates (mTLS) | | not supported |
 
 ## Answers with the right shape
 
@@ -49,6 +49,20 @@ with HttpMock(stubs) as m:
 | SQL, PPL, text | `sql`, `ppl`, `csv_text`, `cat_text` |
 | Stubs | `stub`, `search_stub`, `bulk_stub`, `error_stub`, `sql_stub`, `ppl_stub`, `to_json` (a mock file's text) |
 
+## HTTPS and TLS
+
+`@pytest.mark.mockkit(tls=True, env={"SEARCH_URL": "{url}", "SEARCH_CA": "{ca}"})` (or `HttpMock(tls=True)`) serves
+HTTPS on `127.0.0.1`. The certificate covers `127.0.0.1` and `localhost` and is signed by a CA made for this server;
+`{ca}` / `mockkit.http.ca_cert` is that CA's PEM file, removed when the server stops. Give it to the client, and
+certificate checking stays on, as in production:
+
+```python
+client = OpenSearch(hosts=[url], use_ssl=True, verify_certs=True, ca_certs=ca_cert)
+```
+
+A client that does not trust the CA fails the handshake (`SSLError`) before any stub is asked. Do not turn
+`verify_certs` off to get a test green: that hides the bug the test is for. mTLS (a client certificate) is not asked for.
+
 ## `_bulk` and `_msearch`
 
 The body is lines of JSON, not one document. mockkit reads it into `req.ndjson` and `match.ndjson` compares it
@@ -66,6 +80,7 @@ A request with a different document line gets no answer, and the failure names t
 
 ## Fails when
 
+- The client does not trust `ca_cert`: `SSLError`, and the request never reaches a stub.
 - The client signs for `es` and the stub wants `aoss`, or the region differs: `match.sigv4_service: stub wants 'aoss', request has 'es'`.
 - A bulk action line or document differs from the stub's: `match.ndjson`.
 - A stubbed `429` is the only answer: the client retries, gets the same, and raises. Give the error `times: 1` and a success after it.

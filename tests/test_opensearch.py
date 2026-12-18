@@ -341,3 +341,114 @@ def test_mock_file_text_round_trips(tmp_path):
     from mockkit.spec import load
 
     assert load(f)["http"][0]["path"] == "/p/_search"
+
+
+# --- HTTPS / TLS ----------------------------------------------------------------------------------------------------
+
+
+def tls_client(m: HttpMock, **kw) -> OpenSearch:
+    host, port = m.url.split("//")[1].split(":")
+    return OpenSearch(
+        hosts=[{"host": host, "port": int(port)}], use_ssl=True, verify_certs=True, ca_certs=m.ca_cert, **kw
+    )
+
+
+def test_https_search_with_certificate_checking_on():
+    with HttpMock([osk.search_stub("p", osk.search([osk.hit("p", "1", {})]))], tls=True) as m:
+        assert m.url.startswith("https://127.0.0.1:")
+        assert tls_client(m).search(index="p", body={})["hits"]["total"]["value"] == 1
+
+
+def test_https_bulk_gzip_and_basic_auth():
+    stub = osk.bulk_stub(
+        osk.bulk(osk.bulk_item("index", "p", "1")),
+        ndjson=[{"index": {"_index": "p", "_id": "1"}}, {"n": 1}],
+        headers={"authorization": {"$regex": "^Basic "}},
+    )
+    with HttpMock([stub], tls=True) as m:
+        c = tls_client(m, http_auth=("admin", "admin"), http_compress=True)
+        assert helpers.bulk(c, [{"_index": "p", "_id": "1", "_source": {"n": 1}}]) == (1, [])
+
+
+def test_https_client_that_does_not_trust_the_ca_fails():
+    with HttpMock([osk.stub("GET", "/", osk.info())], tls=True) as m:
+        with pytest.raises(requests.exceptions.SSLError):
+            requests.get(m.url, timeout=5)
+        assert requests.get(m.url, timeout=5, verify=m.ca_cert).json()["version"]["distribution"] == "opensearch"
+        assert requests.get(m.url.replace("127.0.0.1", "localhost"), timeout=5, verify=m.ca_cert).ok
+    assert len(m.calls) == 2  # the refused handshake never reached a stub
+
+
+def test_https_other_clients_httpx_and_urllib3():
+    import ssl
+
+    import httpx
+    import urllib3
+
+    with HttpMock([osk.stub("GET", "/", osk.info())], tls=True) as m:
+        assert httpx.get(m.url, verify=ssl.create_default_context(cafile=m.ca_cert)).json()["name"] == "mockkit-node"
+        pool = urllib3.PoolManager(ca_certs=m.ca_cert)
+        assert pool.request("GET", m.url).status == 200
+
+
+def test_https_sigv4_aoss():
+    auth = AWSV4SignerAuth(Credentials("AKID", "secret"), "ap-southeast-1", "aoss")
+    with HttpMock([osk.search_stub("p", osk.search(), sigv4_service="aoss")], tls=True) as m:
+        host, port = m.url.split("//")[1].split(":")
+        c = OpenSearch(
+            hosts=[{"host": host, "port": int(port)}],
+            http_auth=auth,
+            use_ssl=True,
+            verify_certs=True,
+            ca_certs=m.ca_cert,
+            connection_class=RequestsHttpConnection,
+        )
+        assert c.search(index="p", body={})["hits"]["hits"] == []
+
+
+@pytest.mark.filterwarnings("ignore:enable_cleanup_closed:DeprecationWarning")
+def test_https_async_client():
+    import ssl
+
+    async def run(m: HttpMock):
+        host, port = m.url.split("//")[1].split(":")
+        c = AsyncOpenSearch(
+            hosts=[{"host": host, "port": int(port)}],
+            use_ssl=True,
+            ssl_context=ssl.create_default_context(cafile=m.ca_cert),
+        )
+        try:
+            return await c.search(index="p", body={})
+        finally:
+            await c.close()
+
+    with HttpMock([osk.search_stub("p", osk.search([osk.hit("p", "1", {})]))], tls=True) as m:
+        assert asyncio.run(run(m))["hits"]["total"]["value"] == 1
+
+
+def test_https_connection_reset_fault():
+    with HttpMock([{"method": "GET", "path": "/", "fault": "connection_reset"}], tls=True) as m:
+        with pytest.raises(requests.exceptions.ConnectionError):
+            requests.get(m.url, timeout=5, verify=m.ca_cert)
+
+
+def test_ca_file_is_removed_when_the_server_stops_and_plain_http_has_none():
+    import os
+
+    m = HttpMock([], tls=True).start()
+    path = m.ca_cert
+    assert os.path.exists(path)
+    m.stop()
+    assert not os.path.exists(path)
+    with HttpMock([]) as plain:
+        assert plain.url.startswith("http://")
+        with pytest.raises(MockError, match="plain HTTP"):
+            _ = plain.ca_cert
+
+
+@pytest.mark.mockkit(tls=True, env={"SEARCH_URL": "{url}", "SEARCH_CA": "{ca}"})
+def test_marker_tls_and_env_ca(mockkit):
+    import os
+
+    assert os.environ["SEARCH_URL"].startswith("https://")
+    assert os.environ["SEARCH_CA"].endswith(".pem") and os.path.exists(os.environ["SEARCH_CA"])

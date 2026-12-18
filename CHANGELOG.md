@@ -10,6 +10,9 @@ All notable changes to this project are documented here. The format follows
   `match.sigv4_region`. `mockkit.opensearch` builds answers shaped like a cluster's: search, scroll, point in time,
   bulk, documents, SQL, PPL, errors, plus stub helpers. Guide: [OpenSearch](docs/opensearch.md).
 
+- HTTPS: `HttpMock(tls=True)` / `@pytest.mark.mockkit(tls=True)` serve TLS with a certificate from a throwaway CA
+  (`ca_cert`, `{ca}` in `env=`); the client keeps certificate checking on. New dependency: `trustme`.
+
 ### Changed
 - The "no stub matched" reason for a SigV4 mismatch names the key (`sigv4_service` or `sigv4_region`).
 

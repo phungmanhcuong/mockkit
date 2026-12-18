@@ -37,7 +37,7 @@ and no network.
 | 📖 **Tests as documentation** | `story.given / when / then` in plain pytest; the suite writes a [living document](docs/stories.md) |
 | 🔗 **Whole flows** | Place → pack → ship in one test; messages arrive late, at once or twice; a broken link is [named](docs/flows.md) |
 | 📋 **Stubs written for you** | `pytest --mockkit-fill` writes a stub for each call that has none; you type only the answers ([setup](docs/setup.md)) |
-| 🔎 **OpenSearch, every protocol** | REST, `_bulk` / `_msearch` NDJSON, scroll, SQL and PPL, SigV4 (`es`, `aoss`), errors, async, and the AWS control plane ([guide](docs/opensearch.md)) |
+| 🔎 **OpenSearch, every protocol** | REST, `_bulk` / `_msearch` NDJSON, scroll, SQL and PPL, SigV4 (`es`, `aoss`), HTTPS with a real CA, errors, async, and the AWS control plane ([guide](docs/opensearch.md)) |
 | 🔍 **Mockito-style checks** | `verify("POST /v1/refunds")`, `in_order(...)`, waits for calls from other threads, [and more](docs/mockito.md) |
 
 ## Installation
