@@ -37,6 +37,7 @@ and no network.
 | 📖 **Tests as documentation** | `story.given / when / then` in plain pytest; the suite writes a [living document](docs/stories.md) |
 | 🔗 **Whole flows** | Place → pack → ship in one test; messages arrive late, at once or twice; a broken link is [named](docs/flows.md) |
 | 📋 **Stubs written for you** | `pytest --mockkit-fill` writes a stub for each call that has none; you type only the answers ([setup](docs/setup.md)) |
+| 🔎 **OpenSearch, every protocol** | REST, `_bulk` / `_msearch` NDJSON, scroll, SQL and PPL, SigV4 (`es`, `aoss`), errors, async, and the AWS control plane ([guide](docs/opensearch.md)) |
 | 🔍 **Mockito-style checks** | `verify("POST /v1/refunds")`, `in_order(...)`, waits for calls from other threads, [and more](docs/mockito.md) |
 
 ## Installation
@@ -163,6 +164,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 | [Cookbook](docs/cookbook.md) | 26 tested recipes, each with the bug its test catches |
 | [Reference](docs/reference.md) | Every JSON key, the CLI and the pytest options |
 | [How it works](docs/how-it-works.md) | The botocore hook, the HTTP server, retries, teardown checks |
+| [OpenSearch](docs/opensearch.md) | Which protocols work, response builders, NDJSON matching for `_bulk` and `_msearch` |
 | [Recording](docs/recording.md) | Record real AWS responses; redaction; HTTP recording with VCR |
 | [OpenAPI](docs/openapi.md) | Generate stubs from a spec; response and request checks |
 | [Fake data](docs/fake-data.md) | Realistic records from OpenAI, cached in a file |

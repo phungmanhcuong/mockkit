@@ -51,7 +51,7 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 |---|---|---|
 | `method` | string | `GET` (default), `POST`, … |
 | `path` | string | `/users/{id}`: one path segment per placeholder |
-| `match` | object | `query`, `headers` (case-insensitive), `json` (subset), `json_exact`, `body_contains`, `sigv4_service` (`es`, `aoss`, …; also presigned URLs) |
+| `match` | object | `query`, `headers` (case-insensitive), `json` (subset), `json_exact`, `body_contains`, `ndjson` (a body of JSON lines, matched line by line; `_bulk`, `_msearch`), `sigv4_service` (`es`, `aoss`, …; also presigned URLs), `sigv4_region` |
 | `status` | int | Default 200 |
 | `json` / `text` / `body_b64` | any | The body; one of them |
 | `headers` | object | Response headers; `Content-Length` and hop-by-hop headers are dropped |

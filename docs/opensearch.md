@@ -1,0 +1,71 @@
+# OpenSearch
+
+mockkit answers OpenSearch in three ways: the REST API on a real local server (any client), the AWS control plane
+through botocore (managed domains, Serverless, Ingestion), and ready-made response shapes in `mockkit.opensearch`.
+Every row below is a test in [`tests/test_opensearch.py`](../tests/test_opensearch.py).
+
+## Which protocol works
+
+| Protocol or API | How | Status |
+|---|---|---|
+| REST + JSON: search, count, get, index, delete, cluster health, `GET /` | HTTP stub, `json` | works |
+| `HEAD` (index exists) | HTTP stub, status 200 / 404 | works |
+| NDJSON bodies: `_bulk`, `_msearch` | `match.ndjson`, line by line | works (plain and gzip) |
+| Scroll, point in time | one stub per page (`times: 1`), `match.json` on the id | works |
+| SQL plugin (`jdbc`) and PPL | `/_plugins/_sql`, `/_plugins/_ppl` | works |
+| SQL `format=csv/txt/raw`, `_cat/*` | `text` answer + `Content-Type` | works with any HTTP client; `opensearch-py` cannot decode `text/csv` (nor against a real cluster) |
+| Errors (404, 409, 429, 403) | `error_stub(...)` | raise the client's own exceptions; 429 goes through the client's retry |
+| Basic auth, API key, bearer | `match.headers` | works |
+| SigV4 signing | `match.sigv4_service` (`es`, `aoss`) and `match.sigv4_region` | works, also presigned URLs |
+| Sync and async clients (`opensearch-py`, `AsyncOpenSearch`) | the same stubs | works |
+| Managed domains, Serverless, Ingestion (control plane) | AWS stubs for `opensearch`, `opensearchserverless`, `osis`, checked against botocore's models | works; all 96 operations of `opensearch` are walked ([services](services.md)) |
+| Other languages (Java, Go, JS, .NET clients) | point them at `mockkit.url` | untested here; it is plain HTTP |
+| HTTPS / TLS | | not served: use `use_ssl=False` or an `http://` URL |
+| Transport protocol (port 9300), gRPC, CBOR / SMILE bodies | | not supported |
+
+## Answers with the right shape
+
+`mockkit.opensearch` returns the dicts a cluster sends, so a stub does not repeat 20 lines of `_shards` and `took`.
+
+```python
+from mockkit import HttpMock
+from mockkit import opensearch as osk
+
+hits = [osk.hit("products", "1", {"name": "Kettle"}, 1.5)]
+stubs = [
+    osk.search_stub("products", osk.search(hits, total=42), json={"query": {"match": {"name": "kettle"}}}),
+    osk.error_stub("GET", "/nope/_doc/1", osk.index_not_found("nope")),
+]
+with HttpMock(stubs) as m:
+    ...  # point the client at m.url
+```
+
+| Body | Functions |
+|---|---|
+| Search | `search`, `hit`, `scroll_pages`, `msearch`, `count`, `pit` |
+| Documents | `doc`, `written`, `bulk`, `bulk_item`, `acknowledged` |
+| Cluster | `info`, `cluster_health` |
+| Errors | `error`, `index_not_found`, `version_conflict`, `rejected`, `security_exception` |
+| SQL, PPL, text | `sql`, `ppl`, `csv_text`, `cat_text` |
+| Stubs | `stub`, `search_stub`, `bulk_stub`, `error_stub`, `sql_stub`, `ppl_stub`, `to_json` (a mock file's text) |
+
+## `_bulk` and `_msearch`
+
+The body is lines of JSON, not one document. mockkit reads it into `req.ndjson` and `match.ndjson` compares it
+line by line (the same partial rules as `json`; `$unordered`, `$regex` and `$exists` work):
+
+```python
+osk.bulk_stub(
+    osk.bulk(osk.bulk_item("index", "products", "kettle")),
+    ndjson=[{"index": {"_index": "products", "_id": "kettle"}}, {"name": "Kettle"}],
+)
+```
+
+A request with a different document line gets no answer, and the failure names the part:
+`match.ndjson: ...`. A body that is one JSON value stays in `json`; `ndjson` is `None` for it.
+
+## Fails when
+
+- The client signs for `es` and the stub wants `aoss`, or the region differs: `match.sigv4_service: stub wants 'aoss', request has 'es'`.
+- A bulk action line or document differs from the stub's: `match.ndjson`.
+- A stubbed `429` is the only answer: the client retries, gets the same, and raises. Give the error `times: 1` and a success after it.

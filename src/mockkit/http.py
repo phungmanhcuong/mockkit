@@ -26,6 +26,25 @@ from .spec import MockError, available, matches, prepare, unused
 SIGV4_SCOPE = re.compile(r"Credential=[^/]+/[0-9]{8}/([^/]+)/([^/]+)/aws4_request")
 
 
+def sigv4_scope(req: dict) -> tuple[str, str] | None:
+    """(region, service) a request is signed for: the Authorization header or a presigned URL; None if unsigned."""
+    cred = req["query"].get("X-Amz-Credential", "")
+    found = SIGV4_SCOPE.search(req["headers"].get("authorization", "") or f"Credential={cred}/aws4_request")
+    return (found.group(1), found.group(2)) if found else None
+
+
+def read_ndjson(raw: bytes) -> list | None:
+    """Newline-delimited JSON (OpenSearch `_bulk`, `_msearch`) -> one value per line; None if a line is not JSON.
+    A body that is one JSON value is not NDJSON for this purpose (it is `json`)."""
+    lines = [x for x in raw.splitlines() if x.strip()]
+    if len(lines) < 2:
+        return None
+    try:
+        return [json.loads(x) for x in lines]
+    except ValueError:
+        return None
+
+
 def path_regex(template: str) -> re.Pattern:
     """`/users/{user-id}` -> regex for fullmatch. A concrete path matches only itself."""
     parts = re.split(r"(\{[^/{}]+\})", template)
@@ -188,6 +207,7 @@ class HttpMock:
             "path": r.path,
             "query": query,
             "json": body,
+            "ndjson": read_ndjson(raw) if body is None else None,
             "headers": {k.lower(): v for k, v in r.headers.items()},
             "body": raw.decode("utf-8", "replace"),
         }
@@ -332,15 +352,15 @@ class HttpMock:
         except Unset:
             return False
         heads = {k.lower(): v for k, v in m.get("headers", {}).items()}
-        if "sigv4_service" in m:
-            cred = req["query"].get("X-Amz-Credential", "")  # presigned URL
-            scope = SIGV4_SCOPE.search(req["headers"].get("authorization", "") or f"Credential={cred}/aws4_request")
-            if not scope or scope.group(2) != m["sigv4_service"]:
+        scope = sigv4_scope(req)
+        for key, at in (("sigv4_service", 1), ("sigv4_region", 0)):
+            if key in m and (scope is None or scope[at] != m[key]):
                 return False
         return (
             matches(m.get("query", {}), req["query"])
             and matches(heads, req["headers"])
             and ("json" not in m or matches(m["json"], req["json"]))
+            and ("ndjson" not in m or matches(m["ndjson"], req["ndjson"]))
             and ("body_contains" not in m or m["body_contains"] in req["body"])
             and (
                 "json_exact" not in m
@@ -362,10 +382,15 @@ def why_http(m: dict, req: dict, mismatch: Any) -> str:
         return f"match.json_exact: stub wants {exact!r}, request has {req.get('json')!r}"
     if "body_contains" in m and str(m["body_contains"]) not in req.get("body", ""):
         return f"match.body_contains: {m['body_contains']!r} is not in the body"
-    if "sigv4_service" in m:
-        cred = req["query"].get("X-Amz-Credential", "")
-        scope = SIGV4_SCOPE.search(req["headers"].get("authorization", "") or f"Credential={cred}/aws4_request")
+    if "ndjson" in m and not matches(m["ndjson"], req.get("ndjson")):
+        got = req.get("ndjson")
         return (
-            f"match.sigv4_service: stub wants {m['sigv4_service']!r}, request has {scope.group(2) if scope else None!r}"
+            str(mismatch(m["ndjson"], got, "match.ndjson"))
+            if got is not None
+            else "match.ndjson: the body is not NDJSON"
         )
+    scope = sigv4_scope(req)
+    for key, at in (("sigv4_service", 1), ("sigv4_region", 0)):
+        if key in m and (scope is None or scope[at] != m[key]):
+            return f"match.{key}: stub wants {m[key]!r}, request has {scope[at] if scope else None!r}"
     return "match differs"
