@@ -168,9 +168,13 @@ class Story:
         step = self._start("Given", text)
         try:
             for i, s in enumerate(stubs if isinstance(stubs, list) else ([] if stubs is None else [stubs])):
-                before = len(self.kit.aws.entries), len(self.kit.http.entries)
+                before = len(self.kit.aws.entries), len(self.kit.http.entries), len(self.kit.mysql.entries)
                 step.stubs.append(self._load(s, f"<inline stub {len(self.steps)}.{i + 1}>"))
-                step.entries += self.kit.aws.entries[before[0] :] + self.kit.http.entries[before[1] :]
+                step.entries += (
+                    self.kit.aws.entries[before[0] :]
+                    + self.kit.http.entries[before[1] :]
+                    + self.kit.mysql.entries[before[2] :]
+                )
             if run is not None:
                 with self._inside(step):
                     made = run()

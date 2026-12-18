@@ -137,6 +137,23 @@ those no stub answered.
 Keep certificate checking on (`ssl_ca=` and `ssl_verify_cert=True` for PyMySQL, `ssl_ca=` for mysql-connector). PyMySQL
 2.x starts TLS by itself when the server offers it; `ssl_disabled=True` forces a plain connection.
 
+## As Given / When / Then
+
+```python
+def test_an_order_number_cannot_be_used_twice(story):
+    story.given("order A-1 already exists", stub="orders/order_a1_already_exists")
+    placed = story.when("a customer places order A-1 again", shop_db.create_order, "A-1", "Bob", "5.00")
+    with story.then("the order is refused as a duplicate"):
+        assert placed.raised(shop_db.DuplicateOrder)
+```
+
+Six stories: a lookup through the driver, the same lookup through the Data API from the same stub, a duplicate
+order, a new order, IAM login over TLS, and a report that must run on an Aurora reader
+([`examples/stories/test_orders_db.py`](../examples/stories/test_orders_db.py), living document:
+[Orders database](stories.md#orders-database)). The code under test is
+[`examples/howto/shop_db.py`](../examples/howto/shop_db.py). A `mysql_server` in a stub file (users, flavor, role) can be
+loaded by a Given, as long as nothing has connected yet.
+
 ## Fails when
 
 - A statement differs from the stub's by a value: `sql: stub has 'SELECT ... WHERE id = 1'`, and the code gets error 1105.

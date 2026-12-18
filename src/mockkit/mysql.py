@@ -536,7 +536,7 @@ class MysqlMock:
             return True
         m = e.get("match", {})
         return (
-            ("params" not in m or (req["params"] is not None and matches(m["params"], req["params"])))
+            ("params" not in m or isinstance(m["params"], dict) or _fits_params(m["params"], req["params"]))
             and ("database" not in m or m["database"] == req["database"])
             and ("user" not in m or m["user"] == req["user"])
         )
@@ -550,9 +550,9 @@ class MysqlMock:
             return f"sql_regex {e['sql_regex']!r} does not match"
         m = e.get("match", {})
         for key in ("params", "database", "user"):
-            if key in m and not (
-                matches(m[key], req[key]) if key == "params" and req[key] is not None else m[key] == req[key]
-            ):
+            if key == "params" and isinstance(m.get(key), dict):
+                continue  # named parameters belong to the Data API
+            if key in m and not (_fits_params(m[key], req[key]) if key == "params" else m[key] == req[key]):
                 return f"match.{key}: stub wants {m[key]!r}, the call has {req[key]!r}"
         return "differs"
 
@@ -579,6 +579,10 @@ def check_server(cfg: Any, src: str) -> None:
         raise MockError(f"{src}: flavor must be one of {list(FLAVORS)}")
     if cfg.get("role", "writer") not in ("writer", "reader"):
         raise MockError(f"{src}: role must be writer or reader")
+
+
+def _fits_params(want: Any, got: list | None) -> bool:
+    return got is not None and matches(want, got)
 
 
 def prepare_stub(e: dict, src: str) -> dict:

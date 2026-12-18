@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format follows
   `data_api: true` on a `mysql` stub makes `rds-data` answer the same statement; `{mysql_host}` / `{mysql_port}` in an
   AWS stub's response show the mock server as the endpoint; `flavor: aurora` answers `@@aurora_server_id`,
   `@@innodb_read_only` and `AURORA_VERSION()`.
+- Eleven Given / When / Then stories for OpenSearch and AWS MySQL (`examples/stories`), with their stub files.
+  `Kit.tls`; a `mysql_server` can be loaded by a Given while nothing has connected.
 - One CA for a `tls=True` test: HTTP and MySQL servers share it (`kit.ca_cert`, `{ca}`).
 
 ## [0.9.0] - 2026-12-18

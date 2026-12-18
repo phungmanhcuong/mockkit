@@ -1,0 +1,12 @@
+{
+  "description": "The database endpoint is an Aurora reader.",
+  "mysql_server": {
+    "flavor": "aurora",
+    "role": "reader",
+    "users": {
+      "app": {
+        "password": "pw"
+      }
+    }
+  }
+}

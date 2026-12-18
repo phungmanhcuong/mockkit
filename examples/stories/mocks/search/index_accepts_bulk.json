@@ -1,0 +1,70 @@
+{
+  "description": "The index accepts a bulk request of two products.",
+  "http": [
+    {
+      "method": "POST",
+      "path": "/_bulk",
+      "match": {
+        "ndjson": [
+          {
+            "index": {
+              "_index": "products",
+              "_id": "kettle"
+            }
+          },
+          {
+            "name": "Kettle"
+          },
+          {
+            "index": {
+              "_index": "products",
+              "_id": "mug"
+            }
+          },
+          {
+            "name": "Mug"
+          }
+        ]
+      },
+      "status": 200,
+      "json": {
+        "took": 5,
+        "errors": false,
+        "items": [
+          {
+            "index": {
+              "_index": "products",
+              "_id": "kettle",
+              "_version": 1,
+              "result": "created",
+              "_shards": {
+                "total": 2,
+                "successful": 1,
+                "failed": 0
+              },
+              "_seq_no": 0,
+              "_primary_term": 1,
+              "status": 201
+            }
+          },
+          {
+            "index": {
+              "_index": "products",
+              "_id": "mug",
+              "_version": 1,
+              "result": "created",
+              "_shards": {
+                "total": 2,
+                "successful": 1,
+                "failed": 0
+              },
+              "_seq_no": 0,
+              "_primary_term": 1,
+              "status": 201
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

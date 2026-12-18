@@ -1,0 +1,43 @@
+{
+  "description": "Order A-1 (Ann, 19.90) is in the orders table; the driver and the Data API both see it.",
+  "mysql_server": {
+    "users": {
+      "app": {
+        "password": "pw"
+      }
+    }
+  },
+  "mysql": [
+    {
+      "name": "order A-1",
+      "sql_regex": "^SELECT id, customer, total FROM orders WHERE id = ('A-1'|:id)$",
+      "match": {
+        "params": {
+          "id": "A-1"
+        }
+      },
+      "columns": [
+        {
+          "name": "id",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "customer",
+          "type": "VARCHAR"
+        },
+        {
+          "name": "total",
+          "type": "DECIMAL"
+        }
+      ],
+      "rows": [
+        [
+          "A-1",
+          "Ann",
+          "19.90"
+        ]
+      ],
+      "data_api": true
+    }
+  ]
+}

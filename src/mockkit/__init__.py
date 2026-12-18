@@ -134,8 +134,8 @@ class Kit:
         self.aws.add(doc.get("aws", []))
         self.http.add(doc.get("http", []))
         if doc.get("mysql") or "mysql_server" in doc:
-            if self.mysql._server is not None and "mysql_server" in doc:
-                raise MockError("`mysql_server` sets the server up before it starts; put it in a file the marker names")
+            if self.mysql.connections and "mysql_server" in doc:
+                raise MockError("`mysql_server` changes who may log in; load it before the code connects")
             self.mysql.configure(**doc.get("mysql_server", {}))
             added = len(self.mysql.entries)
             self.mysql.add(doc.get("mysql", []))
@@ -196,6 +196,11 @@ class Kit:
         for e in self.aws.entries:
             if "response" in e and _wants_mysql([e]):
                 e["response"] = fill(e["response"])
+
+    @property
+    def tls(self) -> bool:
+        """True when the test serves HTTPS and MySQL TLS (`tls=True`); `ca_cert` is then the CA to trust."""
+        return bool(self._tls_on)
 
     def _mysql_value(self, key: str) -> str:
         """`{mysql_host}`, `{mysql_port}` or `{mysql_url}` of the test's MySQL server (started if it was not)."""

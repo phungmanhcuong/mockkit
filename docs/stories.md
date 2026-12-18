@@ -9,10 +9,12 @@
 | Catalogue | 1 | 1 | 1 | 0 | 0 |
 | Fulfilment | 2 | 4 | 4 | 0 | 0 |
 | Invoicing | 1 | 1 | 1 | 0 | 0 |
+| Orders database | 6 | 6 | 6 | 0 | 0 |
 | Pricing | 2 | 2 | 2 | 0 | 0 |
+| Product search | 5 | 5 | 5 | 0 | 0 |
 | Shipping | 2 | 2 | 2 | 0 | 0 |
 | Stock | 4 | 6 | 6 | 0 | 0 |
-| **Total** | 12 | 16 | 16 | 0 | 0 |
+| **Total** | 23 | 27 | 27 | 0 | 0 |
 
 ## Catalogue
 
@@ -99,6 +101,90 @@ Invoicing: reading supplier invoices.
 
 </details>
 
+## Orders database
+
+Orders in MySQL on AWS (RDS / Aurora): a driver, the Data API, IAM login and reader endpoints.
+
+### ✅ Support looks up order A-1 and sees the customer and the total
+
+- ❌ **Given** order A-1 (Ann, 19.90) is in the orders table
+  <br>`stub inline#aws[0] (order A-1#data_api) was never used`
+- **When** support looks up order A-1
+- **Then** support sees Ann and 19.90
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_orders_db.py`](../examples/stories/test_orders_db.py) `test_support_sees_an_order`
+- Stubs: [`examples/stories/mocks/orders/order_a1_exists.json`](../examples/stories/mocks/orders/order_a1_exists.json)
+
+</details>
+
+### ✅ The serverless lookup (RDS Data API, no connection) sees the same order from the same stub
+
+- ❌ **Given** order A-1 (Ann, 19.90) is in the orders table
+  <br>`stub order_a1_exists.json#mysql[0] was never used`
+- **When** the serverless job looks up order A-1
+- **Then** it sees Ann and 19.90
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_orders_db.py`](../examples/stories/test_orders_db.py) `test_the_same_order_is_read_through_the_data_api`
+- Stubs: [`examples/stories/mocks/orders/order_a1_exists.json`](../examples/stories/mocks/orders/order_a1_exists.json)
+
+</details>
+
+### ✅ Placing order A-1 a second time is refused as a duplicate
+
+- **Given** order A-1 already exists
+- **When** a customer places order A-1 again
+- **Then** the order is refused as a duplicate
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_orders_db.py`](../examples/stories/test_orders_db.py) `test_an_order_number_cannot_be_used_twice`
+- Stubs: [`examples/stories/mocks/orders/order_a1_already_exists.json`](../examples/stories/mocks/orders/order_a1_already_exists.json)
+
+</details>
+
+### ✅ A new order is saved and its row number is returned
+
+- **Given** the orders table accepts a new order
+- **When** a customer places order B-2
+- **Then** the order is saved as row 7
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_orders_db.py`](../examples/stories/test_orders_db.py) `test_a_new_order_is_saved`
+- Stubs: [`examples/stories/mocks/orders/new_order_saved_as_7.json`](../examples/stories/mocks/orders/new_order_saved_as_7.json)
+
+</details>
+
+### ✅ The service logs in to an IAM-only Aurora database over TLS, with a token instead of a password
+
+- **Given** the database accepts IAM tokens over TLS only
+- **When** the service connects with an IAM token
+- **Then** it is connected to Aurora MySQL 8
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_orders_db.py`](../examples/stories/test_orders_db.py) `test_the_service_logs_in_with_an_iam_token`
+- Stubs: [`examples/stories/mocks/orders/database_accepts_iam_tokens.json`](../examples/stories/mocks/orders/database_accepts_iam_tokens.json)
+
+</details>
+
+### ✅ Reports find out that their connection is a read-only Aurora replica
+
+- **Given** the database endpoint is an Aurora reader
+- **When** the report job checks its connection
+- **Then** it knows it is on a reader
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_orders_db.py`](../examples/stories/test_orders_db.py) `test_reports_run_on_a_reader`
+- Stubs: [`examples/stories/mocks/orders/reporting_replica.json`](../examples/stories/mocks/orders/reporting_replica.json)
+
+</details>
+
 ## Pricing
 
 Pricing: prices with tax, from the tax service.
@@ -126,6 +212,75 @@ Pricing: prices with tax, from the tax service.
 
 - Test: [`examples/stories/test_pricing.py`](../examples/stories/test_pricing.py) `test_an_unknown_country_cannot_be_priced`
 - Stubs: [`examples/stories/mocks/pricing/unknown_country_fails.json`](../examples/stories/mocks/pricing/unknown_country_fails.json)
+
+</details>
+
+## Product search
+
+Product search: how shoppers and the catalogue team use OpenSearch.
+
+### ✅ A shopper who searches for "kettle" sees the matching products, best match first
+
+- **Given** two products match 'kettle'
+- **When** the shopper searches for 'kettle'
+- **Then** both products are listed, best match first
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_search.py`](../examples/stories/test_search.py) `test_shopper_finds_products_by_name`
+- Stubs: [`examples/stories/mocks/search/two_kettles_match.json`](../examples/stories/mocks/search/two_kettles_match.json)
+
+</details>
+
+### ✅ One rejected request (the cluster is overloaded) is retried and the shopper still gets results
+
+- **Given** the cluster rejects one request as overloaded, then answers
+- **When** the shopper searches for 'kettle'
+- **Then** the shopper still sees the kettle
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_search.py`](../examples/stories/test_search.py) `test_a_busy_cluster_does_not_fail_the_search`
+- Stubs: [`examples/stories/mocks/search/cluster_busy_once.json`](../examples/stories/mocks/search/cluster_busy_once.json)
+
+</details>
+
+### ✅ The catalogue team indexes a kettle and a mug together; the index gets exactly those two documents
+
+- **Given** the index accepts a bulk request of a kettle and a mug
+- **When** the team indexes a kettle and a mug
+- **Then** two products are indexed
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_search.py`](../examples/stories/test_search.py) `test_new_products_are_indexed_in_one_request`
+- Stubs: [`examples/stories/mocks/search/index_accepts_bulk.json`](../examples/stories/mocks/search/index_accepts_bulk.json)
+
+</details>
+
+### ✅ The team asks for products with fewer than 5 in stock, in SQL, and gets their names
+
+- **Given** a kettle and a mug have fewer than 5 in stock
+- **When** the team asks for products below 5 in stock
+- **Then** the kettle and the mug are listed
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_search.py`](../examples/stories/test_search.py) `test_the_team_asks_which_products_are_low_on_stock_in_sql`
+- Stubs: [`examples/stories/mocks/search/two_products_low_on_stock.json`](../examples/stories/mocks/search/two_products_low_on_stock.json)
+
+</details>
+
+### ✅ The search endpoint is HTTPS and the client checks its certificate
+
+- **Given** two products match 'kettle'
+- **When** the shopper searches for 'kettle' over HTTPS
+- **Then** both products are listed
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_search.py`](../examples/stories/test_search.py) `test_search_over_https_checks_the_certificate`
+- Stubs: [`examples/stories/mocks/search/two_kettles_match.json`](../examples/stories/mocks/search/two_kettles_match.json)
 
 </details>
 

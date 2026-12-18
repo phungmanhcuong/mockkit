@@ -78,6 +78,23 @@ osk.bulk_stub(
 A request with a different document line gets no answer, and the failure names the part:
 `match.ndjson: ...`. A body that is one JSON value stays in `json`; `ndjson` is `None` for it.
 
+## As Given / When / Then
+
+The same stubs read well as [stories](writing-stories.md): the stub file is named after the business fact, the test
+is three plain steps, and the [living document](stories.md#product-search) lists them for QA.
+
+```python
+def test_shopper_finds_products_by_name(story):
+    story.given("two products match 'kettle'", stub="search/two_kettles_match")
+    names = story.when("the shopper searches for 'kettle'", shop_search.find, "kettle")
+    with story.then("both products are listed, best match first"):
+        assert names.value == ["Kettle 1.7 L", "Travel kettle"]
+```
+
+Five stories (search, a busy cluster that is retried, bulk indexing, SQL, search over HTTPS with certificate checking):
+[`examples/stories/test_search.py`](../examples/stories/test_search.py); the code under test is
+[`examples/howto/shop_search.py`](../examples/howto/shop_search.py).
+
 ## Fails when
 
 - The client does not trust `ca_cert`: `SSLError`, and the request never reaches a stub.
