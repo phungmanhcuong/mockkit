@@ -452,3 +452,12 @@ def test_marker_tls_and_env_ca(mockkit):
 
     assert os.environ["SEARCH_URL"].startswith("https://")
     assert os.environ["SEARCH_CA"].endswith(".pem") and os.path.exists(os.environ["SEARCH_CA"])
+
+
+def test_remaining_builders_have_the_documented_shape():
+    assert osk.doc("p", "1", {}, found=False) == {"_index": "p", "_id": "1", "found": False}
+    assert osk.acknowledged() == {"acknowledged": True}
+    assert osk.acknowledged("p") == {"acknowledged": True, "shards_acknowledged": True, "index": "p"}
+    denied = osk.security_exception("bob")
+    assert denied["status"] == 403 and "bob" in denied["error"]["reason"]
+    assert osk.cluster_health("red")["unassigned_shards"] == 1

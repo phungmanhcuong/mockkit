@@ -52,7 +52,7 @@ HTTP_KEYS = {
     "lenient",
     "name",
 }
-TOP_KEYS = {"aws", "http", "openapi", "description", "$schema", "env", "resources", "expect"}
+TOP_KEYS = {"aws", "http", "mysql", "mysql_server", "openapi", "description", "$schema", "env", "resources", "expect"}
 
 
 def env_flag(name: str) -> bool:
@@ -90,11 +90,20 @@ def prepare_doc(doc: Any, name: str, base: Path) -> dict:
     bad = set(doc) - TOP_KEYS
     if bad:
         raise MockError(f"{name}: unknown top-level key(s) {sorted(bad)}; allowed {sorted(TOP_KEYS)}")
-    for section in ("aws", "http"):
+    for section in ("aws", "http", "mysql"):
         if not isinstance(doc.get(section, []), list) or not all(isinstance(x, dict) for x in doc.get(section, [])):
             raise MockError(f"{name}: `{section}` must be a list of objects")
         for i, entry in enumerate(doc.get(section, [])):
-            prepare(entry, section, f"{name}#{section}[{i}]", base)
+            if section == "mysql":
+                from .mysql import prepare_stub
+
+                prepare_stub(entry, f"{name}#mysql[{i}]")
+            else:
+                prepare(entry, section, f"{name}#{section}[{i}]", base)
+    if "mysql_server" in doc:
+        from .mysql import check_server
+
+        check_server(doc["mysql_server"], name)
     return doc
 
 

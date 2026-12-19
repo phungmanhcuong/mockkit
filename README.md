@@ -38,6 +38,7 @@ and no network.
 | 🔗 **Whole flows** | Place → pack → ship in one test; messages arrive late, at once or twice; a broken link is [named](docs/flows.md) |
 | 📋 **Stubs written for you** | `pytest --mockkit-fill` writes a stub for each call that has none; you type only the answers ([setup](docs/setup.md)) |
 | 🔎 **OpenSearch, every protocol** | REST, `_bulk` / `_msearch` NDJSON, scroll, SQL and PPL, SigV4 (`es`, `aoss`), HTTPS with a real CA, errors, async, and the AWS control plane ([guide](docs/opensearch.md)) |
+| 🐬 **MySQL and AWS MySQL** | A MySQL server on 127.0.0.1 for PyMySQL, mysql-connector, SQLAlchemy, aiomysql (text and prepared, TLS, native / sha2 / IAM-token auth), plus RDS and Aurora answers: control plane, Data API, Secrets Manager ([guide](docs/mysql.md)) |
 | 🔍 **Mockito-style checks** | `verify("POST /v1/refunds")`, `in_order(...)`, waits for calls from other threads, [and more](docs/mockito.md) |
 
 ## Installation
@@ -165,6 +166,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 | [Reference](docs/reference.md) | Every JSON key, the CLI and the pytest options |
 | [How it works](docs/how-it-works.md) | The botocore hook, the HTTP server, retries, teardown checks |
 | [OpenSearch](docs/opensearch.md) | Which protocols work, response builders, NDJSON matching for `_bulk` and `_msearch` |
+| [MySQL and AWS MySQL](docs/mysql.md) | Which protocols work, stub keys, TLS, authentication plugins, RDS, Aurora and the Data API |
 | [Recording](docs/recording.md) | Record real AWS responses; redaction; HTTP recording with VCR |
 | [OpenAPI](docs/openapi.md) | Generate stubs from a spec; response and request checks |
 | [Fake data](docs/fake-data.md) | Realistic records from OpenAI, cached in a file |

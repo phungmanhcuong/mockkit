@@ -10,9 +10,11 @@ from typing import Any
 from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
 from .http import HttpMock
+from .mysql import MysqlMock
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
 from .spec import MockError, load, prepare_doc
+from .tlsutil import TlsMaterial
 
 __all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "Call", "load"]
 
@@ -51,8 +53,13 @@ class Kit:
         self.aws = AwsMock(record=record)
         self.aws.moto = self.moto
         self.http = HttpMock(tls=tls)
+        self.mysql = MysqlMock(tls=tls)
+        self._twins: list[tuple[dict, dict]] = []  # (mysql stub, its rds-data twin)
+        self.mysql_wanted = False  # a file has `mysql` stubs or `mysql_server`: the server starts with the test
+        self._tls_on = tls
+        self._tls: TlsMaterial | None = None
         self.memory = self.http.memory = self.aws.memory  # one memory for AWS and HTTP stubs
-        self.log = self.aws.log = self.http.log = CallLog()  # one numbered list of AWS and HTTP calls
+        self.log = self.aws.log = self.http.log = self.mysql.log = CallLog()  # one numbered list of AWS and HTTP calls
         self.files: list[Path] = []
         self.scene = Scene()  # env / resources / expect from the mock files
         self._env, self._apply_env = dict(env or {}), apply_env  # the pytest plugin sets env through monkeypatch
@@ -96,13 +103,13 @@ class Kit:
         return self._add(prepare_doc(copy.deepcopy(doc), name, self.base), self.base)
 
     def _add(self, doc: dict, folder: Path, name: str = "mock document") -> dict:
-        names = [e["name"] for e in self.aws.entries + self.http.entries if "name" in e]
-        for e in doc.get("aws", []) + doc.get("http", []):
+        names = [e["name"] for e in self.aws.entries + self.http.entries + self.mysql.entries if "name" in e]
+        for e in doc.get("aws", []) + doc.get("http", []) + doc.get("mysql", []):
             if isinstance(e, dict) and "name" in e:
                 if e["name"] in names:
                     raise MockError(f"two stubs are named {e['name']!r}; names must be unique in a test")
                 names.append(e["name"])
-        n_aws, n_http = len(self.aws.entries), len(self.http.entries)
+        n_aws, n_http, n_mysql = len(self.aws.entries), len(self.http.entries), len(self.mysql.entries)
         if self._entered and any(k in doc for k in SCENE_KEYS):
             raise MockError(
                 f"{name}: `env`, `resources` and `expect` set a test up before it starts; put them in a file the "
@@ -115,6 +122,7 @@ class Kit:
         except BaseException:  # a file that fails to load leaves nothing behind
             del self.aws.entries[n_aws:]
             del self.http.entries[n_http:]
+            del self.mysql.entries[n_mysql:]
             raise
 
     def _add_checked(self, doc: dict, folder: Path) -> dict:
@@ -125,6 +133,16 @@ class Kit:
             )
         self.aws.add(doc.get("aws", []))
         self.http.add(doc.get("http", []))
+        if doc.get("mysql") or "mysql_server" in doc:
+            if self.mysql.connections and "mysql_server" in doc:
+                raise MockError("`mysql_server` changes who may log in; load it before the code connects")
+            self.mysql.configure(**doc.get("mysql_server", {}))
+            added = len(self.mysql.entries)
+            self.mysql.add(doc.get("mysql", []))
+            self._data_api_twins(self.mysql.entries[added:])
+            self.mysql_wanted = True
+        if _wants_mysql(doc.get("aws", [])):
+            self.mysql_wanted = True
         if doc.get("openapi"):
             from . import openapi
 
@@ -140,6 +158,65 @@ class Kit:
     @property
     def url(self) -> str:
         return self.http.url
+
+    def _data_api_twins(self, entries: list[dict]) -> None:
+        """A `mysql` stub with `data_api: true` also answers the RDS Data API (`rds-data` ExecuteStatement)."""
+        from .rds import data_api_twin
+
+        wanted = [e for e in entries if e.get("data_api")]
+        if wanted and not self.aws_on:
+            raise MockError("`data_api` answers `rds-data` calls, and AWS stubs are off for this test")
+        for e in wanted:
+            self.aws.add([data_api_twin(e)])
+            self._twins.append((e, self.aws.entries[-1]))
+
+    def _mysql_unused(self) -> list[str]:
+        """MySQL stubs nobody used: one that the Data API answered counts as used."""
+        twin_used = {id(m): a["_used"] > 0 for m, a in self._twins}
+        with self.mysql._lock:
+            return [
+                e["_src"]
+                for e in self.mysql.entries
+                if e["_used"] == 0 and not e.get("lenient") and not twin_used.get(id(e))
+            ]
+
+    def _fill_aws_endpoints(self) -> None:
+        """`{mysql_host}` / `{mysql_port}` inside an AWS stub's response: the endpoint a DescribeDBInstances shows."""
+        values = {"{mysql_host}": self.mysql.host, "{mysql_port}": self.mysql.port}
+
+        def fill(v: Any) -> Any:
+            if isinstance(v, dict):
+                return {k: fill(x) for k, x in v.items()}
+            if isinstance(v, list):
+                return [fill(x) for x in v]
+            if isinstance(v, str) and v in values:
+                return values[v]  # the whole value: a port stays a number
+            return v
+
+        for e in self.aws.entries:
+            if "response" in e and _wants_mysql([e]):
+                e["response"] = fill(e["response"])
+
+    @property
+    def tls(self) -> bool:
+        """True when the test serves HTTPS and MySQL TLS (`tls=True`); `ca_cert` is then the CA to trust."""
+        return bool(self._tls_on)
+
+    def _mysql_value(self, key: str) -> str:
+        """`{mysql_host}`, `{mysql_port}` or `{mysql_url}` of the test's MySQL server (started if it was not)."""
+        return {"{mysql_host}": lambda: self.mysql.host, "{mysql_port}": lambda: str(self.mysql.port)}.get(
+            key, lambda: self.mysql.url
+        )()
+
+    def _ca(self) -> str:
+        """The CA file of a `tls=True` test (shared by the HTTP and MySQL servers)."""
+        if self._tls is not None and self._tls.ca_file:
+            return self._tls.ca_file
+        return self.http.ca_cert
+
+    @property
+    def ca_cert(self) -> str:
+        return self._ca()
 
     def __enter__(self) -> Kit:
         if self.record and len(self.files) > 1:
@@ -167,13 +244,19 @@ class Kit:
             if self.aws_on:
                 self.aws.__enter__()
                 started = True
+            if self._tls_on:  # one CA for every server: the client trusts one file
+                self._tls = TlsMaterial()
+                self.http._material = self.mysql._material = self._tls
             if self.http.entries:
                 self.http.start()
+            if self.mysql_wanted:
+                self.mysql.start()
+                self._fill_aws_endpoints()
             self.scene.create(self)
             self._set_env(self.environment(self._env, "after"))
         except BaseException:
             try:
-                self.http.stop()
+                self._stop_servers()
             finally:
                 try:
                     if started:
@@ -198,7 +281,8 @@ class Kit:
 
     def environment(self, extra: dict[str, str] | None = None, part: str | None = None) -> dict[str, str]:
         """The environment variables of this test: `env` from the mock files, then `extra` (the marker's `env=`,
-        which wins). `{url}` is the HTTP server, `{ca}` the CA file of a `tls=True` server,
+        which wins). `{url}` is the HTTP server, `{ca}` the CA file of a `tls=True` test, `{mysql_host}` /
+        `{mysql_port}` / `{mysql_url}` the MySQL server,
         `{queue.NAME}` a declared queue's URL, `{topic.NAME}` a topic's
         ARN; other braces are kept as they are. `part="before"` gives the values that need nothing from the
         start (set before the resources are made), `part="after"` the others."""
@@ -206,13 +290,19 @@ class Kit:
 
         out = {}
         for k, v in {**self.scene.env, **(extra or {})}.items():
-            late = "{url}" in v or "{ca}" in v or PLACE.search(v) is not None
+            late = (
+                any(k in v for k in ("{url}", "{ca}", "{mysql_host}", "{mysql_port}", "{mysql_url}"))
+                or PLACE.search(v) is not None
+            )
             if part is not None and late != (part == "after"):
                 continue
             if late:
                 v = self.scene.expand(k, v)
                 v = v.replace("{url}", self.url) if "{url}" in v else v
-                v = v.replace("{ca}", self.http.ca_cert) if "{ca}" in v else v
+                v = v.replace("{ca}", self._ca()) if "{ca}" in v else v
+                for key in ("{mysql_host}", "{mysql_port}", "{mysql_url}"):
+                    if key in v:
+                        v = v.replace(key, self._mysql_value(key))
             out[k] = v
         return out
 
@@ -255,6 +345,17 @@ class Kit:
                 return problems + self._thread_errors()
             self.log.wait_for_more(seen, left)
 
+    def _stop_servers(self) -> None:
+        try:
+            self.http.stop()
+        finally:
+            try:
+                self.mysql.stop()
+            finally:
+                if self._tls is not None:
+                    self._tls.close()
+                    self.http._material = self.mysql._material = self._tls = None
+
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
         expected: list[str] = []
         try:
@@ -267,7 +368,7 @@ class Kit:
         finally:
             try:
                 try:
-                    self.http.stop()  # first: a request still being handled ends while AWS is still mocked
+                    self._stop_servers()  # first: a request still being handled ends while AWS is still mocked
                 finally:
                     self._busy_left = self.drain()  # then a call it let a thread start, before the AWS mocks stop
             finally:
@@ -282,6 +383,7 @@ class Kit:
                         self._entered = False
         if exc_type is None:  # a failing test keeps its own error
             self.http.raise_handler_errors()
+            self.mysql.raise_handler_errors()
             if self._busy_left:
                 stuck = (
                     f"{self._busy_left} AWS call(s) in another thread were still being answered after "
@@ -685,11 +787,15 @@ class Kit:
                 lines.append(f"{said} (in thread {name})")
                 if kind == "no stub":  # why each stub for this operation said no
                     lines += _stub_reasons(text)
+        lines += [self._mysql_problem(r) for r in self.mysql.unmatched]
         lines += self._url_hint()
         handler = self.http._errors + self.http._server_errors()
         lines += [f"HTTP stub handler failed: {err!r}" for err in handler]
         lines += [f"request {v}" for v in self.http.contract_violations]
         return "\n".join(lines)
+
+    def _mysql_problem(self, r: dict) -> str:
+        return f"no stub matched MySQL statement: {r['sql']}" + "".join(f"\n{w}" for w in self.mysql.why.get(id(r), []))
 
     def _wait_for_unused(self, failed: bool = False) -> None:
         """A stub still unused at the end may be waiting for a call from another thread (an audit message sent
@@ -706,7 +812,7 @@ class Kit:
         end = start + (self.settle if self.strict and not self.record and not failed else 0.0)
         while time.monotonic() < end:
             seen = self.log.rev
-            if not self.aws.unused() + self.http.unused():
+            if not self.aws.unused() + self.http.unused() + self._mysql_unused():
                 break
             self.log.wait_for_more(seen, end - time.monotonic())
         # last: an answer still being worked out in another thread (checked after the stubs, so a call that took
@@ -737,7 +843,7 @@ class Kit:
 
     def _end_checks(self) -> None:
         problems = self._thread_errors()
-        problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused()]
+        problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused() + self._mysql_unused()]
         problems += self._url_hint()
         problems += [
             f"no stub matched HTTP {r['method']} {r['path']} query={_tidy_query(r['query'])}"
@@ -746,8 +852,19 @@ class Kit:
             for r in self.http.unmatched
         ]
         problems += [f"request {v}" for v in self.http.contract_violations]
+        problems += [self._mysql_problem(r) for r in self.mysql.unmatched]
+        problems += [f"MySQL stub handler failed: {err!r}" for err in self.mysql.errors]
         if problems:
             raise MockError("\n".join(problems))
+
+
+def _wants_mysql(stubs: Any) -> bool:
+    """Does an AWS stub's response hold `{mysql_host}` or `{mysql_port}`?"""
+    if isinstance(stubs, dict):
+        return any(_wants_mysql(v) for k, v in stubs.items() if k != "match")
+    if isinstance(stubs, list):
+        return any(_wants_mysql(v) for v in stubs)
+    return stubs in ("{mysql_host}", "{mysql_port}")
 
 
 def _tidy_query(q: Any) -> Any:

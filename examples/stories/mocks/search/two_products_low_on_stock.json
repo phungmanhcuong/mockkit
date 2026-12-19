@@ -1,0 +1,34 @@
+{
+  "description": "Two products have fewer than 5 in stock (asked in SQL).",
+  "http": [
+    {
+      "method": "POST",
+      "path": "/_plugins/_sql",
+      "match": {
+        "json": {
+          "query": "SELECT name FROM products WHERE qty < 5"
+        }
+      },
+      "status": 200,
+      "json": {
+        "schema": [
+          {
+            "name": "name",
+            "type": "text"
+          }
+        ],
+        "datarows": [
+          [
+            "Kettle"
+          ],
+          [
+            "Mug"
+          ]
+        ],
+        "total": 2,
+        "size": 2,
+        "status": 200
+      }
+    }
+  ]
+}

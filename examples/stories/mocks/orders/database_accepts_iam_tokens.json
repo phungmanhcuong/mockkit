@@ -1,0 +1,15 @@
+{
+  "description": "An Aurora database that logs in with IAM tokens over TLS only.",
+  "mysql_server": {
+    "flavor": "aurora",
+    "require_tls": true,
+    "users": {
+      "app": {
+        "password": {
+          "$regex": "X-Amz-Signature=[0-9a-f]{64}"
+        },
+        "plugin": "mysql_clear_password"
+      }
+    }
+  }
+}
