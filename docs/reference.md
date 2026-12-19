@@ -63,6 +63,11 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 Point your code at `mockkit.url` (from the fixture) through its configuration or environment. Gzip request bodies
 (`Content-Encoding: gzip`) are unpacked before matching.
 
+## MySQL stubs (`"mysql": [...]`, `"mysql_server": {...}`)
+
+Keys, the settings of the server and how to point code at it: [MySQL](mysql.md). `env` takes `{mysql_host}`,
+`{mysql_port}` and `{mysql_url}`.
+
 ## Matching
 
 | Form | Matches when |

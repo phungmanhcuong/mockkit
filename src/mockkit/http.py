@@ -11,9 +11,7 @@ import logging
 import os
 import re
 import socket
-import ssl
 import struct
-import tempfile
 import threading
 import time
 from typing import Any
@@ -24,6 +22,7 @@ from werkzeug.wrappers import Request, Response
 from .calllog import CallLog
 from .memory import Memory, Unset, jsonable
 from .spec import MockError, available, matches, prepare, unused
+from .tlsutil import TlsMaterial
 
 SIGV4_SCOPE = re.compile(r"Credential=[^/]+/[0-9]{8}/([^/]+)/([^/]+)/aws4_request")
 
@@ -123,9 +122,10 @@ class _FastStopServer(HTTPServer):
 
 
 class HttpMock:
-    def __init__(self, entries: list[dict] | None = None, tls: bool = False):
-        self.tls = tls  # serve HTTPS with a certificate from a throwaway CA (`ca_cert`)
-        self._ca_file: str | None = None
+    def __init__(self, entries: list[dict] | None = None, tls: bool | TlsMaterial = False):
+        self.tls = bool(tls)  # serve HTTPS with a certificate from a throwaway CA (`ca_cert`)
+        self._material: TlsMaterial | None = tls if isinstance(tls, TlsMaterial) else None
+        self._owns_material = False  # a Kit shares one CA between its servers and closes it itself
         self.entries: list[dict] = []
         self.calls: list[dict] = []
         self.unmatched: list[dict] = []
@@ -162,7 +162,9 @@ class HttpMock:
     def start(self) -> HttpMock:
         if self._server is not None:  # `.url` may have started it already
             return self
-        context = self._tls_context() if self.tls else None
+        if self.tls and self._material is None:
+            self._material, self._owns_material = TlsMaterial(), True
+        context = self._material.context if self._material is not None else None
         server = _FastStopServer(host="127.0.0.1", port=0, threaded=True, ssl_context=context)
         server.expect_request(re.compile(".*")).respond_with_handler(self._handle)
         server.start()
@@ -170,27 +172,16 @@ class HttpMock:
         _SERVERS[0] += 1
         return self
 
-    def _tls_context(self) -> ssl.SSLContext:
-        """A server certificate for 127.0.0.1 and localhost, signed by a CA made now; the CA goes to a temp file."""
-        import trustme
-
-        ca = trustme.CA()
-        ca.issue_cert("127.0.0.1", "localhost").configure_cert(ctx := ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER))
-        with tempfile.NamedTemporaryFile("wb", suffix=".pem", prefix="mockkit-ca-", delete=False) as f:
-            f.write(ca.cert_pem.bytes())
-        self._ca_file = f.name
-        return ctx
-
     @property
     def ca_cert(self) -> str:
         """Path of the PEM file of the CA that signed the server's certificate (`tls=True`): hand it to the client
         (`verify=`, `ca_certs=`, `cafile=`) so it checks the certificate instead of skipping the check."""
         if not self.tls:
             raise MockError("ca_cert: this server is plain HTTP; start it with tls=True")
-        if self._ca_file is None:
+        if self._material is None:
             self.start()
-        assert self._ca_file is not None
-        return self._ca_file
+        assert self._material is not None and self._material.ca_file is not None
+        return self._material.ca_file
 
     def raise_handler_errors(self) -> None:
         """An exception inside a stub handler reaches the client only as a 500; surface it in the test."""
@@ -209,9 +200,9 @@ class HttpMock:
             self._server.stop()
             self._server = None
             _SERVERS[0] -= 1
-            if self._ca_file is not None:
-                os.unlink(self._ca_file)
-                self._ca_file = None
+            if self._owns_material and self._material is not None:
+                self._material.close()
+                self._material, self._owns_material = None, False
 
     def __enter__(self) -> HttpMock:
         return self.start()

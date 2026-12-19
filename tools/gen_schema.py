@@ -4,6 +4,8 @@ Run: uv run python tools/gen_schema.py"""
 import json
 from pathlib import Path
 
+from mockkit.mysql import FAULTS as MYSQL_FAULTS
+from mockkit.mysql import MYSQL_KEYS, PLUGINS
 from mockkit.spec import AWS_KEYS, FAULTS, HTTP_KEYS
 
 S, OBJ = {"type": "string"}, {"type": "object"}
@@ -56,7 +58,45 @@ HTTP = {
     "fault": {"enum": sorted(FAULTS)},
     "template": {"type": "boolean"},
 }
-assert set(AWS) == AWS_KEYS and set(HTTP) == HTTP_KEYS, "a key is missing here"
+MYSQL = {
+    **{k: v for k, v in COMMON.items() if k in ("description", "times", "lenient", "name", "match")},
+    "sql": {**S, "description": "The statement, whitespace and a final ; ignored (? for a prepared statement)"},
+    "sql_regex": {**S, "description": "re.search on the statement"},
+    "columns": {"type": "array", "items": {"anyOf": [S, OBJ]}},
+    "rows": {"type": "array", "items": {"type": ["array", "object"]}},
+    "affected_rows": {"type": "integer", "minimum": 0},
+    "last_insert_id": {"type": "integer", "minimum": 0},
+    "warnings": {"type": "integer", "minimum": 0},
+    "error": {
+        "type": "object",
+        "required": ["code"],
+        "properties": {"code": {"type": "integer"}, "state": S, "message": S},
+    },
+    "delay": {"type": "number"},
+    "fault": {"enum": sorted(MYSQL_FAULTS)},
+    "data_api": {"type": "boolean", "description": "Also answer rds-data ExecuteStatement with the same rows"},
+}
+MYSQL_SERVER = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "version": S,
+        "flavor": {"enum": ["mysql", "rds", "aurora"]},
+        "instance_id": S,
+        "role": {"enum": ["writer", "reader"]},
+        "require_tls": {"type": "boolean"},
+        "default_plugin": {"enum": list(PLUGINS[:2])},
+        "users": {
+            "type": "object",
+            "additionalProperties": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"password": {"type": ["string", "object"]}, "plugin": {"enum": list(PLUGINS)}},
+            },
+        },
+    },
+}
+assert set(AWS) == AWS_KEYS and set(HTTP) == HTTP_KEYS and set(MYSQL) == MYSQL_KEYS, "a key is missing here"
 
 
 def entries(props: dict, required: list[str]) -> dict:
@@ -80,6 +120,8 @@ DOC = {
         "openapi": S,
         "aws": entries(AWS, ["service", "operation"]),
         "http": entries(HTTP, ["path"]),
+        "mysql": entries(MYSQL, []),
+        "mysql_server": MYSQL_SERVER,
     },
 }
 out = Path(__file__).resolve().parent.parent / "src/mockkit/schema/mock-file.schema.json"

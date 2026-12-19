@@ -1,0 +1,20 @@
+{
+  "description": "Order A-1 already exists: inserting it again breaks the primary key.",
+  "mysql_server": {
+    "users": {
+      "app": {
+        "password": "pw"
+      }
+    }
+  },
+  "mysql": [
+    {
+      "sql_regex": "^INSERT INTO orders",
+      "error": {
+        "code": 1062,
+        "state": "23000",
+        "message": "Duplicate entry 'A-1' for key 'orders.PRIMARY'"
+      }
+    }
+  ]
+}
