@@ -1,0 +1,27 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "eaebcab62404",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "put_10": {
+      "keys": [
+        "Entries",
+        "FailedEntryCount"
+      ],
+      "outcome": "ok",
+      "status": 200
+    },
+    "put_11": {
+      "code": "ValidationException",
+      "message": "1 validation error detected: Value '[PutEventsRequestEntry(time=null, source=mockkit.conformance, resources=null, detailType=t, eventGroupId=null, detail={}, eventBusName=null, traceHeader=null, kmsKeyIdentifier=null, internalMetadata=null) ...",
+      "outcome": "error",
+      "status": 400
+    }
+  },
+  "rule": "events.put-events.max-10",
+  "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html"
+}
