@@ -93,6 +93,27 @@ BUGS = [
         "tests/test_value_checks.py::test_a_value_the_model_does_not_list_fails_at_load_and_names_the_allowed_ones",
     ),
     (
+        "poller-batch-not-returned",
+        "src/mockkit/story.py",
+        'failed, problem = batch, f"{type(e).__name__}: {e}"',
+        "failed, problem = [], None",
+        "tests/test_poller.py::test_when_the_function_raises_the_whole_batch_comes_back_with_a_higher_receive_count",
+    ),
+    (
+        "poller-no-dead-letter",
+        "src/mockkit/story.py",
+        "if limit is None or m.receives < limit:",
+        "if True:",
+        "tests/test_poller.py::test_a_message_received_max_receive_count_times_moves_to_the_dead_letter_queue",
+    ),
+    (
+        "poller-bad-response-ignored",
+        "src/mockkit/story.py",
+        "if not isinstance(items, list):\n            return batch, bad",
+        "if not isinstance(items, list):\n            return [], None",
+        "tests/test_poller.py::test_an_invalid_partial_batch_response_fails_the_whole_batch",
+    ),
+    (
         "strict-xfail-off",
         "pyproject.toml",
         "xfail_strict = true",
