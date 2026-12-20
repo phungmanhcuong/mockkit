@@ -1,0 +1,15 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "8d866de29451",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "first_has_attributes": false,
+    "second_old_item": true
+  },
+  "rule": "dynamodb.put-item.return-all-old",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_PutItem.html"
+}

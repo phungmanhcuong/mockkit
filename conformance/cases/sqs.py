@@ -124,3 +124,30 @@ def dead_letter_after_two_receives(target, observe, dead_letter):
     observe.value("main_receives", counts)
     in_dlq = sqs.receive_message(QueueUrl=dead_letter.topic, WaitTimeSeconds=5).get("Messages", [])
     observe.value("in_dead_letter_queue", [m["Body"] for m in in_dlq])
+
+
+@case(
+    rule="sqs.queue.missing",
+    source="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html",
+)
+def missing_queue(target, observe):
+    sqs = target.client("sqs")
+    observe.call("get_url", lambda: sqs.get_queue_url(QueueName="conf-does-not-exist"))
+
+
+@case(
+    rule="sqs.visibility.expired-handle",
+    needs=("queue",),
+    source="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ChangeMessageVisibility.html",
+)
+def expired_receipt_handle(target, observe, queue):
+    import time
+
+    sqs = target.client("sqs")
+    sqs.send_message(QueueUrl=queue, MessageBody="x")
+    handle = sqs.receive_message(QueueUrl=queue, VisibilityTimeout=1, WaitTimeSeconds=5)["Messages"][0]["ReceiptHandle"]
+    time.sleep(2.5)  # the visibility timeout has passed: the message is no longer in flight
+    observe.call(
+        "change", lambda: sqs.change_message_visibility(QueueUrl=queue, ReceiptHandle=handle, VisibilityTimeout=30)
+    )
+    observe.call("delete", lambda: sqs.delete_message(QueueUrl=queue, ReceiptHandle=handle))
