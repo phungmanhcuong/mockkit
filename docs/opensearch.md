@@ -14,7 +14,7 @@ Every row below is a test in [`tests/test_opensearch.py`](../tests/test_opensear
 | Scroll, point in time | one stub per page (`times: 1`), `match.json` on the id | works |
 | SQL plugin (`jdbc`) and PPL | `/_plugins/_sql`, `/_plugins/_ppl` | works |
 | SQL `format=csv/txt/raw`, `_cat/*` | `text` answer + `Content-Type` | works with any HTTP client; `opensearch-py` cannot decode `text/csv` (nor against a real cluster) |
-| Errors (404, 409, 429, 403) | `error_stub(...)` | raise the client's own exceptions; 429 goes through the client's retry |
+| Errors (404, 409, 429, 403) | `error_stub(...)` | raise the client's own exceptions; opensearch-py retries 502, 503 and 504 by default, not 429 (set `retry_on_status=(429,)`) |
 | Basic auth, API key, bearer | `match.headers` | works |
 | SigV4 signing | `match.sigv4_service` (`es`, `aoss`) and `match.sigv4_region` | works, also presigned URLs |
 | Sync and async clients (`opensearch-py`, `AsyncOpenSearch`) | the same stubs | works |
@@ -100,4 +100,4 @@ Five stories (search, a busy cluster that is retried, bulk indexing, SQL, search
 - The client does not trust `ca_cert`: `SSLError`, and the request never reaches a stub.
 - The client signs for `es` and the stub wants `aoss`, or the region differs: `match.sigv4_service: stub wants 'aoss', request has 'es'`.
 - A bulk action line or document differs from the stub's: `match.ndjson`.
-- A stubbed `429` is the only answer: the client retries, gets the same, and raises. Give the error `times: 1` and a success after it.
+- A stubbed `429` reaches the code at once with a default opensearch-py client (it retries only 502, 503, 504). If your client sets `retry_on_status=(429,)` and the `429` is the only answer, it retries, gets the same, and raises: give the error `times: 1` and a success after it.

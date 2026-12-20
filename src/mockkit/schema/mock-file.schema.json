@@ -13,6 +13,16 @@
     "openapi": {
       "type": "string"
     },
+    "recorded": {
+      "description": "Written by --mockkit-record: when, with which botocore and mockkit, and in which Regions.",
+      "type": "object",
+      "properties": {
+        "date": {"type": "string"},
+        "botocore": {"type": "string"},
+        "mockkit": {"type": "string"},
+        "regions": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "aws": {
       "type": "array",
       "items": {

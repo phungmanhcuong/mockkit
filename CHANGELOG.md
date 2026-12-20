@@ -3,6 +3,27 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed (behaviour that can fail a test that passed before)
+- A call with no stub now fails the test at the end even when the code under test caught the error. A test that
+  makes such a call on purpose wraps it in `with kit.expect_no_stub():`.
+- An error stub with no `status` takes the status of the modeled exception (404 for `NoSuchKey`), and
+  `InternalFailure` / `InternalServerError` get 500 and `ServiceUnavailable` 503, so SDK retries behave as on AWS.
+- Lambda `Invoke` with `InvocationType=Event` answers 202 and `DryRun` 204, both with an empty payload, whatever the
+  stub says (checked on AWS). A local `answer` for `lambda.Invoke` that raises gives `FunctionError: "Unhandled"` and
+  the error JSON, as a failing function does. A `Payload` is matched after parsing (bytes, text or file, any key order).
+- A `_bulk` stub that answers a different number of items than the request has actions fails the test.
+- `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
+
+### Added
+- Recordings carry a `recorded` header (botocore and mockkit versions, date, Regions); a recording made in one
+  account replays in another (account ids in ARNs are compared as scrubbed). `mockkit doctor [PATH]` lists
+  recordings by age.
+
+### Fixed (docs)
+- opensearch-py retries 502, 503 and 504 by default, not 429. Packets over 16 MB work (tested).
+
 ## [0.10.0] - 2026-12-18
 
 ### Added

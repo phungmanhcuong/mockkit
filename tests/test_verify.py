@@ -102,7 +102,7 @@ def test_lenient_does_not_lift_times():
     kit.load_doc({"aws": [{**GET, "lenient": True, "times": 1}]})
     with kit:
         ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})
-        with pytest.raises(MockError, match="used up"):
+        with kit.expect_no_stub(), pytest.raises(MockError, match="used up"):
             ddb().get_item(TableName="t", Key={"pk": {"S": "1"}})
 
 
@@ -382,9 +382,9 @@ def test_a_missing_stub_in_another_thread_fails_the_test():
 
 
 def test_a_missing_stub_in_the_test_thread_is_left_to_the_test():
-    """The test's own thread sees the error (old tests catch it with pytest.raises on purpose)."""
-    with Kit():
-        with pytest.raises(MockError, match="no stub for sqs.SendMessage"):
+    """Expected on purpose with `kit.expect_no_stub()`; anywhere else it fails the test (test_no_stub_always_fails)."""
+    with Kit() as kit:
+        with kit.expect_no_stub(), pytest.raises(MockError, match="no stub for sqs.SendMessage"):
             sqs().send_message(QueueUrl=Q, MessageBody="{}")
 
 
@@ -612,10 +612,10 @@ def test_match_times_and_lenient_work_as_for_stubs():
     kit.answer("dynamodb.GetItem", lambda r: {}, plain=True, match={"Key": {"pk": "ORDER#o-1"}}, times=1)
     with kit:
         get_item = ddb().get_item
-        with pytest.raises(MockError, match=r"match.Key.pk"):
+        with kit.expect_no_stub(), pytest.raises(MockError, match=r"match.Key.pk"):
             get_item(TableName="orders", Key={"pk": {"S": "ORDER#o-2"}})
         get_item(TableName="orders", Key={"pk": {"S": "ORDER#o-1"}})
-        with pytest.raises(MockError, match="used up"):
+        with kit.expect_no_stub(), pytest.raises(MockError, match="used up"):
             get_item(TableName="orders", Key={"pk": {"S": "ORDER#o-1"}})
     unused = Kit(settle=0)
     unused.answer("dynamodb.GetItem", lambda r: {})

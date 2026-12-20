@@ -52,7 +52,19 @@ HTTP_KEYS = {
     "lenient",
     "name",
 }
-TOP_KEYS = {"aws", "http", "mysql", "mysql_server", "openapi", "description", "$schema", "env", "resources", "expect"}
+TOP_KEYS = {
+    "aws",
+    "http",
+    "mysql",
+    "mysql_server",
+    "openapi",
+    "description",
+    "$schema",
+    "env",
+    "resources",
+    "expect",
+    "recorded",
+}
 
 
 def env_flag(name: str) -> bool:
