@@ -37,6 +37,7 @@ from botocore.utils import parse_timestamp
 
 from . import events, limits, paste
 from .calllog import CallLog
+from .clock import Clock
 from .memory import Memory, Unset, jsonable, refers
 from .spec import MockError, available, matches, pairing, prepare, read_json, unused
 
@@ -831,7 +832,9 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
     if listeners and not getattr(SETUP, "on", False) and http_response.status_code < 300:
         region = context.get("client_region") or "us-east-1"
         params = context.get("mockkit_params", {})
-        for message in events.sent(model.service_model.service_name, model.name, params, parsed, region):
+        for message in events.sent(
+            model.service_model.service_name, model.name, params, parsed, region, _ACTIVE[-1].clock if _ACTIVE else None
+        ):
             for fn in listeners:
                 fn(message)
 
@@ -869,6 +872,7 @@ class AwsMock:
         self.record = record
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
+        self.clock = Clock()  # replaced by the Kit's own: event times and delays read it
         self.limits: bool = limits  # refuse requests over the documented AWS limits (mockkit.limits)
         self.regions: set[str] = set()  # Regions the recorded calls went to, for the recording header
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)

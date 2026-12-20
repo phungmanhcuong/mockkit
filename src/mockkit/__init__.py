@@ -52,6 +52,7 @@ class Kit:
         self._gave_up = False  # a drain already timed out
         self.moto, self._moto = tuple(moto), None
         self.aws = AwsMock(record=record, limits=limits)
+        self.clock = self.aws.clock  # one clock: event times, S3 sequencers, SQS delays (see clock.py)
         self.aws.moto = self.moto
         self.http = HttpMock(tls=tls)
         self.mysql = MysqlMock(tls=tls)
