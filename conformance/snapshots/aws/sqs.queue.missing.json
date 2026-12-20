@@ -1,0 +1,19 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "3ee32206a290",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "get_url": {
+      "code": "AWS.SimpleQueueService.NonExistentQueue",
+      "message": "The specified queue does not exist.",
+      "outcome": "error",
+      "status": 400
+    }
+  },
+  "rule": "sqs.queue.missing",
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html"
+}

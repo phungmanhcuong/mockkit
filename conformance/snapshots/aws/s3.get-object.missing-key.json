@@ -1,0 +1,25 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "1a89cd2d979a",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "get": {
+      "code": "NoSuchKey",
+      "message": "The specified key does not exist.",
+      "outcome": "error",
+      "status": 404
+    },
+    "head": {
+      "code": "404",
+      "message": "Not Found",
+      "outcome": "error",
+      "status": 404
+    }
+  },
+  "rule": "s3.get-object.missing-key",
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html"
+}

@@ -15,10 +15,16 @@ in `conformance/known-differences.json`; `unverified` means no case compares tha
 | `dynamodb.empty-set.refused` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.index.consistent-read-refused` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.item.max-400kb` | 2026-12-20 | 1.43.74 | **differs**: `at_limit` | unverified | unverified |
+| `dynamodb.put-item.return-all-old` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.scan.limit-before-filter` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.transact-write.cancel-reasons` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.transact-write.max-100` | 2026-12-20 | 1.43.74 | **differs**: `write_100` | unverified | unverified |
+| `events.put-events.malformed-detail` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `events.put-events.max-10` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `s3.delete-object.missing-key-succeeds` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `s3.get-object.missing-key` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `s3.list-objects.truncated` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `s3.multipart.part-too-small` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sns.delivery.envelope-in-sqs-body` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sns.delivery.raw-message` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sns.filter-policy.drops-message` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
@@ -31,8 +37,10 @@ in `conformance/known-differences.json`; `unverified` means no case compares tha
 | `sqs.delay.max-900` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.fifo.dedup-in-5-minutes` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.message.max-bytes` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `sqs.queue.missing` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.receive.max-number` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.receive.wait-max-20` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `sqs.visibility.expired-handle` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.visibility.message-returns` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 
-26 rules. Record again: `python -m conformance.record` (needs a sandbox AWS account).
+34 rules. Record again: `python -m conformance.record` (needs a sandbox AWS account).

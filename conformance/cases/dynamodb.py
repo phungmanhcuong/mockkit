@@ -161,3 +161,16 @@ def consistent_read_on_gsi(target, observe, gsi_table):
     }
     observe.call("eventually_consistent", lambda: ddb.query(**kw))
     observe.call("consistent", lambda: ddb.query(ConsistentRead=True, **kw))
+
+
+@case(
+    rule="dynamodb.put-item.return-all-old",
+    needs=("table",),
+    source="https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_PutItem.html",
+)
+def put_item_return_all_old(target, observe, table):
+    ddb = target.client("dynamodb")
+    first = ddb.put_item(TableName=table, Item=_item(1, 2), ReturnValues="ALL_OLD")
+    observe.value("first_has_attributes", "Attributes" in first)
+    second = ddb.put_item(TableName=table, Item=_item(1, 4), ReturnValues="ALL_OLD")
+    observe.value("second_old_item", second.get("Attributes") == _item(1, 2))
