@@ -1,0 +1,27 @@
+{
+  "description": "An unpaid order: nothing is queued, and `expect` says so.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {
+        "TableName": "orders",
+        "Key": {
+          "pk": "o-2"
+        }
+      },
+      "response": {
+        "Item": {
+          "pk": "o-2",
+          "status": "new"
+        }
+      }
+    }
+  ],
+  "expect": {
+    "calls": {
+      "sqs.SendMessage": 0
+    }
+  }
+}

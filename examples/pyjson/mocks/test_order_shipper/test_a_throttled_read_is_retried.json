@@ -1,0 +1,31 @@
+{
+  "description": "DynamoDB throttles the first read; boto3 retries and gets the order. `times: 1` makes the error answer once.",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "times": 1,
+      "error": {
+        "code": "ProvisionedThroughputExceededException",
+        "message": "Rate exceeded"
+      }
+    },
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {
+        "TableName": "orders",
+        "Key": {
+          "pk": "o-2"
+        }
+      },
+      "response": {
+        "Item": {
+          "pk": "o-2",
+          "status": "new"
+        }
+      }
+    }
+  ]
+}
