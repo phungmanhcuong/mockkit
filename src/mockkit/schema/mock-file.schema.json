@@ -70,6 +70,10 @@
           "from_document": {
             "type": "string"
           },
+          "region": {
+            "type": "string",
+            "description": "Answer only calls from a client in this Region; from another Region AWS says the resource does not exist"
+          },
           "open_enums": {
             "type": "boolean",
             "description": "Let a string value through that the botocore model's enum list does not have (a service added it)"
