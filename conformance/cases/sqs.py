@@ -87,3 +87,40 @@ def delete_batch_with_bad_entry(target, observe, queue):
     observe.value("successful", len(out.get("Successful", [])))
     observe.value("failed_codes", [f.get("Code") for f in out.get("Failed", [])])
     observe.value("sender_fault", [f.get("SenderFault") for f in out.get("Failed", [])])
+
+
+@case(
+    rule="sqs.fifo.dedup-in-5-minutes",
+    needs=("fifo_queue",),
+    source="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html",
+)
+def fifo_dedup(target, observe, fifo_queue):
+    sqs = target.client("sqs")
+    for _ in range(2):
+        sqs.send_message(QueueUrl=fifo_queue, MessageBody="same", MessageGroupId="g", MessageDeduplicationId="d-1")
+    got = []
+    for _ in range(3):
+        got += sqs.receive_message(QueueUrl=fifo_queue, MaxNumberOfMessages=10, WaitTimeSeconds=3).get("Messages", [])
+    observe.value("received", len(got))
+
+
+@case(
+    rule="sqs.dead-letter.after-max-receive",
+    needs=("dead_letter",),
+    source="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html",
+)
+def dead_letter_after_two_receives(target, observe, dead_letter):
+    import time
+
+    sqs = target.client("sqs")
+    sqs.send_message(QueueUrl=dead_letter.queue, MessageBody="poison")
+    counts = []
+    for _ in range(3):
+        got = sqs.receive_message(
+            QueueUrl=dead_letter.queue, WaitTimeSeconds=3, AttributeNames=["ApproximateReceiveCount"]
+        ).get("Messages", [])
+        counts.append([m["Attributes"]["ApproximateReceiveCount"] for m in got])
+        time.sleep(2)  # past the 1 s visibility timeout
+    observe.value("main_receives", counts)
+    in_dlq = sqs.receive_message(QueueUrl=dead_letter.topic, WaitTimeSeconds=5).get("Messages", [])
+    observe.value("in_dead_letter_queue", [m["Body"] for m in in_dlq])

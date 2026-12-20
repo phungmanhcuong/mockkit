@@ -1,0 +1,24 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "11576eb86883",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "envelope_keys": [
+      "Message",
+      "MessageId",
+      "Subject",
+      "Timestamp",
+      "TopicArn",
+      "Type"
+    ],
+    "message": "hello",
+    "messages": 1,
+    "type": "Notification"
+  },
+  "rule": "sns.delivery.envelope-in-sqs-body",
+  "source": "https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html"
+}
