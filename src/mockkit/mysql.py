@@ -838,7 +838,15 @@ class _Session:
                 good = False
         else:  # mysql_clear_password
             given = auth.rstrip(b"\x00").decode("utf-8", "replace")
-            good = matches(password, given) if isinstance(password, dict) else given == password
+            if isinstance(password, dict) and "$iam_token" in password:
+                from .rds import iam_token_problem
+
+                why = iam_token_problem(given, user, password["$iam_token"])
+                good = why is None
+                if why:
+                    self.record["iam_problem"] = why  # for the test to read in `connections`
+            else:
+                good = matches(password, given) if isinstance(password, dict) else given == password
         return good or self.deny(denied)
 
     def deny(self, packet: bytes) -> bool:

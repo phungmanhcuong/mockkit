@@ -32,10 +32,14 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--model")
     f.add_argument("--refresh", action="store_true")
     sub.add_parser("schema", help="print the JSON Schema of mock files (for editors)")
+    d = sub.add_parser("doctor", help="list the recordings under PATH (default .) by age, oldest first")
+    d.add_argument("path", nargs="?", default=".")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "schema":
             print((Path(__file__).parent / "schema" / "mock-file.schema.json").read_text(encoding="utf-8"), end="")
+        elif a.cmd == "doctor":
+            print(_doctor(Path(a.path)))
         elif a.cmd == "openapi":
             spec = openapi.load_spec(a.spec)
             out = Path(a.out)
@@ -63,6 +67,39 @@ def main(argv: list[str] | None = None) -> int:
         print(f"mockkit: {e}", file=sys.stderr)
         return 2
     return 0
+
+
+def _doctor(root: Path) -> str:
+    """One line per mock file that has AWS stubs: its recording date, age, botocore (recorded -> installed) and
+    Regions. A file without the `recorded` header was written by hand or by an older mockkit."""
+    from datetime import date
+
+    import botocore
+
+    rows = []
+    for f in sorted(root.rglob("*.json")):
+        try:
+            doc = json.loads(f.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            continue
+        if not isinstance(doc, dict) or not doc.get("aws") or not isinstance(doc["aws"], list):
+            continue
+        head = doc.get("recorded")
+        if not isinstance(head, dict) or "date" not in head:
+            rows.append((date.max, f"{f}: no recording header (hand-written or recorded before 0.11)"))
+            continue
+        try:
+            when = date.fromisoformat(str(head["date"]))
+        except ValueError:
+            rows.append((date.max, f"{f}: unreadable date {head['date']!r}"))
+            continue
+        age = (date.today() - when).days
+        regions = ",".join(head.get("regions", [])) or "-"
+        note = "" if head.get("botocore") == botocore.__version__ else " (a different botocore is installed)"
+        line = f"{f}: {when} ({age} days) botocore {head.get('botocore', '?')} -> {botocore.__version__}{note}"
+        rows.append((when, f"{line}; Regions {regions}"))
+    rows.sort(key=lambda r: r[0])
+    return "\n".join(r[1] for r in rows) or f"{root}: no mock files with AWS stubs"
 
 
 if __name__ == "__main__":

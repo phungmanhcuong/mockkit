@@ -34,6 +34,27 @@ def sigv4_scope(req: dict) -> tuple[str, str] | None:
     return (found.group(1), found.group(2)) if found else None
 
 
+def _bulk_mismatch(path: str, lines: Any, answer: Any) -> str | None:
+    """A `_bulk` answer lists one item per action, in order. A stub that answers fewer or more hides lost documents:
+    helpers.bulk reports the 1 success it was told about."""
+    if not path.rstrip("/").endswith("/_bulk") or not isinstance(lines, list) or not isinstance(answer, dict):
+        return None
+    items = answer.get("items")
+    if not isinstance(items, list):
+        return None
+    actions, i = 0, 0
+    while i < len(lines):
+        line = lines[i]
+        op = next(iter(line)) if isinstance(line, dict) and len(line) == 1 else None
+        if op not in ("index", "create", "update", "delete"):
+            return None  # not a bulk body we understand: say nothing
+        actions += 1
+        i += 1 if op == "delete" else 2
+    if actions != len(items):
+        return f"the stub answers {len(items)} item(s) for {actions} action(s); a _bulk answer has one item per action"
+    return None
+
+
 def read_ndjson(raw: bytes) -> list | None:
     """Newline-delimited JSON (OpenSearch `_bulk`, `_msearch`) -> one value per line; None if a line is not JSON.
     A body that is one JSON value is not NDJSON for this purpose (it is `json`)."""
@@ -278,6 +299,10 @@ class HttpMock:
             for problem in check_request(hit["_spec"], r.method, r.path, query, body):
                 with self._lock:
                     self.contract_violations.append(f"{r.method} {r.path} breaks the contract: {problem}")
+        bulk_problem = _bulk_mismatch(r.path, req["ndjson"], hit.get("json"))
+        if bulk_problem:
+            with self._lock:
+                self.contract_violations.append(f"{r.method} {r.path}: {bulk_problem}")
         if hit.get("delay"):
             time.sleep(float(hit["delay"]))
         if hit.get("fault"):

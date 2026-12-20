@@ -397,7 +397,7 @@ class Kit:
             # a failed run must not overwrite a committed file; a test that called nothing gets no new file
             if self.files and exc_type is None and (self.aws.recorded or self.files[0].exists()):
                 self.files[0].parent.mkdir(parents=True, exist_ok=True)
-                write_recording(self.files[0], self.aws.recorded)
+                write_recording(self.files[0], self.aws.recorded, self.aws.regions)
             return
         if exc_type is None and expected:
             raise MockError("\n".join(expected))
@@ -838,8 +838,14 @@ class Kit:
         return [
             f"an AWS call had no stub (in thread {name}): {text}" if kind == "no stub" else f"{text} (in thread {name})"
             for (ident, name), _, kind, text in errors
-            if ident != self._thread or kind == "answer"  # a bug in an answer function counts in any thread
+            if ident != self._thread or kind in ("answer", "no stub")  # these count in any thread, caught or not
         ]
+
+    def expect_no_stub(self) -> _ExpectNoStub:
+        """`with kit.expect_no_stub():` for a test that calls AWS without a stub on purpose (and catches the
+        MockError). A no-stub call anywhere else fails the test at the end, even when the code under test caught
+        the error; here it is expected, and the block fails if no such call happens."""
+        return _ExpectNoStub(self)
 
     def _end_checks(self) -> None:
         problems = self._thread_errors()
@@ -856,6 +862,26 @@ class Kit:
         problems += [f"MySQL stub handler failed: {err!r}" for err in self.mysql.errors]
         if problems:
             raise MockError("\n".join(problems))
+
+
+class _ExpectNoStub:
+    """The calls with no stub made inside the block are expected: they leave the end-of-test problems."""
+
+    def __init__(self, kit: Kit) -> None:
+        self.kit = kit
+
+    def __enter__(self) -> _ExpectNoStub:
+        with self.kit.aws._lock:
+            self.start = len(self.kit.aws.errors)
+        return self
+
+    def __exit__(self, exc_type: Any, *rest: Any) -> None:
+        with self.kit.aws._lock:
+            errors = self.kit.aws.errors
+            seen = [e for e in errors[self.start :] if e[2] == "no stub"]
+            errors[self.start :] = [e for e in errors[self.start :] if e[2] != "no stub"]
+        if exc_type is None and not seen:
+            raise MockError("expected a call with no stub inside kit.expect_no_stub(), but there was none")
 
 
 def _wants_mysql(stubs: Any) -> bool:

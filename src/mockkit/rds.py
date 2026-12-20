@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from decimal import Decimal
 from typing import Any
 
@@ -311,12 +312,51 @@ def blob(data: bytes) -> str:
 
 # --- IAM database authentication --------------------------------------------------------------------------------------
 
-IAM_TOKEN = {"$regex": r"X-Amz-Signature=[0-9a-f]{64}"}  # what `generate_db_auth_token` returns, as a password match
+IAM_TOKEN = {"$regex": r"X-Amz-Signature=[0-9a-f]{64}"}  # a pattern alone: kept for mock files that name it
+IAM_TOKEN_LIFETIME = 900  # seconds; the token's own X-Amz-Expires says the same
+CLOCK_SKEW = 300  # a token dated this far ahead is refused
 
 
-def iam_user(extra: dict | None = None) -> dict:
-    """A `mysql_server.users` entry for a user that logs in with an RDS IAM token (needs TLS, as on RDS)."""
-    return {"password": IAM_TOKEN, "plugin": "mysql_clear_password", **(extra or {})}
+def iam_user(extra: dict | None = None, *, host: str | None = None, port: int | None = None) -> dict:
+    """A `mysql_server.users` entry for a user that logs in with an RDS IAM token (needs TLS, as on RDS). The token is
+    read: it must be made for this user, be at most 15 minutes old and have the shape `generate_db_auth_token` gives;
+    with `host` / `port` it must also be made for that endpoint (the name given to `generate_db_auth_token`)."""
+    want = {k: v for k, v in {"host": host, "port": port}.items() if v is not None}
+    return {"password": {"$iam_token": want}, "plugin": "mysql_clear_password", **(extra or {})}
+
+
+def iam_token_problem(token: str, user: str, want: dict, now: float | None = None) -> str | None:
+    """Why this is not a valid RDS IAM token for `user` (None: valid). Shape read from `aws rds generate-db-auth-token`:
+    `host:port/?Action=connect&DBUser=...&X-Amz-Date=...&X-Amz-Expires=900&...&X-Amz-Signature=<64 hex>`. The signature
+    is checked for its form only: mockkit holds no credentials to recompute it."""
+    import time
+    from datetime import datetime, timezone
+    from urllib.parse import parse_qs
+
+    endpoint, _, query = token.removeprefix("https://").partition("/?")
+    q = {k: v[0] for k, v in parse_qs(query).items()}
+    if not query or q.get("Action") != "connect" or ":" not in endpoint:
+        return f"not an RDS IAM token (Action={q.get('Action')!r}; expected host:port/?Action=connect&...)"
+    host, _, port = endpoint.rpartition(":")
+    if q.get("DBUser") != user:
+        return f"the token is for DBUser {q.get('DBUser')!r}, not {user!r}"
+    if not re.fullmatch(r"[0-9a-f]{64}", q.get("X-Amz-Signature", "")):
+        return "the token has no valid X-Amz-Signature"
+    if "host" in want and host != want["host"]:
+        return f"the token is for host {host!r}, not {want['host']!r}"
+    if "port" in want and port != str(want["port"]):
+        return f"the token is for port {port}, not {want['port']}"
+    try:
+        made = datetime.strptime(q["X-Amz-Date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
+        lifetime = int(q.get("X-Amz-Expires", IAM_TOKEN_LIFETIME))
+    except (KeyError, ValueError):
+        return "the token has no readable X-Amz-Date / X-Amz-Expires"
+    age = (time.time() if now is None else now) - made
+    if age > min(lifetime, IAM_TOKEN_LIFETIME):
+        return f"the token expired ({int(age)} s old; it lives {IAM_TOKEN_LIFETIME} s)"
+    if age < -CLOCK_SKEW:
+        return f"the token is dated {int(-age)} s in the future"
+    return None
 
 
 # --- one stub for the driver and for the Data API ------------------------------------------------------------------
