@@ -18,6 +18,13 @@ All notable changes to this project are documented here. The format follows
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
 
 ### Added
+- A poller for SQS consumers in flows: `story.on("orders", text, handler, batch_size=10, report_batch_item_failures=True,
+  max_receive_count=3, dead_letter="orders-dlq", timeout=30, function_name=...)` gives the handler up to `batch_size`
+  messages in one event, sends the whole batch back when the handler raises or runs past `timeout` on the fake clock,
+  returns only the `batchItemFailures` it lists (an invalid answer returns all), moves a message to the dead-letter queue
+  after `max_receive_count` receives (`story.dead_letters(name)`), fails the test with the receive history when there is
+  no dead-letter queue, and passes a context object and the `AWS_LAMBDA_FUNCTION_NAME` / `AWS_REGION` variables. Without
+  these options a consumer behaves as before (one record per call). FIFO group blocking and asynchronous retries are not done.
 - `kit.clock`: one clock for a test. It starts at the Unix epoch (event fields stay as they were) and moves only with
   `advance(seconds=..., minutes=..., hours=..., days=...)` or `set(datetime)`. SQS `SentTimestamp`, SNS `Timestamp`,
   EventBridge `time`, S3 `eventTime` and the S3 `sequencer` (rising for every event) read it; a message sent with

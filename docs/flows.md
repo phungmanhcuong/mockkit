@@ -37,6 +37,30 @@ You call only the first step. mockkit takes the messages it sends and runs the n
 - [Remember what earlier steps saved](#remember-what-earlier-steps-saved)
 - [Limits](#limits)
 
+## An SQS poller: batches, retries, dead-letter queue
+
+Give `story.on` any of `batch_size`, `report_batch_item_failures`, `max_receive_count`, `dead_letter`, `timeout`,
+`function_name` for an SQS queue and the consumer behaves as AWS's event source mapping, not as "one call per message":
+
+| Behaviour | How it shows in a test |
+|---|---|
+| Up to `batch_size` (default 10) waiting messages arrive in one event with several `Records` | `len(event["Records"])` |
+| The handler returns: the batch is deleted | no second call |
+| The handler raises, or runs longer than `timeout` seconds of `kit.clock` (default 3): the whole batch returns | the next call has `ApproximateReceiveCount` plus one |
+| `report_batch_item_failures=True`: the handler's `{"batchItemFailures": [{"itemIdentifier": id}]}` returns only those; an unknown or empty id, or a wrong shape, returns all | the next call carries only the failed ones |
+| After `max_receive_count` receives the message moves to `dead_letter` | `story.dead_letters("orders-dlq")`; `story.on("orders-dlq", ...)` handles it |
+| No dead-letter queue and the message keeps failing | the test fails after 10 receives with the history of each |
+| The handler gets `aws_request_id`, `function_name`, `invoked_function_arn`, `memory_limit_in_mb`, `get_remaining_time_in_millis()` (driven by `kit.clock`), and `AWS_LAMBDA_FUNCTION_NAME`, `AWS_REGION` are set while it runs | read them in the handler |
+
+Checked on AWS (20 Dec 2026, queue with a dead-letter queue at `maxReceiveCount` 3 and a Python function, notes in
+`conformance-notes/4.2-poller-on-aws.json` of the work folder): a `batchItemFailures` answer returned only the listed
+message (receive counts 2, then 3, then the dead-letter queue); an unknown `itemIdentifier` returned every message of
+the batch. AWS built batches with parallel pollers, so which messages share a batch varies; the simulator batches in
+order. Not observed: the retry of a function that raises (the run ended first).
+
+A message that goes back is delivered again at once; the visibility timeout is not simulated. FIFO queues (a failed
+message blocking its group) and asynchronous retries (SNS, EventBridge, S3: up to three tries) are not done.
+
 ## Connect the steps
 
 `story.on(source, text, handler)` says which function handles the messages from a source. Call it before the `when`.

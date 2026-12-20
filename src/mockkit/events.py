@@ -27,6 +27,7 @@ class Message:
     receives: int = field(default=0)
     group: int = 0  # the same for every consumer of one message
     visible_at: float = 0.0  # clock seconds: a message sent with DelaySeconds is not delivered before this
+    history: list = field(default_factory=list)  # one line per failed receive (the poller reports it)
 
     def deliver(self, now_ms: int = 0) -> dict:
         """The event for the next delivery; SQS counts deliveries in ApproximateReceiveCount and dates the first one."""
