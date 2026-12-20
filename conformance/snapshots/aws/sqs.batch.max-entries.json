@@ -1,0 +1,26 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "e9ad2dcd2b37",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "batch_of_10": {
+      "keys": [
+        "Successful"
+      ],
+      "outcome": "ok",
+      "status": 200
+    },
+    "batch_of_11": {
+      "code": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
+      "message": "Maximum number of entries per request are 10. You have sent 11.",
+      "outcome": "error",
+      "status": 400
+    }
+  },
+  "rule": "sqs.batch.max-entries",
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html"
+}
