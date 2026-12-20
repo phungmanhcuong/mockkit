@@ -397,7 +397,7 @@ class Kit:
             # a failed run must not overwrite a committed file; a test that called nothing gets no new file
             if self.files and exc_type is None and (self.aws.recorded or self.files[0].exists()):
                 self.files[0].parent.mkdir(parents=True, exist_ok=True)
-                write_recording(self.files[0], self.aws.recorded)
+                write_recording(self.files[0], self.aws.recorded, self.aws.regions)
             return
         if exc_type is None and expected:
             raise MockError("\n".join(expected))

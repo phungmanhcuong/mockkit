@@ -19,7 +19,7 @@ import re
 import threading
 import weakref
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -845,6 +845,7 @@ class AwsMock:
         self.record = record
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
+        self.regions: set[str] = set()  # Regions the recorded calls went to, for the recording header
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
         self.memory = Memory()
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
@@ -927,7 +928,7 @@ class AwsMock:
                     except Unset as unset:
                         near.append(f"  {e['_src']}: needs ${{{unset}}}, which no earlier call has set")
                         continue
-                if matches(expected, params):
+                if matches(expected, params) or matches(expected, _without_accounts(params)):
                     self.memory.bind(expected, params, e["_src"])
                     if e.get("remember"):
                         self.memory.remember(e, _untyped(model.input_shape, params) if e.get("plain") else params)
@@ -1040,6 +1041,7 @@ class AwsMock:
             entry["response"] = to_json(model.output_shape, body)
         with self._lock:
             self.recorded.append(entry)
+            self.regions.add(context.get("client_region") or "us-east-1")
 
 
 ARN_ACCOUNT = re.compile(r"(arn:aws[a-z-]*:[^:\s\"]*:[^:\s\"]*:)[0-9]{12}(?=:)")
@@ -1067,6 +1069,20 @@ SECRET_KEYS = {
 }
 
 
+def _without_accounts(v: Any, key: str = "") -> Any:
+    """A request the way a recording stores it: account ids in ARNs, queue URLs and account fields replaced, so a
+    recording made in one account replays in the code's own account. Nothing else is touched."""
+    if isinstance(v, dict):
+        return {k: _without_accounts(x, k) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_without_accounts(x, key) for x in v]
+    if isinstance(v, str):
+        if key in ACCOUNT_KEYS and re.fullmatch(r"[0-9]{12}", v):
+            return "123456789012"
+        return QUEUE_URL.sub(r"\g<1>123456789012/", ARN_ACCOUNT.sub(r"\g<1>123456789012", v))
+    return v
+
+
 def scrub(v: Any, key: str = "", in_match: bool = False) -> Any:
     """Recordings go to git: secret fields -> "REDACTED", account ids in ARNs and account fields -> 123456789012.
     Other 12-digit numbers are left alone."""
@@ -1087,9 +1103,24 @@ def scrub(v: Any, key: str = "", in_match: bool = False) -> Any:
     return v
 
 
-def write_recording(path: Path, recorded: list[dict]) -> None:
+def _mockkit_version() -> str:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version("mockkit")
+    except PackageNotFoundError:  # not installed (run from a checkout)
+        return "unknown"
+
+
+def write_recording(path: Path, recorded: list[dict], regions: Any = ()) -> None:
     """Replace the `aws` section of a mock file with recorded calls (http and other keys are kept).
     Stable output (sorted keys, 2-space indent) so a re-record shows real changes in the diff."""
     doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     doc["aws"] = [{k: scrub(v, in_match=(k == "match")) for k, v in entry.items()} for entry in recorded]
+    doc["recorded"] = {
+        "botocore": botocore.__version__,
+        "date": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+        "mockkit": _mockkit_version(),
+        "regions": sorted(regions),
+    }
     path.write_text(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
