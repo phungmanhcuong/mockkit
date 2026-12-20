@@ -1,0 +1,22 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "4a4c48e9a289",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "error_codes": [
+      "MalformedDetail",
+      null
+    ],
+    "failed_entry_count": 1,
+    "ids_present": [
+      false,
+      true
+    ]
+  },
+  "rule": "events.put-events.malformed-detail",
+  "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html"
+}

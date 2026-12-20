@@ -217,6 +217,24 @@ def _gsi_table(t: Target) -> str:
     return name
 
 
+def _bucket(t: Target) -> str:
+    s3 = t.client("s3")
+    name = t.unique()
+    s3.create_bucket(Bucket=name)
+    s3.put_bucket_tagging(Bucket=name, Tagging={"TagSet": [{"Key": k, "Value": v} for k, v in TAG.items()]})
+
+    def drop() -> None:
+        for up in s3.list_multipart_uploads(Bucket=name).get("Uploads", []):
+            s3.abort_multipart_upload(Bucket=name, Key=up["Key"], UploadId=up["UploadId"])
+        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=name):
+            for o in page.get("Contents", []):
+                s3.delete_object(Bucket=name, Key=o["Key"])
+        s3.delete_bucket(Bucket=name)
+
+    t.cleanups.append(drop)
+    return name
+
+
 @dataclass
 class TopicQueue:
     """A topic with a queue subscribed to it (the queue's policy lets the topic send)."""
@@ -267,6 +285,7 @@ def _queue_with_dead_letter(t: Target) -> TopicQueue:
 
 RESOURCES: dict[str, tuple[Callable[[Target], Any], str]] = {
     "queue": (_queue, "sqs"),
+    "bucket": (_bucket, "s3"),
     "fifo_queue": (_fifo_queue, "sqs"),
     "table": (_table, "dynamodb"),
     "gsi_table": (_gsi_table, "dynamodb"),
