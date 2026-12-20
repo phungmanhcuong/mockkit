@@ -70,6 +70,10 @@
           "from_document": {
             "type": "string"
           },
+          "open_enums": {
+            "type": "boolean",
+            "description": "Let a string value through that the botocore model's enum list does not have (a service added it)"
+          },
           "lenient": {
             "type": "boolean",
             "description": "Not using this stub is fine (times still applies)"

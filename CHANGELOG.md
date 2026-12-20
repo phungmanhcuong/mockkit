@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
   stub says (checked on AWS). A local `answer` for `lambda.Invoke` that raises gives `FunctionError: "Unhandled"` and
   the error JSON, as a failing function does. A `Payload` is matched after parsing (bytes, text or file, any key order).
 - A `_bulk` stub that answers a different number of items than the request has actions fails the test.
+- A string in a stub's answer must be one of the values the botocore model lists for that field (`"JobStatus": "succeeded"` fails at load and names the allowed ones); `"open_enums": true` in a stub lets a value through that the model lacks. Required output members are not checked.
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
 
 ### Added
