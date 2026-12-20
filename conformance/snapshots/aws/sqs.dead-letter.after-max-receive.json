@@ -1,0 +1,25 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "b733f5705e0d",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "in_dead_letter_queue": [
+      "poison"
+    ],
+    "main_receives": [
+      [
+        "1"
+      ],
+      [
+        "2"
+      ],
+      []
+    ]
+  },
+  "rule": "sqs.dead-letter.after-max-receive",
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html"
+}

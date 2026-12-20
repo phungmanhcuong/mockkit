@@ -1,0 +1,16 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "2ec3b9de7b40",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "delivered": [
+      "match"
+    ]
+  },
+  "rule": "sns.filter-policy.drops-message",
+  "source": "https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html"
+}

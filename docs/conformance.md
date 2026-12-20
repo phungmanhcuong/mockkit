@@ -13,19 +13,26 @@ in `conformance/known-differences.json`; `unverified` means no case compares tha
 | `dynamodb.batch-write.max-25` | 2026-12-20 | 1.43.74 | **differs**: `write_25` | unverified | unverified |
 | `dynamodb.condition-failed.return-values` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.empty-set.refused` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `dynamodb.index.consistent-read-refused` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.item.max-400kb` | 2026-12-20 | 1.43.74 | **differs**: `at_limit` | unverified | unverified |
 | `dynamodb.scan.limit-before-filter` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.transact-write.cancel-reasons` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.transact-write.max-100` | 2026-12-20 | 1.43.74 | **differs**: `write_100` | unverified | unverified |
 | `events.put-events.max-10` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `sns.delivery.envelope-in-sqs-body` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `sns.delivery.raw-message` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `sns.filter-policy.drops-message` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sns.publish-batch.max-10` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `sns.publish-batch.reaches-subscribers` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sns.publish.max-bytes` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.batch.max-entries` | 2026-12-20 | 1.43.74 | **differs**: `batch_of_10` | unverified | unverified |
 | `sqs.batch.partial-failure` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `sqs.dead-letter.after-max-receive` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.delay.max-900` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
+| `sqs.fifo.dedup-in-5-minutes` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.message.max-bytes` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.receive.max-number` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.receive.wait-max-20` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `sqs.visibility.message-returns` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 
-19 rules. Record again: `python -m conformance.record` (needs a sandbox AWS account).
+26 rules. Record again: `python -m conformance.record` (needs a sandbox AWS account).

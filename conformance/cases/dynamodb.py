@@ -143,3 +143,21 @@ def scan_limit_applies_before_filter(target, observe, table):
 def empty_string_set(target, observe, table):
     ddb = target.client("dynamodb")
     observe.call("empty_ss", lambda: ddb.put_item(TableName=table, Item={"pk": {"S": "e"}, "tags": {"SS": []}}))
+
+
+@case(
+    rule="dynamodb.index.consistent-read-refused",
+    needs=("gsi_table",),
+    source="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html",
+)
+def consistent_read_on_gsi(target, observe, gsi_table):
+    ddb = target.client("dynamodb")
+    kw = {
+        "TableName": gsi_table,
+        "IndexName": "by_owner",
+        "KeyConditionExpression": "#o = :o",
+        "ExpressionAttributeNames": {"#o": "owner"},
+        "ExpressionAttributeValues": {":o": {"S": "ann"}},
+    }
+    observe.call("eventually_consistent", lambda: ddb.query(**kw))
+    observe.call("consistent", lambda: ddb.query(ConsistentRead=True, **kw))
