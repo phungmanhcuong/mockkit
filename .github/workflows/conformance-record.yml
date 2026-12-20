@@ -1,0 +1,48 @@
+# Records the AWS side of conformance/ (roadmap 2.3). Runs from main only, in the protected environment
+# `conformance-aws`, with short-lived credentials from GitHub's OIDC token: no AWS keys are stored.
+# It opens a pull request when a snapshot changes; a person reads the diff. Setup: conformance/AWS-SETUP.md.
+name: conformance-record
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"  # Mondays 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  record:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: conformance-aws
+    permissions:
+      id-token: write
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: "3.13"
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.CONFORMANCE_ROLE_ARN }}
+          aws-region: us-east-1
+      - run: uv sync --all-extras --locked
+      - name: Record the AWS snapshots
+        run: uv run python -m conformance.record
+      - name: Nothing may be left behind
+        if: always()
+        run: uv run python -m conformance.leftovers
+      - name: Regenerate the parity table
+        run: uv run python -m conformance.report
+      - uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7.0.11
+        with:
+          branch: conformance/snapshots
+          title: "Conformance: AWS snapshots changed"
+          commit-message: "Conformance: record the AWS snapshots again"
+          body: "Snapshots recorded on AWS by the scheduled workflow. A changed snapshot means AWS changed or a case did: read the diff."
+          add-paths: |
+            conformance/snapshots/
+            docs/conformance.md
