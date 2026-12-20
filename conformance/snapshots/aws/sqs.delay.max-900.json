@@ -1,0 +1,27 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "04b031a6ce78",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "delay_900": {
+      "keys": [
+        "MD5OfMessageBody",
+        "MessageId"
+      ],
+      "outcome": "ok",
+      "status": 200
+    },
+    "delay_901": {
+      "code": "InvalidParameterValue",
+      "message": "Value 901 for parameter DelaySeconds is invalid. Reason: DelaySeconds must be >= 0 and <= 900.",
+      "outcome": "error",
+      "status": 400
+    }
+  },
+  "rule": "sqs.delay.max-900",
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html"
+}

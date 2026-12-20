@@ -1,0 +1,19 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "9340c79036fb",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "duplicate": {
+      "code": "ValidationException",
+      "message": "Provided list of item keys contains duplicates",
+      "outcome": "error",
+      "status": 400
+    }
+  },
+  "rule": "dynamodb.batch-write.duplicate-key",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html"
+}
