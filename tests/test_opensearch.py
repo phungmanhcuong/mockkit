@@ -14,6 +14,7 @@ from opensearchpy import (
     NotFoundError,
     OpenSearch,
     RequestsHttpConnection,
+    TransportError,
     helpers,
 )
 
@@ -97,6 +98,18 @@ def test_429_is_retried_then_succeeds():
     with HttpMock(stubs) as m:
         r = client(m, max_retries=2, retry_on_status=(429,)).search(index="products", body={})
     assert len(m.calls) == 2 and r["hits"]["total"]["value"] == 1
+
+
+def test_a_default_opensearch_py_client_does_not_retry_429():
+    """opensearch-py retries 502, 503 and 504 by default (`retry_on_status`); a 429 reaches the code at once."""
+    stubs = [
+        osk.error_stub("POST", "/products/_search", osk.rejected(), json={}) | {"times": 1},
+        osk.search_stub("products", osk.search([osk.hit("products", "1", {})])),
+    ]
+    with HttpMock(stubs) as m:
+        with pytest.raises(TransportError) as e:
+            client(m, max_retries=2).search(index="products", body={})
+    assert e.value.status_code == 429 and len(m.calls) == 1
 
 
 # --- NDJSON: _bulk and _msearch ---------------------------------------------------------------------------------

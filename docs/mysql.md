@@ -23,11 +23,11 @@ and gives the answer; a statement with no stub is an error the end-of-test check
 | RDS and Aurora control plane | `mockkit.rds` builders: instances, clusters (writer / reader endpoints, Serverless v2, Data API flag), snapshots, errors, waiters | works, checked against botocore's models |
 | RDS Data API (`rds-data`) | `ExecuteStatement`, `BatchExecuteStatement`, transactions; `data_api: true` on a `mysql` stub reuses its rows | works, including `formatRecordsAs: JSON` |
 | Secrets Manager credentials | `rds.secret_stub(...)` | works |
-| IAM database authentication | `rds.iam_user()` + `generate_db_auth_token`, TLS required | works |
+| IAM database authentication | `rds.iam_user()` + `generate_db_auth_token`, TLS required | works; the token is read (user, 15-minute lifetime, shape; `host=` / `port=` check the endpoint) |
 | Aurora behaviour | `flavor: "aurora"`, `role`, `instance_id`: `@@aurora_server_id`, `@@innodb_read_only`, `AURORA_VERSION()` | works |
 | RDS Proxy, Performance Insights, RDS events | | AWS stubs only (`rds`, `pi`); no proxy behaviour |
 | X Protocol (port 33060), compression, `LOAD DATA LOCAL`, multi-statements, server-side cursors, replication | | not supported |
-| Packets over 16 MB | | not tested |
+| Packets over 16 MB | a 17 MB value in a result and in a statement | works (tested); `max_allowed_packet` is not enforced |
 
 ## A mock file
 

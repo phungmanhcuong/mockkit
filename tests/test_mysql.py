@@ -30,6 +30,20 @@ def connect(m: MysqlMock, **kw):
 # --- text protocol ----------------
 
 
+def test_packets_over_16_mb_work_in_both_directions():
+    big = "x" * (17 * 1024 * 1024)
+    stubs = [
+        {"sql": "SELECT big", "columns": ["v"], "rows": [[big]]},
+        {"sql_regex": "^INSERT INTO t VALUES", "affected_rows": 1},
+    ]
+    with MysqlMock(stubs) as m:
+        cur = connect(m).cursor()
+        cur.execute("SELECT big")
+        assert len(cur.fetchone()[0]) == len(big)
+        cur.execute("INSERT INTO t VALUES (%s)", (big,))
+        assert cur.rowcount == 1
+
+
 def test_select_insert_and_error_with_pymysql():
     stubs = [
         ITEM,
