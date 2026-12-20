@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import inspect
 import itertools
+import json
 import os
 import re
 import threading
@@ -126,6 +127,50 @@ class Consumer:
     text: str
     handler: Callable[..., Any]
     delivered: int = 0
+    poller: bool = False  # an SQS event source mapping: batches, retries, dead-letter queue (see Story.on)
+    batch_size: int = 10
+    report_batch_item_failures: bool = False
+    max_receive_count: int | None = None
+    dead_letter: str | None = None
+    timeout: float = 3.0  # Lambda's default; only a poller enforces it
+    function_name: str = ""
+
+
+DEFAULT_MAX_RECEIVES = 10  # a poller with no dead-letter queue gives a failing message this many receives
+
+
+@contextmanager
+def _lambda_env(name: str, region: str) -> Iterator[None]:
+    """AWS_LAMBDA_FUNCTION_NAME and AWS_REGION while the handler runs, the old values back after."""
+    keys = {"AWS_LAMBDA_FUNCTION_NAME": name, "AWS_REGION": region}
+    old = {k: os.environ.get(k) for k in keys}
+    os.environ.update(keys)
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+class LambdaContext:
+    """What the Python runtime hands the handler (the fields of AWS's context page)."""
+
+    def __init__(self, c: Consumer, region: str, request_number: int, clock: Any, started: Any) -> None:
+        self.function_name = c.function_name
+        self.function_version = "$LATEST"
+        self.invoked_function_arn = f"arn:aws:lambda:{region}:123456789012:function:{c.function_name}"
+        self.memory_limit_in_mb = "128"
+        self.aws_request_id = f"00000000-0000-4000-8000-{request_number:012d}"
+        self.log_group_name = f"/aws/lambda/{c.function_name}"
+        self.log_stream_name = f"2026/01/01/[$LATEST]{request_number:032x}"
+        self._timeout, self._clock, self._started = c.timeout, clock, started
+
+    def get_remaining_time_in_millis(self) -> int:
+        spent = (self._clock.now() - self._started).total_seconds()
+        return max(0, int((self._timeout - spent) * 1000))
 
 
 DELIVERIES = ("after", "at_once", "twice", "manual")
@@ -148,6 +193,8 @@ class Story:
         )
         self._deliveries = 0
         self._delivery = "after"
+        self._dead: dict[str, list[Message]] = {}
+        self._requests = itertools.count(1)
         self._delayed: list[
             tuple[Message, Consumer]
         ] = []  # sent with DelaySeconds: not visible until the clock gets there
@@ -247,15 +294,66 @@ class Story:
         return result
 
     # -- flow: A -> B -> C ---------------------------------------------------------------------------------------
-    def on(self, source: str, text: str, handler: Callable[..., Any]) -> None:
+    def on(
+        self,
+        source: str,
+        text: str,
+        handler: Callable[..., Any],
+        *,
+        batch_size: int | None = None,
+        report_batch_item_failures: bool | None = None,
+        max_receive_count: int | None = None,
+        dead_letter: str | None = None,
+        timeout: float | None = None,
+        function_name: str | None = None,
+    ) -> None:
         """`handler(event, context)` is run for each message from `source`, as its own step: "pack" (an SQS queue),
-        "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/". See docs/flows.md."""
+        "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/". See docs/flows.md.
+
+        Any of the keyword arguments makes an SQS consumer a poller, as AWS's event source mapping: up to `batch_size`
+        (default 10) waiting messages go to the handler in one event; a handler that returns normally deletes them; a
+        handler that raises, or runs past `timeout` seconds of the fake clock (default 3), sends the whole batch back
+        with a higher receive count; with `report_batch_item_failures` the handler's `batchItemFailures` says which
+        messages go back (an invalid answer sends all back); after `max_receive_count` receives a message moves to
+        the `dead_letter` queue (`story.dead_letters(name)`), or fails the test if there is none. The handler gets a
+        context with `aws_request_id`, `function_name`, `get_remaining_time_in_millis()` and so on, and
+        AWS_LAMBDA_FUNCTION_NAME / AWS_REGION are set while it runs."""
         wanted = source if ":" in source else f"sqs:{source}"
         if wanted.partition(":")[0] not in ("sqs", "sns", "events", "s3"):
             raise TypeError(f"story.on({source!r}): use a queue name, sns:..., events:... or s3:...")
         if wanted.startswith("sqs:") and any(c.source == wanted for c in self._consumers):
             raise TypeError(f"story.on({source!r}): a queue gives each message to one consumer; it already has one")
-        self._consumers.append(Consumer(wanted, text, handler))
+        options = (batch_size, report_batch_item_failures, max_receive_count, dead_letter, timeout)
+        if all(o is None for o in options):
+            self._consumers.append(Consumer(wanted, text, handler))
+            return
+        if not wanted.startswith("sqs:"):
+            raise TypeError(f"story.on({source!r}): batch_size, max_receive_count and the like are for an SQS queue")
+        if batch_size is not None and not 1 <= batch_size <= 10000:
+            raise ValueError(f"batch_size must be 1 to 10000, not {batch_size}")
+        if max_receive_count is not None and max_receive_count < 1:
+            raise ValueError(f"max_receive_count must be at least 1, not {max_receive_count}")
+        if timeout is not None and timeout <= 0:
+            raise ValueError(f"timeout must be above 0 seconds, not {timeout}")
+        name: str = function_name or str(getattr(handler, "__name__", "function"))
+        self._consumers.append(
+            Consumer(
+                wanted,
+                text,
+                handler,
+                poller=True,
+                batch_size=batch_size or 10,
+                report_batch_item_failures=bool(report_batch_item_failures),
+                max_receive_count=max_receive_count,
+                dead_letter=dead_letter,
+                timeout=timeout or 3.0,
+                function_name=name,
+            )
+        )
+
+    def dead_letters(self, queue: str) -> list[str]:
+        """The bodies of the messages a poller moved to the dead-letter queue `queue`, in order."""
+        return [m.preview for m in self._dead.get(queue, [])]
 
     @property
     def delivery(self) -> str:
@@ -354,8 +452,102 @@ class Story:
             raise broken
         while self._pending and self._delivery != "manual":
             message, c = self._pending.pop(0)
+            if c.poller:
+                self._poll(message, c)
+                continue
             for _ in range(2 if self._delivery == "twice" else 1):
                 self._run_now(message, c)
+
+    # -- the SQS poller ------------------------------------------------------------------------------------------
+    def _poll(self, first: Message, c: Consumer) -> None:
+        """One poll: up to batch_size waiting messages for this consumer go to the handler in one event."""
+        now = self.kit.clock.timestamp()
+        batch = [first]
+        for item in list(self._pending):
+            if len(batch) >= c.batch_size:
+                break
+            if item[1] is c and item[0].visible_at <= now:
+                batch.append(item[0])
+                self._pending.remove(item)
+        self._deliveries += 1
+        if self._deliveries > MAX_DELIVERIES:
+            raise MockError(f"more than {MAX_DELIVERIES} deliveries in one test: does the flow send itself messages?")
+        again = " (delivered again)" if first.receives else ""
+        step = self._start("When", c.text + again)
+        step.after = first.producer
+        c.delivered += 1
+        clock = self.kit.clock
+        started = clock.now()
+        event: dict[str, Any] = {"Records": []}
+        for m in batch:
+            event["Records"] += m.deliver(clock.millis())["Records"]
+        region = event["Records"][0].get("awsRegion", "us-east-1")
+        context = LambdaContext(c, region, next(self._requests), clock, started)
+        failed: list[Message] = []
+        problem: str | None = None
+        try:
+            with self._inside(step), _lambda_env(c.function_name, region):
+                value = c.handler(event, context)
+            if inspect.iscoroutine(value):
+                value.close()
+                raise MockError("the handler returned a coroutine: AWS Lambda calls a plain function")
+            if (clock.now() - started).total_seconds() > c.timeout:
+                problem = f"Task timed out after {c.timeout:.2f} seconds"
+                failed = batch
+            else:
+                failed, problem = self._failed_items(value, batch, c)
+        except MockError as e:
+            self._fail(step, e)
+            raise
+        except Exception as e:  # the function failed: the messages go back, as on AWS
+            failed, problem = batch, f"{type(e).__name__}: {e}"
+        except BaseException as e:
+            if not isinstance(e, _PASS_THROUGH):
+                self._fail(step, e)
+            raise
+        for m in failed:
+            m.history.append(f"receive {m.receives}: {problem}")
+            self._back_or_dead(m, c, step)
+
+    def _failed_items(self, value: Any, batch: list[Message], c: Consumer) -> tuple[list[Message], str | None]:
+        """The messages that go back to the queue after a handler that returned `value`."""
+        if not c.report_batch_item_failures or value is None:
+            return [], None
+        bad = "an invalid batchItemFailures response: the whole batch goes back"
+        if not isinstance(value, dict):
+            return batch, bad
+        if "batchItemFailures" not in value or value["batchItemFailures"] is None:
+            return [], None
+        items = value["batchItemFailures"]
+        if not isinstance(items, list):
+            return batch, bad
+        ids = {r["messageId"]: m for m in batch for r in m.event["Records"]}
+        failed = []
+        for item in items:
+            ident = item.get("itemIdentifier") if isinstance(item, dict) else None
+            if not isinstance(ident, str) or ident not in ids:
+                return batch, f"{bad} (itemIdentifier {ident!r} is not a message of the batch)"
+            failed.append(ids[ident])
+        return failed, "reported in batchItemFailures"
+
+    def _back_or_dead(self, m: Message, c: Consumer, step: Step) -> None:
+        limit = c.max_receive_count or (None if c.dead_letter else DEFAULT_MAX_RECEIVES)
+        if limit is None or m.receives < limit:
+            self._pending.append((m, c))  # visible again
+            return
+        if c.dead_letter is None:
+            err = MockError(
+                f"a message from {m.source!r} failed {m.receives} times and the poller has no dead-letter queue "
+                "(give story.on(..., dead_letter=..., max_receive_count=...)):\n  " + "\n  ".join(m.history)
+            )
+            self._fail(step, err)
+            raise err
+        dead = replace(m, source=f"sqs:{c.dead_letter}", receives=0, history=list(m.history))
+        dead.event = json.loads(json.dumps(m.event))
+        for r in dead.event.get("Records", []):
+            r["eventSourceARN"] = r["eventSourceARN"].rsplit(":", 1)[0] + f":{c.dead_letter}"
+        self._dead.setdefault(c.dead_letter, []).append(dead)
+        self._sent(dead)
 
     def _consume(self, message: Message, c: Consumer) -> Result[Any]:
         """Run one delivery as its own step."""
