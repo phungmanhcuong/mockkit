@@ -30,6 +30,7 @@ AWS_KEYS = {
     "description",
     "lenient",
     "name",
+    "open_enums",
 }
 FAULTS = {"connection_reset", "empty_response"}
 HTTP_KEYS = {
@@ -158,6 +159,8 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         raise MockError(f"{src}: `merge` needs `response_file`")
     if unfinished(e):  # also in what a response_file holds
         raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
+    if "open_enums" in e and not isinstance(e["open_enums"], bool):
+        raise MockError(f"{src}: `open_enums` must be true or false, got {e['open_enums']!r}")
     if "lenient" in e and not isinstance(e["lenient"], bool):
         raise MockError(f"{src}: `lenient` must be true or false, got {e['lenient']!r}")
     if "name" in e:

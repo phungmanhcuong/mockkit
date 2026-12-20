@@ -320,6 +320,9 @@ def service_model(name: str) -> ServiceModel:
 _NUMBER = {"integer": (int,), "long": (int,), "float": (float, Decimal, int), "double": (float, Decimal, int)}
 
 
+ENUM_HINT = ' (a service may add values the model lacks: `"open_enums": true` in the stub lets one through)'
+
+
 def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[str]:
     """What is wrong with an answer: a wrong type or a field the service does not have. Nothing else.
     botocore's own validator is written for requests: it also wants every required field and checks lengths and
@@ -362,7 +365,12 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
         ]
         return out + [x for k, v in value.items() for x in answer_problems(v, shape.value, f"{path}.{k}")]
     if t == "string":
-        return [] if isinstance(value, str) else wrong("<class 'str'>")
+        if not isinstance(value, str):
+            return wrong("<class 'str'>")
+        allowed = getattr(shape, "enum", None)
+        if allowed and value not in allowed and "{" not in value:  # a `{...}` is a placeholder filled in later
+            return [f"{path}: {value!r} is not one of {list(allowed)}{ENUM_HINT}"]
+        return []
     if t in _NUMBER:
         ok = isinstance(value, _NUMBER[t]) and not isinstance(value, bool)
         ok = ok or value == "{mysql_port}"  # a placeholder mockkit fills in when the test starts
@@ -479,12 +487,16 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
             )
         wired = [to_wire(es, ev, plain) for ev in events]
         bad = [x for i, w in enumerate(wired) for x in answer_problems(w, es, f"response.{stream_name}[{i}]")]
+        if e.get("open_enums"):
+            bad = [b for b in bad if not b.endswith(ENUM_HINT)]
         if bad:
             raise MockError(f"{e['_src']}: response does not fit the botocore shape of {where}:\n" + "\n".join(bad))
         stream = (AsyncStubEventStream if is_async else StubEventStream)(wired, es, model.name)
     streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
     parsed = to_wire(model.output_shape, body, plain, streaming)
     bad = answer_problems(parsed, model.output_shape)
+    if e.get("open_enums"):
+        bad = [b for b in bad if not b.endswith(ENUM_HINT)]
     if bad:
         raise MockError(f"{e['_src']}: response does not fit the botocore shape of {where}:\n" + "\n".join(bad))
     parsed = dict(parsed)
