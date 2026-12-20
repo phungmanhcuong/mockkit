@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
 
 ### Added
+- Docs: [a Python test with a JSON mock file](docs/python-tests.md), one worked example (`examples/pyjson`) with the
+  failure messages it quotes checked by a test.
 - Tests written in JSON: a `*.cases.json` file names a function (`"call": "module:function"`) or a Lambda handler
   (`"lambda": "module:handler"`) and lists cases, each with an `input` (or `input_file`, `event`), an expected `output`
   (or `output_file`, or `raises`) and a `mocks` file. pytest collects every case as a test; the output is compared

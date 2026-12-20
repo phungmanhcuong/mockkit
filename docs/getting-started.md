@@ -77,6 +77,7 @@ needs the HTTP server's URL (`mockkit.url`) or the call log (`mockkit.aws.calls`
 
 ## Next
 
+- One worked example in one page: [a Python test with a JSON mock file](python-tests.md); with no Python test at all: [tests written in JSON](cases.md).
 - Let mockkit write the stubs for you: [setting up a test quickly](setup.md) (`pytest --mockkit-fill`).
 - Keep setup and end checks out of the test: [the start and the end of a test](auto.md).
 - See [which AWS services work](services.md).
