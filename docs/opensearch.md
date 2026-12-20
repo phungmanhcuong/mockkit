@@ -95,6 +95,16 @@ Five stories (search, a busy cluster that is retried, bulk indexing, SQL, search
 [`examples/stories/test_search.py`](../examples/stories/test_search.py); the code under test is
 [`examples/howto/shop_search.py`](../examples/howto/shop_search.py).
 
+## Verifying the signature
+
+A stub with `sigv4_service` (and optionally `sigv4_region`) matches by the scope the request is signed for. Give the mock
+the test credentials and it also recomputes the signature: `HttpMock(stubs, sigv4_credentials=("AKID", "secret"))` or
+`Kit(sigv4_credentials=...)`. A request signed with another secret or access key, with a changed path, query or
+body, or dated more than 15 minutes ago, then matches nothing, and the "why" line names the cause.
+`require_sigv4="aoss"` (on `HttpMock` or `Kit`) makes every request that is unsigned, signed for another service or
+badly signed get a 403 and fail the test. Not verified: presigned URLs (signature in the query string). The clock of the
+age check is the wall clock, not `kit.clock`.
+
 ## Fails when
 
 - The client does not trust `ca_cert`: `SSLError`, and the request never reaches a stub.
