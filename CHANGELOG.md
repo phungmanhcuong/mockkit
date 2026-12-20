@@ -17,6 +17,14 @@ All notable changes to this project are documented here. The format follows
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
 
 ### Added
+- A limits layer: requests over documented AWS limits (DynamoDB batch of 26 writes, SQS message over 1 MiB, SQS or SNS
+  batch of 11, SNS message over 256 KiB, EventBridge 11 entries, ...) get the error AWS answers, before any stub or
+  moto answers. The rows, with their source page and the conformance snapshot that shows AWS doing it, are in
+  `src/mockkit/data/limits.json`. Off with `Kit(limits=False)` / `AwsMock(limits=False)`. This is on from the first
+  release (no warning release): a test that sent an over-limit request would have failed on AWS.
+- `conformance/`: one case body that runs against real AWS (`python -m conformance.record`) and against mockkit with
+  moto (`pytest conformance`); 19 rules recorded on AWS, differences listed in `conformance/known-differences.json`,
+  parity table in [docs/conformance.md](docs/conformance.md).
 - Recordings carry a `recorded` header (botocore and mockkit versions, date, Regions); a recording made in one
   account replays in another (account ids in ARNs are compared as scrubbed). `mockkit doctor [PATH]` lists
   recordings by age.

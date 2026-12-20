@@ -10,7 +10,7 @@ in `conformance/known-differences.json`; `unverified` means no case compares tha
 |---|---|---|---|---|---|
 | `dynamodb.batch-get.max-100` | 2026-12-20 | 1.43.74 | **differs**: `get_100` | unverified | unverified |
 | `dynamodb.batch-write.duplicate-key` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
-| `dynamodb.batch-write.max-25` | 2026-12-20 | 1.43.74 | **differs**: `write_26`, `write_25` | unverified | unverified |
+| `dynamodb.batch-write.max-25` | 2026-12-20 | 1.43.74 | **differs**: `write_25` | unverified | unverified |
 | `dynamodb.condition-failed.return-values` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.empty-set.refused` | 2026-12-20 | 1.43.74 | equal | unverified | unverified |
 | `dynamodb.item.max-400kb` | 2026-12-20 | 1.43.74 | **differs**: `at_limit` | unverified | unverified |

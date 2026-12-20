@@ -35,6 +35,7 @@ class Kit:
         apply_env: bool = True,
         aws: bool = True,
         tls: bool = False,
+        limits: bool = True,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -50,7 +51,7 @@ class Kit:
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
         self._gave_up = False  # a drain already timed out
         self.moto, self._moto = tuple(moto), None
-        self.aws = AwsMock(record=record)
+        self.aws = AwsMock(record=record, limits=limits)
         self.aws.moto = self.moto
         self.http = HttpMock(tls=tls)
         self.mysql = MysqlMock(tls=tls)

@@ -2,15 +2,6 @@
   {
     "rule": "dynamodb.batch-write.max-25",
     "target": "mockkit-moto",
-    "observation": "write_26",
-    "differs": "26 put requests in one BatchWriteItem are accepted; AWS answers ValidationException (400)",
-    "reason": "moto 5.2.6 does not enforce the 25-request limit; the limits layer (roadmap 3.1) will",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-20"
-  },
-  {
-    "rule": "dynamodb.batch-write.max-25",
-    "target": "mockkit-moto",
     "observation": "write_25",
     "differs": "the answer also carries ConsumedCapacity and ItemCollectionMetrics (empty); AWS omits them when not requested",
     "reason": "moto 5.2.6 adds the keys",

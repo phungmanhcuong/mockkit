@@ -1,0 +1,215 @@
+[
+ {
+  "service": "dynamodb",
+  "operation": "BatchWriteItem",
+  "rule": "count",
+  "path": "RequestItems.*",
+  "max": 25,
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: Value at 'RequestItems.{key}.member' failed to satisfy constraint: Member must have length less than or equal to 25"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.batch-write.max-25.json"
+ },
+ {
+  "service": "dynamodb",
+  "operation": "BatchGetItem",
+  "rule": "count",
+  "path": "RequestItems.*.Keys",
+  "max": 100,
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: Value at 'RequestItems.{key}.member.Keys' failed to satisfy constraint: Member must have length less than or equal to 100"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.batch-get.max-100.json"
+ },
+ {
+  "service": "dynamodb",
+  "operation": "TransactWriteItems",
+  "rule": "count",
+  "path": "TransactItems",
+  "max": 100,
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: Value at 'TransactItems' failed to satisfy constraint: Member must have length less than or equal to 100"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.transact-write.max-100.json"
+ },
+ {
+  "service": "dynamodb",
+  "operation": "TransactGetItems",
+  "rule": "count",
+  "path": "TransactItems",
+  "max": 100,
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: Value at 'TransactItems' failed to satisfy constraint: Member must have length less than or equal to 100"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactGetItems.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": null
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessage",
+  "rule": "bytes",
+  "path": "MessageBody",
+  "max": 1048576,
+  "error": {
+   "code": "InvalidParameterValue",
+   "status": 400,
+   "message": "One or more parameters are invalid. Reason: Message must be shorter than 1048576 bytes."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/sqs.message.max-bytes.json"
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessageBatch",
+  "rule": "count",
+  "path": "Entries",
+  "max": 10,
+  "error": {
+   "code": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
+   "status": 400,
+   "message": "Maximum number of entries per request are 10. You have sent {n}."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessageBatch.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/sqs.batch.max-entries.json"
+ },
+ {
+  "service": "sqs",
+  "operation": "DeleteMessageBatch",
+  "rule": "count",
+  "path": "Entries",
+  "max": 10,
+  "error": {
+   "code": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
+   "status": 400,
+   "message": "Maximum number of entries per request are 10. You have sent {n}."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessageBatch.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": null
+ },
+ {
+  "service": "sqs",
+  "operation": "ChangeMessageVisibilityBatch",
+  "rule": "count",
+  "path": "Entries",
+  "max": 10,
+  "error": {
+   "code": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
+   "status": 400,
+   "message": "Maximum number of entries per request are 10. You have sent {n}."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ChangeMessageVisibilityBatch.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": null
+ },
+ {
+  "service": "sqs",
+  "operation": "ReceiveMessage",
+  "rule": "range",
+  "path": "MaxNumberOfMessages",
+  "max": 10,
+  "error": {
+   "code": "InvalidParameterValue",
+   "status": 400,
+   "message": "Value {value} for parameter MaxNumberOfMessages is invalid. Reason: Must be between 1 and 10, if provided."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/sqs.receive.max-number.json",
+  "min": 1
+ },
+ {
+  "service": "sqs",
+  "operation": "ReceiveMessage",
+  "rule": "range",
+  "path": "WaitTimeSeconds",
+  "max": 20,
+  "error": {
+   "code": "InvalidParameterValue",
+   "status": 400,
+   "message": "Value {value} for parameter WaitTimeSeconds is invalid. Reason: Must be >= 0 and <= 20, if provided."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/sqs.receive.wait-max-20.json",
+  "min": 0
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessage",
+  "rule": "range",
+  "path": "DelaySeconds",
+  "max": 900,
+  "error": {
+   "code": "InvalidParameterValue",
+   "status": 400,
+   "message": "Value {value} for parameter DelaySeconds is invalid. Reason: DelaySeconds must be >= 0 and <= 900."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/sqs.delay.max-900.json",
+  "min": 0
+ },
+ {
+  "service": "sns",
+  "operation": "Publish",
+  "rule": "bytes",
+  "path": "Message",
+  "max": 262144,
+  "error": {
+   "code": "InvalidParameter",
+   "status": 400,
+   "message": "Invalid parameter: Message too long"
+  },
+  "source": "https://docs.aws.amazon.com/sns/latest/api/API_Publish.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/sns.publish.max-bytes.json"
+ },
+ {
+  "service": "sns",
+  "operation": "PublishBatch",
+  "rule": "count",
+  "path": "PublishBatchRequestEntries",
+  "max": 10,
+  "error": {
+   "code": "TooManyEntriesInBatchRequest",
+   "status": 400,
+   "message": "The batch request contains more entries than permissible."
+  },
+  "source": "https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/sns.publish-batch.max-10.json"
+ },
+ {
+  "service": "events",
+  "operation": "PutEvents",
+  "rule": "count",
+  "path": "Entries",
+  "max": 10,
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: Value at 'entries' failed to satisfy constraint: Member must have length less than or equal to 10"
+  },
+  "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/events.put-events.max-10.json"
+ }
+]
