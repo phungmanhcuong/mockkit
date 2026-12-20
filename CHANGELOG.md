@@ -18,6 +18,12 @@ All notable changes to this project are documented here. The format follows
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
 
 ### Added
+- Tests written in JSON: a `*.cases.json` file names a function (`"call": "module:function"`) or a Lambda handler
+  (`"lambda": "module:handler"`) and lists cases, each with an `input` (or `input_file`, `event`), an expected `output`
+  (or `output_file`, or `raises`) and a `mocks` file. pytest collects every case as a test; the output is compared
+  exactly (`partial` relaxes it) with the mock-file operators (`$regex`, `$json`, `$unordered`, `$exists`); the mock file's
+  `expect`, unused stubs and unmatched calls fail the case; a mistake in the file is a collection error. Guide:
+  [Tests written in JSON](docs/cases.md); `mockkit schema --cases` for editors.
 - SigV4 is verified, not only read: `HttpMock(sigv4_credentials=(key, secret))` / `Kit(sigv4_credentials=...)` make a stub
   with `sigv4_service` match only a request whose Authorization header carries the signature those credentials make
   (canonical request recomputed; access key, 15-minute age and body hash checked too; the failure says which). Without

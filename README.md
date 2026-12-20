@@ -167,6 +167,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 | [How it works](docs/how-it-works.md) | The botocore hook, the HTTP server, retries, teardown checks |
 | [OpenSearch](docs/opensearch.md) | Which protocols work, response builders, NDJSON matching for `_bulk` and `_msearch` |
 | [MySQL and AWS MySQL](docs/mysql.md) | Which protocols work, stub keys, TLS, authentication plugins, RDS, Aurora and the Data API |
+| [Tests written in JSON](docs/cases.md) | `*.cases.json`: input, expected output and the mock file of each case, no Python test needed |
 | [Conformance with real AWS](docs/conformance.md) | One case body against real AWS and mockkit: snapshots, known differences, which rules are verified |
 | [Recording](docs/recording.md) | Record real AWS responses; redaction; HTTP recording with VCR |
 | [OpenAPI](docs/openapi.md) | Generate stubs from a spec; response and request checks |

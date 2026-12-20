@@ -583,3 +583,47 @@ def story(request: pytest.FixtureRequest, mockkit: Kit) -> Iterator[Story]:
             request.node.stash[_FAILED] = True
             raise
         st.attribute_late_problems()  # before the mockkit fixture's teardown checks report them
+
+
+# -- tests written in JSON: `*.cases.json` (see cases.py) -------------------------------------------------------------
+
+
+def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> pytest.Collector | None:
+    if file_path.name.endswith(".cases.json"):
+        return CasesFile.from_parent(parent, path=file_path)
+    return None
+
+
+class CasesFile(pytest.File):
+    """One `*.cases.json` file: each case in it is a test."""
+
+    def collect(self) -> Iterator[pytest.Item]:
+        from . import cases
+
+        try:
+            loaded = cases.load(self.path)
+        except MockError as e:
+            raise self.CollectError(str(e)) from None
+        for c in loaded:
+            yield CaseItem.from_parent(self, name=c.name, case=c)
+
+
+class CaseItem(pytest.Item):
+    def __init__(self, *, case: Any, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.case = case
+
+    def runtest(self) -> None:
+        from . import cases
+
+        cases.run(self.case, settle=float(self.config.getini("mockkit_settle")))
+
+    def reportinfo(self) -> tuple[Path, int, str]:
+        return self.path, 0, f"case: {self.case.name}"
+
+    def repr_failure(self, excinfo: Any, style: Any = None) -> Any:
+        from .cases import CaseFailed
+
+        if isinstance(excinfo.value, (CaseFailed, MockError)):
+            return str(excinfo.value)  # the message names the case, the input and the first difference
+        return super().repr_failure(excinfo, style)

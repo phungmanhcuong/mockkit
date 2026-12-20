@@ -1,0 +1,11 @@
+{
+  "statusCode": 200,
+  "body": {
+    "$json": {
+      "order": "o-3",
+      "result": "queued",
+      "priority": "normal"
+    }
+  },
+  "function": "handler"
+}
