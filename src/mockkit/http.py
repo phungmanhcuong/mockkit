@@ -34,6 +34,68 @@ def sigv4_scope(req: dict) -> tuple[str, str] | None:
     return (found.group(1), found.group(2)) if found else None
 
 
+def sigv4_problem(req: dict, creds: tuple[str, str], now: float | None = None) -> str | None:
+    """Why a header-signed request's SigV4 signature is not the one `creds` (access key, secret) would make; None when
+    it is. Recomputed as AWS does (canonical request, string to sign, derived key). The request dict holds `_sig`:
+    the raw path, raw query string and raw body as they came. A presigned URL (signature in the query) and a request
+    with no signature are not checked here."""
+    import hashlib
+    import hmac
+    import time
+    from datetime import datetime, timezone
+    from urllib.parse import parse_qsl, quote
+
+    heads = req["headers"]
+    auth = heads.get("authorization", "")
+    found = re.match(
+        r"AWS4-HMAC-SHA256 Credential=([^/]+)/([0-9]{8})/([^/]+)/([^/]+)/aws4_request, "
+        r"SignedHeaders=([^,]+), Signature=([0-9a-f]+)",
+        auth,
+    )
+    if not found:
+        return "the request is not signed with an Authorization header (AWS4-HMAC-SHA256)"
+    key_id, day, region, service, signed, signature = found.groups()
+    if key_id != creds[0]:
+        return f"the access key is {key_id!r}, the test credentials are {creds[0]!r}"
+    stamp = heads.get("x-amz-date") or ""
+    try:
+        made = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return f"x-amz-date {stamp!r} is not a SigV4 timestamp"
+    age = (time.time() if now is None else now) - made
+    if age > 900:
+        return f"the signature is too old ({int(age)} s; AWS accepts 15 minutes)"
+    if age < -300:
+        return f"the signature is dated {int(-age)} s in the future"
+    raw = req["_sig"]
+    body_hash = hashlib.sha256(raw["body"]).hexdigest()
+    sent_hash = heads.get("x-amz-content-sha256")
+    if sent_hash and sent_hash != "UNSIGNED-PAYLOAD" and sent_hash != body_hash:
+        return "the body does not match x-amz-content-sha256"
+    payload = sent_hash or body_hash
+    path = raw["path"] if service == "s3" else quote(raw["path"], safe="/~")
+    pairs = sorted(
+        (quote(k, safe="-_.~"), quote(v, safe="-_.~")) for k, v in parse_qsl(raw["query"], keep_blank_values=True)
+    )
+    names = signed.split(";")
+    canon_heads = "".join(f"{n}:{' '.join(heads.get(n, '').split())}\n" for n in names)
+    canonical = "\n".join([req["method"], path, "&".join(f"{k}={v}" for k, v in pairs), canon_heads, signed, payload])
+    scope = f"{day}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+
+    def mac(key: bytes, msg: str) -> bytes:
+        return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+
+    key = mac(mac(mac(mac(("AWS4" + creds[1]).encode(), day), region), service), "aws4_request")
+    expected = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected, signature):
+        return (
+            "the signature is not the one the test credentials make for this request "
+            "(path, query, headers or secret differ)"
+        )
+    return None
+
+
 def _bulk_mismatch(path: str, lines: Any, answer: Any) -> str | None:
     """A `_bulk` answer lists one item per action, in order. A stub that answers fewer or more hides lost documents:
     helpers.bulk reports the 1 success it was told about."""
@@ -143,7 +205,15 @@ class _FastStopServer(HTTPServer):
 
 
 class HttpMock:
-    def __init__(self, entries: list[dict] | None = None, tls: bool | TlsMaterial = False):
+    def __init__(
+        self,
+        entries: list[dict] | None = None,
+        tls: bool | TlsMaterial = False,
+        sigv4_credentials: tuple[str, str] | None = None,
+        require_sigv4: str | None = None,
+    ):
+        self.sigv4_credentials = sigv4_credentials  # (access key, secret) to verify signatures with; None: scope only
+        self.require_sigv4 = require_sigv4  # a service name: every request must be signed for it, or is refused
         self.tls = bool(tls)  # serve HTTPS with a certificate from a throwaway CA (`ca_cert`)
         self._material: TlsMaterial | None = tls if isinstance(tls, TlsMaterial) else None
         self._owns_material = False  # a Kit shares one CA between its servers and closes it itself
@@ -252,7 +322,32 @@ class HttpMock:
             "ndjson": read_ndjson(raw) if body is None else None,
             "headers": {k.lower(): v for k, v in r.headers.items()},
             "body": raw.decode("utf-8", "replace"),
+            "_sig": {
+                "path": (r.environ.get("RAW_URI") or r.environ.get("REQUEST_URI") or r.path).split("?", 1)[0],
+                "query": r.query_string.decode("latin-1"),
+                "body": raw,
+            },
         }
+        if self.require_sigv4:
+            scope = sigv4_scope(req)
+            refused: str | None
+            if scope is None or scope[1] != self.require_sigv4:
+                refused = f"the request is signed for {scope[1] if scope else 'nothing'}"
+            else:
+                refused = self._sigv4_problem(req)
+            if refused:
+                with self._lock:
+                    self.calls.append(req)
+                    self.contract_violations.append(
+                        f"{r.method} {r.path}: require_sigv4={self.require_sigv4!r} refused it: {refused}"
+                    )
+                return Response(
+                    json.dumps(
+                        {"message": f"mockkit: this server requires SigV4 for {self.require_sigv4!r}: {refused}"}
+                    ),
+                    status=403,
+                    content_type="application/json",
+                )
         hit = None
         with self._lock:  # numbered in the order stubs are matched (concurrent requests)
             logged = self.log.add("http", f"{r.method} {r.path}", req) if self.log is not None else None
@@ -377,7 +472,7 @@ class HttpMock:
             m = self._resolved(e.get("match", {}))
         except Unset as unset:
             return f"needs ${{{unset}}}, which no call has set yet"
-        return why_http(m, req, mismatch)
+        return why_http(m, req, mismatch, self._sigv4_problem(req))
 
     def _resolved(self, m: dict) -> dict:
         """The match with remembered values put in (raises Unset). Query, headers and body are text in a request,
@@ -392,6 +487,13 @@ class HttpMock:
             m["body_contains"] = str(m["body_contains"])
         return m
 
+    def _sigv4_problem(self, req: dict) -> str | None:
+        """None when the request carries no signature to check, or the credentials are unknown, or it verifies."""
+        creds = self.sigv4_credentials
+        if creds is None or not req["headers"].get("authorization", "").startswith("AWS4-HMAC-SHA256"):
+            return None
+        return sigv4_problem(req, creds)
+
     def _match(self, e: dict, req: dict) -> bool:
         try:
             m = self._resolved(e.get("match", {}))
@@ -402,6 +504,8 @@ class HttpMock:
         for key, at in (("sigv4_service", 1), ("sigv4_region", 0)):
             if key in m and (scope is None or scope[at] != m[key]):
                 return False
+        if "sigv4_service" in m and self._sigv4_problem(req):
+            return False
         return (
             matches(m.get("query", {}), req["query"])
             and matches(heads, req["headers"])
@@ -415,7 +519,7 @@ class HttpMock:
         )
 
 
-def why_http(m: dict, req: dict, mismatch: Any) -> str:
+def why_http(m: dict, req: dict, mismatch: Any, sigv4_why: str | None = None) -> str:
     """First part of an HTTP `match` that the request does not meet, in words."""
     for part in ("query", "json"):
         if part in m and not matches(m[part], req.get(part)):
@@ -439,4 +543,6 @@ def why_http(m: dict, req: dict, mismatch: Any) -> str:
     for key, at in (("sigv4_service", 1), ("sigv4_region", 0)):
         if key in m and (scope is None or scope[at] != m[key]):
             return f"match.{key}: stub wants {m[key]!r}, request has {scope[at] if scope else None!r}"
+    if "sigv4_service" in m and sigv4_why:
+        return f"match.sigv4_service: {sigv4_why}"
     return "match differs"

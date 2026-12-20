@@ -128,6 +128,20 @@ BUGS = [
         "tests/test_jobs.py::test_a_textract_job_goes_through_in_progress_to_succeeded_with_blocks",
     ),
     (
+        "sigv4-signature-unchecked",
+        "src/mockkit/http.py",
+        "if not hmac.compare_digest(expected, signature):",
+        "if False:",
+        "tests/test_sigv4_verify.py::test_a_request_signed_with_other_credentials_does_not_match_and_says_why",
+    ),
+    (
+        "require-sigv4-ignored",
+        "src/mockkit/http.py",
+        "            if refused:",
+        "            if False:",
+        "tests/test_sigv4_verify.py::test_require_sigv4_refuses_unsigned_and_wrongly_signed_requests_and_fails_the_test",
+    ),
+    (
         "strict-xfail-off",
         "pyproject.toml",
         "xfail_strict = true",

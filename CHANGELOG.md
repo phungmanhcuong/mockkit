@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format follows
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
 
 ### Added
+- SigV4 is verified, not only read: `HttpMock(sigv4_credentials=(key, secret))` / `Kit(sigv4_credentials=...)` make a stub
+  with `sigv4_service` match only a request whose Authorization header carries the signature those credentials make
+  (canonical request recomputed; access key, 15-minute age and body hash checked too; the failure says which). Without
+  credentials only the scope (service, Region) is checked, as before. `require_sigv4="es"` refuses every request that
+  is unsigned or signed for another service or badly (403) and fails the test. Presigned URLs are not verified.
 - `story.on(..., retries=2)` for SNS, EventBridge and S3 consumers: a failing function is called up to three times in
   all, as AWS does for an asynchronous invocation (the wait between tries is not simulated).
 - `mockkit.jobs`: `execution(("RUNNING", "SUCCEEDED"), output=...)` for Step Functions and `textract_job("analysis",
