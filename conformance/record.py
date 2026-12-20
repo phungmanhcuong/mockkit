@@ -13,12 +13,20 @@ from .framework import CASES, AwsTarget, observe_case, write_snapshot
 
 def main(argv: list[str]) -> int:
     rules = argv or sorted(CASES)
+    failed = []
     for rule in rules:
         c = CASES[rule]
         print(f"recording {rule} ...", flush=True)
-        path = write_snapshot(c, observe_case(c, AwsTarget()))
+        try:
+            path = write_snapshot(c, observe_case(c, AwsTarget()))
+        except Exception as e:  # the case cleans up after itself; the others still run
+            failed.append(rule)
+            print(f"  FAILED: {type(e).__name__}: {e}")
+            continue
         print(f"  wrote {path}")
-    return 0
+    if failed:
+        print(f"failed: {failed}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

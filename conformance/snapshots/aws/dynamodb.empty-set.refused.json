@@ -1,0 +1,19 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "e0be74bd7118",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "empty_ss": {
+      "code": "ValidationException",
+      "message": "1 validation error detected: One or more parameter values were invalid: An string set  may not be empty",
+      "outcome": "error",
+      "status": 400
+    }
+  },
+  "rule": "dynamodb.empty-set.refused",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.NamingRulesDataTypes.html"
+}

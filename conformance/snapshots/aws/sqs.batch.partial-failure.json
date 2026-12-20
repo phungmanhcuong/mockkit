@@ -1,0 +1,20 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "f42deee6a488",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "failed_codes": [
+      "ReceiptHandleIsInvalid"
+    ],
+    "sender_fault": [
+      true
+    ],
+    "successful": 0
+  },
+  "rule": "sqs.batch.partial-failure",
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessageBatch.html"
+}

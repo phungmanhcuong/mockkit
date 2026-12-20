@@ -1,0 +1,17 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "97b6b8cb7abf",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "after_timeout": 1,
+    "first_receive": 1,
+    "receive_count": "2",
+    "second_receive_at_once": 0
+  },
+  "rule": "sqs.visibility.message-returns",
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html"
+}

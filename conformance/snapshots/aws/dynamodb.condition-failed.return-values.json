@@ -1,0 +1,16 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "b5782b321c73",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "error_code": "ConditionalCheckFailedException",
+    "old_item_returned": true,
+    "status": 400
+  },
+  "rule": "dynamodb.condition-failed.return-values",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_PutItem.html"
+}

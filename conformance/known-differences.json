@@ -25,5 +25,32 @@
     "reason": "moto 5.2.6 adds the key",
     "owner": "@phungmanhcuong",
     "since": "2026-12-20"
+  },
+  {
+    "rule": "dynamodb.batch-get.max-100",
+    "target": "mockkit-moto",
+    "observation": "get_100",
+    "differs": "the answer also carries an empty ConsumedCapacity; AWS omits it when not requested",
+    "reason": "moto 5.2.6 adds the key",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-20"
+  },
+  {
+    "rule": "dynamodb.transact-write.max-100",
+    "target": "mockkit-moto",
+    "observation": "write_100",
+    "differs": "the answer carries ConsumedCapacity and ItemCollectionMetrics; AWS answers with no members",
+    "reason": "moto 5.2.6 adds the keys",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-20"
+  },
+  {
+    "rule": "dynamodb.item.max-400kb",
+    "target": "mockkit-moto",
+    "observation": "at_limit",
+    "differs": "an item of exactly 400 KB (409,600 bytes with its names) is refused; AWS accepts it",
+    "reason": "moto 5.2.6 counts the item size differently from AWS",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-20"
   }
 ]
