@@ -110,7 +110,7 @@ def test_a_typo_in_a_stub_is_reported():
     assert "did you mean ['GetItem'" in str(e.value)
 
 
-def test_a_call_that_matches_no_stub_explains_why():
+def test_a_call_that_matches_no_stub_explains_why(mockkit):
     stub = {
         "service": "dynamodb",
         "operation": "GetItem",
@@ -118,7 +118,8 @@ def test_a_call_that_matches_no_stub_explains_why():
         "match": {"Key": {"pk": "SKU#kettle"}},
         "response": {},
     }
-    with AwsMock([stub]), pytest.raises(MockError) as e:
+    # the call has no stub on purpose; any other call without a stub fails the test at its end
+    with AwsMock([stub]), mockkit.expect_no_stub(), pytest.raises(MockError) as e:
         inventory.get_stock("toaster")
     assert "stub wants 'SKU#kettle', request has 'SKU#toaster'" in str(e.value)
 

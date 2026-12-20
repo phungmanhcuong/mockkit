@@ -280,9 +280,10 @@ def test_r4_a_fixture_named_before_mockkit_is_mocked_without_a_marker_too(proj):
 import boto3, pytest
 
 @pytest.fixture
-def app():
+def app(mockkit):
     try:
-        return boto3.client("sqs").list_queues()
+        with mockkit.expect_no_stub():
+            return boto3.client("sqs").list_queues()
     except Exception as e:
         return type(e).__name__
 

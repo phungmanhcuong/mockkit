@@ -123,7 +123,7 @@ def test_http_can_remember_for_aws():
     with kit:
         requests.post(kit.url + "/a", json={"id": "o-1"})
         orders().get_item(Key={"pk": "o-1"})
-        with pytest.raises(MockError):
+        with kit.expect_no_stub(), pytest.raises(MockError):
             orders().get_item(Key={"pk": "o-2"})
 
 
@@ -471,7 +471,11 @@ def test_moto_answers_named_services_and_stubs_still_come_first():
 
 
 def test_a_service_not_named_stays_strict():
-    with Kit(moto=["dynamodb"]), pytest.raises(MockError, match="no stub for sqs.CreateQueue"):
+    with (
+        Kit(moto=["dynamodb"]) as kit,
+        kit.expect_no_stub(),
+        pytest.raises(MockError, match="no stub for sqs.CreateQueue"),
+    ):
         boto3.client("sqs", region_name=R).create_queue(QueueName="q")
 
 
