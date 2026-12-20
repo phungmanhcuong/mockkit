@@ -25,20 +25,58 @@ def entries(n):
 
 # (service, operation, call(n) at the limit n=limit / over n=limit+1)
 CALLS = {
-    ("dynamodb", "BatchWriteItem"): (25, lambda n: c("dynamodb").batch_write_item(RequestItems={"t": [{"PutRequest": {"Item": {"pk": {"S": str(i)}}}} for i in range(n)]})),
-    ("dynamodb", "BatchGetItem"): (100, lambda n: c("dynamodb").batch_get_item(RequestItems={"t": {"Keys": [{"pk": {"S": str(i)}} for i in range(n)]}})),
-    ("dynamodb", "TransactWriteItems"): (100, lambda n: c("dynamodb").transact_write_items(TransactItems=[{"Put": {"TableName": "t", "Item": {"pk": {"S": str(i)}}}} for i in range(n)])),
-    ("dynamodb", "TransactGetItems"): (100, lambda n: c("dynamodb").transact_get_items(TransactItems=[{"Get": {"TableName": "t", "Key": {"pk": {"S": str(i)}}}} for i in range(n)])),
+    ("dynamodb", "BatchWriteItem"): (
+        25,
+        lambda n: c("dynamodb").batch_write_item(
+            RequestItems={"t": [{"PutRequest": {"Item": {"pk": {"S": str(i)}}}} for i in range(n)]}
+        ),
+    ),
+    ("dynamodb", "BatchGetItem"): (
+        100,
+        lambda n: c("dynamodb").batch_get_item(RequestItems={"t": {"Keys": [{"pk": {"S": str(i)}} for i in range(n)]}}),
+    ),
+    ("dynamodb", "TransactWriteItems"): (
+        100,
+        lambda n: c("dynamodb").transact_write_items(
+            TransactItems=[{"Put": {"TableName": "t", "Item": {"pk": {"S": str(i)}}}} for i in range(n)]
+        ),
+    ),
+    ("dynamodb", "TransactGetItems"): (
+        100,
+        lambda n: c("dynamodb").transact_get_items(
+            TransactItems=[{"Get": {"TableName": "t", "Key": {"pk": {"S": str(i)}}}} for i in range(n)]
+        ),
+    ),
     ("sqs", "SendMessage#body"): (1048576, lambda n: c("sqs").send_message(QueueUrl=Q, MessageBody="x" * n)),
     ("sqs", "SendMessageBatch"): (10, lambda n: c("sqs").send_message_batch(QueueUrl=Q, Entries=entries(n))),
-    ("sqs", "DeleteMessageBatch"): (10, lambda n: c("sqs").delete_message_batch(QueueUrl=Q, Entries=[{"Id": str(i), "ReceiptHandle": "h"} for i in range(n)])),
-    ("sqs", "ChangeMessageVisibilityBatch"): (10, lambda n: c("sqs").change_message_visibility_batch(QueueUrl=Q, Entries=[{"Id": str(i), "ReceiptHandle": "h", "VisibilityTimeout": 1} for i in range(n)])),
+    ("sqs", "DeleteMessageBatch"): (
+        10,
+        lambda n: c("sqs").delete_message_batch(
+            QueueUrl=Q, Entries=[{"Id": str(i), "ReceiptHandle": "h"} for i in range(n)]
+        ),
+    ),
+    ("sqs", "ChangeMessageVisibilityBatch"): (
+        10,
+        lambda n: c("sqs").change_message_visibility_batch(
+            QueueUrl=Q, Entries=[{"Id": str(i), "ReceiptHandle": "h", "VisibilityTimeout": 1} for i in range(n)]
+        ),
+    ),
     ("sqs", "ReceiveMessage#max"): (10, lambda n: c("sqs").receive_message(QueueUrl=Q, MaxNumberOfMessages=n)),
     ("sqs", "ReceiveMessage#wait"): (20, lambda n: c("sqs").receive_message(QueueUrl=Q, WaitTimeSeconds=n)),
     ("sqs", "SendMessage#delay"): (900, lambda n: c("sqs").send_message(QueueUrl=Q, MessageBody="x", DelaySeconds=n)),
     ("sns", "Publish"): (262144, lambda n: c("sns").publish(TopicArn=T, Message="x" * n)),
-    ("sns", "PublishBatch"): (10, lambda n: c("sns").publish_batch(TopicArn=T, PublishBatchRequestEntries=[{"Id": str(i), "Message": "x"} for i in range(n)])),
-    ("events", "PutEvents"): (10, lambda n: c("events").put_events(Entries=[{"Source": "s", "DetailType": "d", "Detail": "{}"} for _ in range(n)])),
+    ("sns", "PublishBatch"): (
+        10,
+        lambda n: c("sns").publish_batch(
+            TopicArn=T, PublishBatchRequestEntries=[{"Id": str(i), "Message": "x"} for i in range(n)]
+        ),
+    ),
+    ("events", "PutEvents"): (
+        10,
+        lambda n: c("events").put_events(
+            Entries=[{"Source": "s", "DetailType": "d", "Detail": "{}"} for _ in range(n)]
+        ),
+    ),
 }
 
 
@@ -79,7 +117,8 @@ def test_a_request_over_the_limit_is_refused_before_moto_answers():
     with Kit(moto=["dynamodb"], settle=0) as _:
         ddb = c("dynamodb")
         ddb.create_table(
-            TableName="t", BillingMode="PAY_PER_REQUEST",
+            TableName="t",
+            BillingMode="PAY_PER_REQUEST",
             AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "S"}],
             KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
         )
