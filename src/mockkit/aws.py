@@ -533,6 +533,20 @@ def check_entry(e: dict) -> None:
         wire_response(e, model, copy.deepcopy(e.get("response", {})))
 
 
+# Codes that are not in a service's model, with the status AWS documents for them (common errors pages).
+COMMON_STATUS = {"InternalFailure": 500, "InternalServerError": 500, "ServiceUnavailable": 503}
+
+
+def _default_status(shape: Any, code: str) -> int:
+    """The status of an error stub that names none: the modeled exception's own, else the documented one for a
+    common code, else 400. The SDK decides on retries from this number."""
+    if shape is not None:
+        status = shape.metadata.get("error", {}).get("httpStatusCode")
+        if status:
+            return int(status)
+    return COMMON_STATUS.get(code, 400)
+
+
 def _meta(status: int) -> dict:
     return {"RequestId": "mockkit", "HTTPStatusCode": status, "HTTPHeaders": {}, "RetryAttempts": 0}
 
@@ -935,8 +949,8 @@ class AwsMock:
         plain = bool(e.get("plain"))
         if "error" in e:
             err = e["error"]
-            status = int(err.get("status", 400))
             shape = model.service_model.shape_for_error_code(err["code"])
+            status = int(err["status"]) if "status" in err else _default_status(shape, str(err["code"]))
             parsed = to_wire(shape, dict(err.get("extra", {})), plain) if shape else dict(err.get("extra", {}))
             parsed["Error"] = {"Code": err["code"], "Message": err.get("message", "")}
             parsed["ResponseMetadata"] = _meta(status)
