@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format follows
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
 
 ### Added
+- `story.on(..., retries=2)` for SNS, EventBridge and S3 consumers: a failing function is called up to three times in
+  all, as AWS does for an asynchronous invocation (the wait between tries is not simulated).
+- `mockkit.jobs`: `execution(("RUNNING", "SUCCEEDED"), output=...)` for Step Functions and `textract_job("analysis",
+  ("IN_PROGRESS", "SUCCEEDED"), blocks=...)` for Textract: stubs that answer the job's statuses in order, with
+  Textract's pages of 1,000 blocks and a `NextToken`. No state machine and no OCR.
 - A poller for SQS consumers in flows: `story.on("orders", text, handler, batch_size=10, report_batch_item_failures=True,
   max_receive_count=3, dead_letter="orders-dlq", timeout=30, function_name=...)` gives the handler up to `batch_size`
   messages in one event, sends the whole batch back when the handler raises or runs past `timeout` on the fake clock,
