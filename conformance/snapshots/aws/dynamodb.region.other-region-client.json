@@ -1,0 +1,19 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "c59d7a47e5d7",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "other_region": {
+      "code": "ResourceNotFoundException",
+      "message": "Requested resource not found",
+      "outcome": "error",
+      "status": 400
+    }
+  },
+  "rule": "dynamodb.region.other-region-client",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Introduction.html"
+}

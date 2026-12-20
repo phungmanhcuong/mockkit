@@ -785,7 +785,7 @@ def _answer_one(
         if m.record:
             context["mockkit_record"] = m
             return None
-        hit = m._find(model, request, near)
+        hit = m._find(model, request, near, context.get("client_region") or "us-east-1")
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
@@ -940,13 +940,16 @@ class AwsMock:
     def unused(self) -> list[str]:
         return unused(self.entries)
 
-    def _find(self, model: OperationModel, params: dict, near: list[str]) -> dict | None:
+    def _find(self, model: OperationModel, params: dict, near: list[str], region: str = "us-east-1") -> dict | None:
         service, op = model.service_model.service_name, model.name
         with self._lock:
             for e in self.entries:
                 if e["service"] != service or e["operation"] != op:
                     continue
                 expected = e.get("_match", e.get("match", {}))
+                if e.get("region") and e["region"] != region:  # AWS answers the resource's not-found error here
+                    near.append(f"  {e['_src']}: the stub is for Region {e['region']}, the client is in {region}")
+                    continue
                 if not available(e):
                     near.append(f"  {e['_src']}: used up (times={e['times']})")
                     continue

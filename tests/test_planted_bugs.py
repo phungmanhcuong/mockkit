@@ -142,6 +142,13 @@ BUGS = [
         "tests/test_sigv4_verify.py::test_require_sigv4_refuses_unsigned_and_wrongly_signed_requests_and_fails_the_test",
     ),
     (
+        "stub-region-ignored",
+        "src/mockkit/aws.py",
+        'if e.get("region") and e["region"] != region:',
+        "if False:",
+        "tests/test_region_scope.py::test_a_client_in_another_region_gets_no_answer_and_the_reason",
+    ),
+    (
         "strict-xfail-off",
         "pyproject.toml",
         "xfail_strict = true",

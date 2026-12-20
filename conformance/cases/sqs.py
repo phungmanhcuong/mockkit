@@ -151,3 +151,15 @@ def expired_receipt_handle(target, observe, queue):
         "change", lambda: sqs.change_message_visibility(QueueUrl=queue, ReceiptHandle=handle, VisibilityTimeout=30)
     )
     observe.call("delete", lambda: sqs.delete_message(QueueUrl=queue, ReceiptHandle=handle))
+
+
+@case(
+    rule="sqs.region.other-region-client",
+    needs=("queue",),
+    source="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-queue-url.html",
+)
+def queue_called_from_another_region(target, observe, queue):
+    here, there = target.client("sqs"), target.client("sqs", region="us-west-2")
+    observe.call("same_region", lambda: here.get_queue_attributes(QueueUrl=queue, AttributeNames=["All"]))
+    observe.call("other_region", lambda: there.get_queue_attributes(QueueUrl=queue, AttributeNames=["All"]))
+    observe.call("other_region_send", lambda: there.send_message(QueueUrl=queue, MessageBody="x"))

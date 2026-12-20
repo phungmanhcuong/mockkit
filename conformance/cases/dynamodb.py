@@ -174,3 +174,13 @@ def put_item_return_all_old(target, observe, table):
     observe.value("first_has_attributes", "Attributes" in first)
     second = ddb.put_item(TableName=table, Item=_item(1, 4), ReturnValues="ALL_OLD")
     observe.value("second_old_item", second.get("Attributes") == _item(1, 2))
+
+
+@case(
+    rule="dynamodb.region.other-region-client",
+    needs=("table",),
+    source="https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Introduction.html",
+)
+def table_called_from_another_region(target, observe, table):
+    there = target.client("dynamodb", region="us-west-2")
+    observe.call("other_region", lambda: there.get_item(TableName=table, Key={"pk": {"S": "a"}}))
