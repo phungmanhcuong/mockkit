@@ -52,6 +52,12 @@ Give `story.on` any of `batch_size`, `report_batch_item_failures`, `max_receive_
 | No dead-letter queue and the message keeps failing | the test fails after 10 receives with the history of each |
 | The handler gets `aws_request_id`, `function_name`, `invoked_function_arn`, `memory_limit_in_mb`, `get_remaining_time_in_millis()` (driven by `kit.clock`), and `AWS_LAMBDA_FUNCTION_NAME`, `AWS_REGION` are set while it runs | read them in the handler |
 
+Checked on AWS (20 Dec 2026, queue with a dead-letter queue at `maxReceiveCount` 3 and a Python function, notes in
+`conformance-notes/4.2-poller-on-aws.json` of the work folder): a `batchItemFailures` answer returned only the listed
+message (receive counts 2, then 3, then the dead-letter queue); an unknown `itemIdentifier` returned every message of
+the batch. AWS built batches with parallel pollers, so which messages share a batch varies; the simulator batches in
+order. Not observed: the retry of a function that raises (the run ended first).
+
 A message that goes back is delivered again at once; the visibility timeout is not simulated. FIFO queues (a failed
 message blocking its group) and asynchronous retries (SNS, EventBridge, S3: up to three tries) are not done.
 
