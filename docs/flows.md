@@ -58,6 +58,13 @@ message (receive counts 2, then 3, then the dead-letter queue); an unknown `item
 the batch. AWS built batches with parallel pollers, so which messages share a batch varies; the simulator batches in
 order. Not observed: the retry of a function that raises (the run ended first).
 
+For SNS, EventBridge and S3 consumers `story.on(source, text, handler, retries=2)` calls a failing function up to
+three times in all, as AWS does for an asynchronous invocation; the error counts once the tries are used up.
+
+Jobs that finish later (Step Functions executions, Textract jobs): `mockkit.jobs.execution(("RUNNING", "SUCCEEDED"))`
+and `mockkit.jobs.textract_job("analysis", ("IN_PROGRESS", "SUCCEEDED"), blocks=[...])` return stubs that answer the
+statuses in order (the last one repeats), with the output, the error and cause, or the Textract blocks in pages of 1,000.
+
 A message that goes back is delivered again at once; the visibility timeout is not simulated. FIFO queues (a failed
 message blocking its group) and asynchronous retries (SNS, EventBridge, S3: up to three tries) are not done.
 

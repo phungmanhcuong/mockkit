@@ -114,6 +114,20 @@ BUGS = [
         "tests/test_poller.py::test_an_invalid_partial_batch_response_fails_the_whole_batch",
     ),
     (
+        "async-retries-off",
+        "src/mockkit/story.py",
+        "if attempt == c.retries or isinstance(sys.exc_info()[1], MockError):",
+        "if True:",
+        "tests/test_async_retries.py::test_a_failing_function_is_called_three_times_in_all_with_retries_2",
+    ),
+    (
+        "textract-pages-too-big",
+        "src/mockkit/jobs.py",
+        "PAGE = 1000",
+        "PAGE = 100000",
+        "tests/test_jobs.py::test_a_textract_job_goes_through_in_progress_to_succeeded_with_blocks",
+    ),
+    (
         "strict-xfail-off",
         "pyproject.toml",
         "xfail_strict = true",

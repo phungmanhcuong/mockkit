@@ -19,6 +19,7 @@ import itertools
 import json
 import os
 import re
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -134,6 +135,7 @@ class Consumer:
     dead_letter: str | None = None
     timeout: float = 3.0  # Lambda's default; only a poller enforces it
     function_name: str = ""
+    retries: int = 0  # asynchronous sources: extra tries for a failing function (AWS makes up to 2)
 
 
 DEFAULT_MAX_RECEIVES = 10  # a poller with no dead-letter queue gives a failing message this many receives
@@ -306,11 +308,17 @@ class Story:
         dead_letter: str | None = None,
         timeout: float | None = None,
         function_name: str | None = None,
+        retries: int | None = None,
     ) -> None:
         """`handler(event, context)` is run for each message from `source`, as its own step: "pack" (an SQS queue),
         "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/". See docs/flows.md.
 
-        Any of the keyword arguments makes an SQS consumer a poller, as AWS's event source mapping: up to `batch_size`
+        `retries=2` (SNS, EventBridge, S3 sources) calls a failing function up to three times in all, as AWS does for
+        an asynchronous invocation; the error counts once the retries are used up. The wait between tries is not
+        simulated.
+
+        Any of the other keyword arguments makes an SQS consumer a poller, as AWS's event source mapping: up to
+        `batch_size`
         (default 10) waiting messages go to the handler in one event; a handler that returns normally deletes them; a
         handler that raises, or runs past `timeout` seconds of the fake clock (default 3), sends the whole batch back
         with a higher receive count; with `report_batch_item_failures` the handler's `batchItemFailures` says which
@@ -323,9 +331,18 @@ class Story:
             raise TypeError(f"story.on({source!r}): use a queue name, sns:..., events:... or s3:...")
         if wanted.startswith("sqs:") and any(c.source == wanted for c in self._consumers):
             raise TypeError(f"story.on({source!r}): a queue gives each message to one consumer; it already has one")
+        if retries is not None:
+            if wanted.startswith("sqs:"):
+                raise TypeError(
+                    f"story.on({source!r}): retries is for SNS, EventBridge and S3; a poller retries by receive count"
+                )
+            if not 0 <= retries <= 2:
+                raise ValueError(
+                    f"retries must be 0, 1 or 2 (AWS retries an asynchronous invocation up to twice), not {retries}"
+                )
         options = (batch_size, report_batch_item_failures, max_receive_count, dead_letter, timeout)
         if all(o is None for o in options):
-            self._consumers.append(Consumer(wanted, text, handler))
+            self._consumers.append(Consumer(wanted, text, handler, retries=retries or 0))
             return
         if not wanted.startswith("sqs:"):
             raise TypeError(f"story.on({source!r}): batch_size, max_receive_count and the like are for an SQS queue")
@@ -561,7 +578,13 @@ class Story:
         c.delivered += 1
         try:
             with self._inside(step):
-                value = c.handler(message.deliver(self.kit.clock.millis()), None)
+                for attempt in range(c.retries + 1):
+                    try:
+                        value = c.handler(message.deliver(self.kit.clock.millis()), None)
+                        break
+                    except Exception:  # a failed asynchronous invocation is tried again (not a MockError: a test bug)
+                        if attempt == c.retries or isinstance(sys.exc_info()[1], MockError):
+                            raise
             if inspect.iscoroutine(value):
                 value.close()
                 raise MockError("the handler returned a coroutine: AWS Lambda calls a plain function")
