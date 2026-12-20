@@ -148,7 +148,11 @@ class Story:
         )
         self._deliveries = 0
         self._delivery = "after"
+        self._delayed: list[
+            tuple[Message, Consumer]
+        ] = []  # sent with DelaySeconds: not visible until the clock gets there
         kit.aws.listeners.append(self._sent)
+        kit.clock.listeners.append(self._release)
 
     # -- given --------------------------------------------------------------------------------------------------
     def given(
@@ -314,7 +318,9 @@ class Story:
             if not listens(c.source, message.source):
                 continue
             one = replace(message)
-            if self._delivery == "at_once" and sender is not None:
+            if one.visible_at > self.kit.clock.timestamp():
+                self._delayed.append((one, c))
+            elif self._delivery == "at_once" and sender is not None:
                 if self._broken is None:
                     try:
                         self._run_now(one, c)
@@ -324,6 +330,16 @@ class Story:
                         self._broken = e
             else:
                 self._pending.append((one, c))
+
+    def _release(self) -> None:
+        """The clock moved: messages whose delay has passed become visible and are delivered as the mode says."""
+        now = self.kit.clock.timestamp()
+        due = [(m, c) for m, c in self._delayed if m.visible_at <= now]
+        if not due:
+            return
+        self._delayed = [x for x in self._delayed if x not in due]
+        self._pending.extend(due)
+        self._after_when()
 
     def _run_now(self, message: Message, c: Consumer) -> None:
         result = self._consume(message, c)
@@ -353,7 +369,7 @@ class Story:
         c.delivered += 1
         try:
             with self._inside(step):
-                value = c.handler(message.deliver(), None)
+                value = c.handler(message.deliver(self.kit.clock.millis()), None)
             if inspect.iscoroutine(value):
                 value.close()
                 raise MockError("the handler returned a coroutine: AWS Lambda calls a plain function")

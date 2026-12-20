@@ -18,6 +18,11 @@ All notable changes to this project are documented here. The format follows
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
 
 ### Added
+- `kit.clock`: one clock for a test. It starts at the Unix epoch (event fields stay as they were) and moves only with
+  `advance(seconds=..., minutes=..., hours=..., days=...)` or `set(datetime)`. SQS `SentTimestamp`, SNS `Timestamp`,
+  EventBridge `time`, S3 `eventTime` and the S3 `sequencer` (rising for every event) read it; a message sent with
+  `DelaySeconds` is delivered to a flow consumer only when the clock reaches it; `ApproximateFirstReceiveTimestamp`
+  is the delivery time.
 - A limits layer: requests over documented AWS limits (DynamoDB batch of 26 writes, SQS message over 1 MiB, SQS or SNS
   batch of 11, SNS message over 256 KiB, EventBridge 11 entries, ...) get the error AWS answers, before any stub or
   moto answers. The rows, with their source page and the conformance snapshot that shows AWS doing it, are in
