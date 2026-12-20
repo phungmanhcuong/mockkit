@@ -35,7 +35,7 @@ from botocore.model import OperationModel, ServiceModel, Shape
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 
-from . import events, paste
+from . import events, limits, paste
 from .calllog import CallLog
 from .memory import Memory, Unset, jsonable, refers
 from .spec import MockError, available, matches, pairing, prepare, read_json, unused
@@ -756,6 +756,18 @@ def _answer_one(
 ) -> Any:
     service, op = model.service_model.service_name, model.name
     near: list[str] = []
+    if not any(m.record for m in active) and all(m.limits for m in active):
+        over = limits.check(service, op, request)  # before any stub or moto: AWS refuses these whatever else is true
+        if over:
+            for log, c in logged:
+                log.answered(c, "limits")
+            refusal = {
+                "service": service,
+                "operation": op,
+                "_src": "limits",
+                "error": {k: over[k] for k in ("code", "message", "status")},
+            }
+            return active[-1]._build(refusal, model, request, _is_async(client))
     for m in reversed(active):
         if m.record:
             context["mockkit_record"] = m
@@ -840,11 +852,12 @@ class AwsMock:
 
     max_calls = 1000
 
-    def __init__(self, entries: list[dict] | None = None, record: bool = False):
+    def __init__(self, entries: list[dict] | None = None, record: bool = False, limits: bool = True):
         self.entries: list[dict] = []
         self.record = record
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
+        self.limits: bool = limits  # refuse requests over the documented AWS limits (mockkit.limits)
         self.regions: set[str] = set()  # Regions the recorded calls went to, for the recording header
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
         self.memory = Memory()
