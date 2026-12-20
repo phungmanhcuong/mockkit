@@ -17,7 +17,7 @@ from opensearchpy import (
     helpers,
 )
 
-from mockkit import AwsMock, HttpMock, MockError
+from mockkit import AwsMock, HttpMock, Kit, MockError
 from mockkit import opensearch as osk
 
 
@@ -461,3 +461,28 @@ def test_remaining_builders_have_the_documented_shape():
     denied = osk.security_exception("bob")
     assert denied["status"] == 403 and "bob" in denied["error"]["reason"]
     assert osk.cluster_health("red")["unassigned_shards"] == 1
+
+
+# --- roadmap 1.5: a _bulk answer must fit the request (end-of-test check of a Kit; HttpMock alone has none) -----
+
+
+def _bulk_kit(*items):
+    kit = Kit(settle=0)
+    kit.load_doc({"http": [osk.bulk_stub(osk.bulk(*items))]})
+    return kit
+
+
+def test_a_bulk_answer_with_fewer_items_than_actions_fails_the_test():
+    """3 documents sent, 1 item answered: helpers report 1 success and the 2 lost documents go unseen."""
+    actions = [{"_index": "p", "_id": str(i), "_source": {"n": i}} for i in range(3)]
+    kit = _bulk_kit(osk.bulk_item("index", "p", "0"))
+    with pytest.raises(MockError, match=r"_bulk: the stub answers 1 item\(s\) for 3 action\(s\)"):
+        with kit:
+            ok, _ = helpers.bulk(client(kit), actions)
+            assert ok == 1
+
+
+def test_a_bulk_answer_with_one_item_per_action_passes_also_with_deletes():
+    kit = _bulk_kit(osk.bulk_item("index", "p", "1"), osk.bulk_item("delete", "p", "2"))
+    with kit:
+        client(kit).bulk(body=[{"index": {"_id": "1"}}, {"n": 1}, {"delete": {"_id": "2"}}])
