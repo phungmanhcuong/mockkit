@@ -1,0 +1,11 @@
+{
+  "tool": "mutmut 3",
+  "date": "2026-12-20",
+  "modules": {
+    "src/mockkit/limits.py": {
+      "killed": 129,
+      "total": 130,
+      "equivalent_survivors": ["x_check__mutmut_57: float(\"-INF\") is float(\"-inf\"); no test can tell"]
+    }
+  }
+}

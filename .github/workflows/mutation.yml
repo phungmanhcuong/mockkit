@@ -1,0 +1,27 @@
+# Mutation testing on a schedule (roadmap 3.3): change the code in small ways and count the changes the tests notice.
+# The score may rise, it may not fall (tools/mutation_ratchet.py reads docs/data/mutation-score.json).
+name: mutation
+
+on:
+  schedule:
+    - cron: "41 3 * * 2"  # Tuesdays 03:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mutate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: "3.13"
+      - run: uv sync --all-extras --locked
+      - name: Run mutmut
+        run: uv run --with mutmut mutmut run
+      - name: Export the score
+        run: uv run --with mutmut mutmut export-cicd-stats
+      - name: The score may not fall
+        run: uv run python tools/mutation_ratchet.py mutants/mutmut-cicd-stats.json
