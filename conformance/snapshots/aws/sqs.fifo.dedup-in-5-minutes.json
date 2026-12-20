@@ -1,0 +1,14 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "cd9a49dadc66",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "received": 1
+  },
+  "rule": "sqs.fifo.dedup-in-5-minutes",
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html"
+}

@@ -183,16 +183,102 @@ def _topic(t: Target) -> str:
     return arn
 
 
-RESOURCES: dict[str, tuple[Callable[[Target], str], str]] = {
+def _fifo_queue(t: Target) -> str:
+    sqs = t.client("sqs")
+    url = sqs.create_queue(
+        QueueName=t.unique() + ".fifo", Attributes={"FifoQueue": "true", "ContentBasedDeduplication": "false"}, tags=TAG
+    )["QueueUrl"]
+    t.cleanups.append(lambda: sqs.delete_queue(QueueUrl=url))
+    return url
+
+
+def _gsi_table(t: Target) -> str:
+    ddb = t.client("dynamodb")
+    name = t.unique()
+    ddb.create_table(
+        TableName=name,
+        BillingMode="PAY_PER_REQUEST",
+        AttributeDefinitions=[
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "owner", "AttributeType": "S"},
+        ],
+        KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+        GlobalSecondaryIndexes=[
+            {
+                "IndexName": "by_owner",
+                "KeySchema": [{"AttributeName": "owner", "KeyType": "HASH"}],
+                "Projection": {"ProjectionType": "ALL"},
+            }
+        ],
+        Tags=[{"Key": k, "Value": v} for k, v in TAG.items()],
+    )
+    ddb.get_waiter("table_exists").wait(TableName=name)
+    t.cleanups.append(lambda: ddb.delete_table(TableName=name))
+    return name
+
+
+@dataclass
+class TopicQueue:
+    """A topic with a queue subscribed to it (the queue's policy lets the topic send)."""
+
+    topic: str
+    queue: str
+    subscription: str = ""
+
+
+def _topic_queue(t: Target) -> TopicQueue:
+    sns, sqs = t.client("sns"), t.client("sqs")
+    topic = _topic(t)
+    queue = _queue(t)
+    arn = sqs.get_queue_attributes(QueueUrl=queue, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    policy = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Principal": {"Service": "sns.amazonaws.com"},
+                "Action": "sqs:SendMessage",
+                "Resource": arn,
+                "Condition": {"ArnEquals": {"aws:SourceArn": topic}},
+            }
+        ],
+    }
+    sqs.set_queue_attributes(QueueUrl=queue, Attributes={"Policy": json.dumps(policy)})
+    sub = sns.subscribe(TopicArn=topic, Protocol="sqs", Endpoint=arn, ReturnSubscriptionArn=True)["SubscriptionArn"]
+    return TopicQueue(topic, queue, sub)
+
+
+def _queue_with_dead_letter(t: Target) -> TopicQueue:
+    """`topic` holds the dead-letter queue's URL, `queue` the main queue's (redrive after 2 receives, 1 s)."""
+    sqs = t.client("sqs")
+    dlq = _queue(t)
+    arn = sqs.get_queue_attributes(QueueUrl=dlq, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    main = sqs.create_queue(
+        QueueName=t.unique(),
+        Attributes={
+            "VisibilityTimeout": "1",
+            "RedrivePolicy": json.dumps({"deadLetterTargetArn": arn, "maxReceiveCount": "2"}),
+        },
+        tags=TAG,
+    )["QueueUrl"]
+    t.cleanups.append(lambda: sqs.delete_queue(QueueUrl=main))
+    return TopicQueue(topic=dlq, queue=main)
+
+
+RESOURCES: dict[str, tuple[Callable[[Target], Any], str]] = {
     "queue": (_queue, "sqs"),
+    "fifo_queue": (_fifo_queue, "sqs"),
     "table": (_table, "dynamodb"),
+    "gsi_table": (_gsi_table, "dynamodb"),
     "topic": (_topic, "sns"),
+    "topic_queue": (_topic_queue, "sns,sqs"),
+    "dead_letter": (_queue_with_dead_letter, "sqs"),
 }
 
 
 def services_of(c: Case, extra: tuple[str, ...] = ()) -> list[str]:
     """Services moto must answer for this case: those of its resources plus those the case declares in its source."""
-    found = set(extra) | {RESOURCES[n][1] for n in c.needs}
+    found = set(extra) | {s for n in c.needs for s in RESOURCES[n][1].split(",")}
     found |= set(re.findall(r"""client\(["']([a-z0-9-]+)["']\)""", inspect.getsource(c.fn)))
     return sorted(found)
 

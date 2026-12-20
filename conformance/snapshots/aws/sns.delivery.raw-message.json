@@ -1,0 +1,16 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "077462d02993",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "bodies": [
+      "hello raw"
+    ]
+  },
+  "rule": "sns.delivery.raw-message",
+  "source": "https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html"
+}
