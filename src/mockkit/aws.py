@@ -534,6 +534,7 @@ def check_entry(e: dict) -> None:
 
 
 # Codes that are not in a service's model, with the status AWS documents for them (common errors pages).
+LAMBDA_NO_REPLY = {"Event": 202, "DryRun": 204}
 COMMON_STATUS = {"InternalFailure": 500, "InternalServerError": 500, "ServiceUnavailable": 503}
 
 
@@ -545,6 +546,27 @@ def _default_status(shape: Any, code: str) -> int:
         if status:
             return int(status)
     return COMMON_STATUS.get(code, 400)
+
+
+def _json_blobs_parsed(shape: Shape | None, request: Any) -> Any:
+    """A blob member that holds a JSON object or array (a Lambda Payload) is matched as JSON, whatever its spaces and
+    key order and whether the code sent bytes, text or a file."""
+    members = getattr(shape, "members", None)
+    if not isinstance(request, dict) or not members:
+        return request
+    for name, member in members.items():
+        value = request.get(name)
+        if member.type_name == "blob" and isinstance(value, str):
+            try:
+                try:
+                    doc = json.loads(base64.b64decode(value, validate=True))
+                except ValueError:
+                    doc = json.loads(value)  # text sent as it is
+            except ValueError:
+                continue
+            if isinstance(doc, (dict, list)):
+                request[name] = doc
+    return request
 
 
 def _meta(status: int) -> dict:
@@ -654,7 +676,7 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
             moto_backend.attach(client)
         return None
     # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
-    request = to_json(model.input_shape, context.get("mockkit_params", {}))
+    request = _json_blobs_parsed(model.input_shape, to_json(model.input_shape, context.get("mockkit_params", {})))
     attempts = 1
     while True:
         response = _answer(active, model, request, context, client)
@@ -937,6 +959,13 @@ class AwsMock:
         except (KeyboardInterrupt, SystemExit):
             raise
         except BaseException as err:  # also pytest.fail(), which is not an Exception
+            if isinstance(err, Exception) and (e["service"], e["operation"]) == ("lambda", "Invoke"):
+                # a function that raises is not a failed call: AWS answers 200 with FunctionError and the error JSON
+                return {
+                    "StatusCode": 200,
+                    "FunctionError": "Unhandled",
+                    "Payload": {"errorMessage": str(err), "errorType": type(err).__name__},
+                }
             text = f"{e['_label']} raised {type(err).__name__}: {err}"
             with self._lock:
                 thread = (threading.get_ident(), threading.current_thread().name)
@@ -964,8 +993,16 @@ class AwsMock:
         else:
             body = copy.deepcopy(e.get("response", {}))
         parsed = wire_response(e, model, body, is_async)
-        parsed["ResponseMetadata"] = _meta(200)
-        return AWSResponse(None, 200, {}, None), parsed
+        status = 200
+        if (e["service"], e["operation"]) == ("lambda", "Invoke") and params.get("InvocationType") in LAMBDA_NO_REPLY:
+            # Event and DryRun never return the function's answer, whatever the stub says (checked on AWS, 2026-12-20)
+            status = LAMBDA_NO_REPLY[params["InvocationType"]]
+            parsed["StatusCode"] = status
+            parsed["Payload"] = StreamingBody(io.BytesIO(b""), 0)
+            for key in ("FunctionError", "LogResult", "ExecutedVersion"):
+                parsed.pop(key, None)
+        parsed["ResponseMetadata"] = _meta(status)
+        return AWSResponse(None, status, {}, None), parsed
 
     def _keep(self, http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> None:
         params = to_json(model.input_shape, context.get("mockkit_params", {}))
