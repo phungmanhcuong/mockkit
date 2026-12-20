@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
   exactly (`partial` relaxes it) with the mock-file operators (`$regex`, `$json`, `$unordered`, `$exists`); the mock file's
   `expect`, unused stubs and unmatched calls fail the case; a mistake in the file is a collection error. Guide:
   [Tests written in JSON](docs/cases.md); `mockkit schema --cases` for editors.
+- A stub can belong to one Region: `"region": "us-east-1"`. A client in another Region gets no answer from it and the
+  failure says so; on AWS the same queue or table does not exist for that Region (conformance cases
+  `sqs.region.other-region-client`, `dynamodb.region.other-region-client`). Stubs without `region` answer every Region.
 - SigV4 is verified, not only read: `HttpMock(sigv4_credentials=(key, secret))` / `Kit(sigv4_credentials=...)` make a stub
   with `sigv4_service` match only a request whose Authorization header carries the signature those credentials make
   (canonical request recomputed; access key, 15-minute age and body hash checked too; the failure says which). Without

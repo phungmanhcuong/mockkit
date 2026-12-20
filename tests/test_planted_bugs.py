@@ -156,6 +156,13 @@ BUGS = [
         "tests/test_cases.py::test_a_wrong_error_type_message_or_no_error_fails",
     ),
     (
+        "stub-region-ignored",
+        "src/mockkit/aws.py",
+        'if e.get("region") and e["region"] != region:',
+        "if False:",
+        "tests/test_region_scope.py::test_a_client_in_another_region_gets_no_answer_and_the_reason",
+    ),
+    (
         "strict-xfail-off",
         "pyproject.toml",
         "xfail_strict = true",

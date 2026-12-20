@@ -110,11 +110,11 @@ class Target:
     def __init__(self) -> None:
         self.cleanups: list[Callable[[], None]] = []
 
-    def client(self, service: str) -> Any:
+    def client(self, service: str, region: str = REGION) -> Any:
         import boto3
         from botocore.config import Config
 
-        return boto3.client(service, region_name=REGION, config=Config(retries={"total_max_attempts": 1}))
+        return boto3.client(service, region_name=region, config=Config(retries={"total_max_attempts": 1}))
 
     def unique(self) -> str:
         return "conf-" + uuid.uuid4().hex[:8]

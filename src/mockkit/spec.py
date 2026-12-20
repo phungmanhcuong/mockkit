@@ -31,6 +31,7 @@ AWS_KEYS = {
     "lenient",
     "name",
     "open_enums",
+    "region",
 }
 FAULTS = {"connection_reset", "empty_response"}
 HTTP_KEYS = {
@@ -159,6 +160,8 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         raise MockError(f"{src}: `merge` needs `response_file`")
     if unfinished(e):  # also in what a response_file holds
         raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
+    if "region" in e and not (isinstance(e["region"], str) and re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]", e["region"])):
+        raise MockError(f"{src}: `region` must be a Region name like 'us-east-1', got {e['region']!r}")
     if "open_enums" in e and not isinstance(e["open_enums"], bool):
         raise MockError(f"{src}: `open_enums` must be true or false, got {e['open_enums']!r}")
     if "lenient" in e and not isinstance(e["lenient"], bool):
