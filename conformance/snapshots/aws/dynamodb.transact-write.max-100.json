@@ -1,0 +1,24 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "d9bb9e168e9c",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "write_100": {
+      "keys": [],
+      "outcome": "ok",
+      "status": 200
+    },
+    "write_101": {
+      "code": "ValidationException",
+      "message": "1 validation error detected: Value at 'TransactItems' failed to satisfy constraint: Member must have length less than or equal to 100",
+      "outcome": "error",
+      "status": 400
+    }
+  },
+  "rule": "dynamodb.transact-write.max-100",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html"
+}

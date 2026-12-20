@@ -1,0 +1,16 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "ad229ba6daff",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "count": 0,
+    "has_last_key": true,
+    "scanned_count": 2
+  },
+  "rule": "dynamodb.scan.limit-before-filter",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Scan.html"
+}

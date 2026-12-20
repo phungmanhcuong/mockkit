@@ -1,0 +1,24 @@
+{
+  "header": {
+    "boto3": "1.43.74",
+    "botocore": "1.43.74",
+    "case_hash": "112a35f4dc11",
+    "date": "2026-12-20",
+    "region": "us-east-1"
+  },
+  "observed": {
+    "error_code": "TransactionCanceledException",
+    "first_item_not_written": {
+      "keys": [],
+      "outcome": "ok",
+      "status": 200
+    },
+    "k3_exists": false,
+    "reasons": [
+      "None",
+      "ConditionalCheckFailed"
+    ]
+  },
+  "rule": "dynamodb.transact-write.cancel-reasons",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html"
+}
