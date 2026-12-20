@@ -50,7 +50,8 @@ allow-direct-references = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "examples"]
-addopts = "-ra --strict-markers"
+addopts = "-ra --strict-markers --strict-config"
+xfail_strict = true
 filterwarnings = ["error"]
 
 [tool.coverage.run]

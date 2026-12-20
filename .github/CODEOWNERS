@@ -1,0 +1,14 @@
+# The definition of done. A change to these paths needs the owner's review (ruleset: require code-owner review).
+/tests/                         @phungmanhcuong
+/examples/                      @phungmanhcuong
+/conformance/                   @phungmanhcuong
+/fidelity/                      @phungmanhcuong
+/tools/                         @phungmanhcuong
+/.github/                       @phungmanhcuong
+/pyproject.toml                 @phungmanhcuong
+/uv.lock                        @phungmanhcuong
+/sonar-project.properties       @phungmanhcuong
+/CONTRIBUTING.md                @phungmanhcuong
+/docs/services.md               @phungmanhcuong
+/docs/data/                     @phungmanhcuong
+/src/mockkit/pytest_plugin.py   @phungmanhcuong
