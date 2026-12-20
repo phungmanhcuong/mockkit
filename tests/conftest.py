@@ -8,6 +8,20 @@ import trustme  # noqa: F401 - loaded now: pytester restores sys.modules after e
 pytest_plugins = ["pytester"]
 
 
+def pytest_sessionfinish(session, exitstatus):
+    """CI sets MOCKKIT_NO_SKIPS=1: a skipped test (a missing optional package, a skip mark added to get green) fails
+    the run. Locally a skip stays a skip."""
+    import os
+
+    if not os.environ.get("MOCKKIT_NO_SKIPS"):
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    skipped = len(reporter.stats.get("skipped", [])) if reporter else 0
+    if skipped and session.exitstatus == 0:
+        session.exitstatus = 1
+        print(f"\nMOCKKIT_NO_SKIPS: {skipped} test(s) were skipped; in CI a skip is a failure")
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _no_real_aws():
     """A call that gets past mockkit and moto (e.g. from a thread that outlived its test) must never reach AWS."""
