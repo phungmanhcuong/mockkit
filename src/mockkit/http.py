@@ -299,10 +299,10 @@ class HttpMock:
             for problem in check_request(hit["_spec"], r.method, r.path, query, body):
                 with self._lock:
                     self.contract_violations.append(f"{r.method} {r.path} breaks the contract: {problem}")
-        problem = _bulk_mismatch(r.path, req["ndjson"], hit.get("json"))
-        if problem:
+        bulk_problem = _bulk_mismatch(r.path, req["ndjson"], hit.get("json"))
+        if bulk_problem:
             with self._lock:
-                self.contract_violations.append(f"{r.method} {r.path}: {problem}")
+                self.contract_violations.append(f"{r.method} {r.path}: {bulk_problem}")
         if hit.get("delay"):
             time.sleep(float(hit["delay"]))
         if hit.get("fault"):
