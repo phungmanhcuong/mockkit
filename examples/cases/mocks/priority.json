@@ -1,0 +1,40 @@
+{
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {
+        "Key": {
+          "pk": "o-5"
+        }
+      },
+      "response": {
+        "Item": {
+          "pk": "o-5",
+          "status": "paid"
+        }
+      }
+    },
+    {
+      "service": "sqs",
+      "operation": "SendMessage",
+      "match": {
+        "MessageBody": {
+          "$json": {
+            "id": "o-5",
+            "priority": "high"
+          }
+        }
+      },
+      "response": {
+        "MessageId": "m-1"
+      }
+    }
+  ],
+  "expect": {
+    "calls": {
+      "sqs.SendMessage": 1
+    }
+  }
+}

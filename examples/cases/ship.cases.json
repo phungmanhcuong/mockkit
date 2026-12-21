@@ -1,0 +1,66 @@
+{
+  "call": "orders:ship",
+  "path": [
+    "."
+  ],
+  "cases": [
+    {
+      "name": "a paid order is queued",
+      "input": [
+        "o-1"
+      ],
+      "mocks": "mocks/paid.json",
+      "output": {
+        "order": "o-1",
+        "result": "queued",
+        "priority": "normal"
+      }
+    },
+    {
+      "name": "arguments and keyword arguments",
+      "input": {
+        "args": [
+          "o-5"
+        ],
+        "kwargs": {
+          "priority": "high"
+        }
+      },
+      "mocks": "mocks/priority.json",
+      "output": {
+        "order": "o-5",
+        "result": "queued",
+        "priority": "high"
+      }
+    },
+    {
+      "name": "an unpaid order is skipped (input from a file)",
+      "input_file": "in/o-2.json",
+      "mocks": "mocks/unpaid.json",
+      "output": {
+        "order": "o-2",
+        "result": "skipped"
+      }
+    },
+    {
+      "name": "a missing order is an error",
+      "input": [
+        "o-9"
+      ],
+      "mocks": "mocks/missing.json",
+      "raises": {
+        "type": "KeyError",
+        "match": "o-9"
+      }
+    },
+    {
+      "name": "a Lambda handler (expected output from a file)",
+      "lambda": "orders:handler",
+      "event": {
+        "order": "o-3"
+      },
+      "mocks": "mocks/handler.json",
+      "output_file": "out/handler.json"
+    }
+  ]
+}

@@ -142,6 +142,20 @@ BUGS = [
         "tests/test_sigv4_verify.py::test_require_sigv4_refuses_unsigned_and_wrongly_signed_requests_and_fails_the_test",
     ),
     (
+        "cases-output-not-compared",
+        "src/mockkit/cases.py",
+        "    found = diff(c.output, actual, partial=c.partial)",
+        "    found = None",
+        "tests/test_cases.py::test_a_wrong_output_fails_and_shows_case_input_expected_and_actual",
+    ),
+    (
+        "cases-raises-ignored",
+        "src/mockkit/cases.py",
+        "        why = _error_matches(raised, c.raises)\n        return why",
+        "        return None",
+        "tests/test_cases.py::test_a_wrong_error_type_message_or_no_error_fails",
+    ),
+    (
         "stub-region-ignored",
         "src/mockkit/aws.py",
         'if e.get("region") and e["region"] != region:',

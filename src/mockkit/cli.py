@@ -31,13 +31,15 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--hint", default="")
     f.add_argument("--model")
     f.add_argument("--refresh", action="store_true")
-    sub.add_parser("schema", help="print the JSON Schema of mock files (for editors)")
+    sc = sub.add_parser("schema", help="print the JSON Schema of mock files (for editors)")
+    sc.add_argument("--cases", action="store_true", help="the schema of *.cases.json files instead")
     d = sub.add_parser("doctor", help="list the recordings under PATH (default .) by age, oldest first")
     d.add_argument("path", nargs="?", default=".")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "schema":
-            print((Path(__file__).parent / "schema" / "mock-file.schema.json").read_text(encoding="utf-8"), end="")
+            name = "cases-file" if a.cases else "mock-file"
+            print((Path(__file__).parent / "schema" / f"{name}.schema.json").read_text(encoding="utf-8"), end="")
         elif a.cmd == "doctor":
             print(_doctor(Path(a.path)))
         elif a.cmd == "openapi":

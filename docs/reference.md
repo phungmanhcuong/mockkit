@@ -137,6 +137,8 @@ holds `$todo` does not load. A failed test shows the stub for an HTTP call nothi
 
 ## Editor help
 
+For [tests written in JSON](cases.md), `mockkit schema --cases` prints the schema of `*.cases.json` files.
+
 Editors that read JSON Schema (such as VS Code) suggest keys and mark unknown ones. Save the schema once and name it in
 a mock file, relative to that file:
 

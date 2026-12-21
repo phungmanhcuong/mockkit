@@ -18,6 +18,14 @@ All notable changes to this project are documented here. The format follows
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
 
 ### Added
+- Docs: [a Python test with a JSON mock file](docs/python-tests.md), one worked example (`examples/pyjson`) with the
+  failure messages it quotes checked by a test.
+- Tests written in JSON: a `*.cases.json` file names a function (`"call": "module:function"`) or a Lambda handler
+  (`"lambda": "module:handler"`) and lists cases, each with an `input` (or `input_file`, `event`), an expected `output`
+  (or `output_file`, or `raises`) and a `mocks` file. pytest collects every case as a test; the output is compared
+  exactly (`partial` relaxes it) with the mock-file operators (`$regex`, `$json`, `$unordered`, `$exists`); the mock file's
+  `expect`, unused stubs and unmatched calls fail the case; a mistake in the file is a collection error. Guide:
+  [Tests written in JSON](docs/cases.md); `mockkit schema --cases` for editors.
 - A stub can belong to one Region: `"region": "us-east-1"`. A client in another Region gets no answer from it and the
   failure says so; on AWS the same queue or table does not exist for that Region (conformance cases
   `sqs.region.other-region-client`, `dynamodb.region.other-region-client`). Stubs without `region` answer every Region.

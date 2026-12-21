@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "mockkit cases file (*.cases.json)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["cases"],
+  "properties": {
+    "$schema": {"type": "string"},
+    "description": {"type": "string"},
+    "call": {"type": "string", "pattern": "^[A-Za-z_][\\w.]*:[A-Za-z_][\\w.]*$", "description": "module:function every case calls unless it names its own"},
+    "lambda": {"type": "string", "pattern": "^[A-Za-z_][\\w.]*:[A-Za-z_][\\w.]*$", "description": "module:handler; the case gives an event and the handler gets a context"},
+    "path": {"type": "array", "items": {"type": "string"}, "description": "Folders (relative to this file) put on sys.path while the cases run"},
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "description": {"type": "string"},
+          "call": {"type": "string"},
+          "lambda": {"type": "string"},
+          "input": {"description": "A list = positional arguments; an object with only args/kwargs = both; another object = keyword arguments"},
+          "input_file": {"type": "string", "description": "A JSON file with the input, in the same forms"},
+          "event": {"description": "Lambda cases: the event"},
+          "event_file": {"type": "string"},
+          "context": {"type": "object", "description": "Lambda cases: context fields (function_name, timeout, ...)"},
+          "output": {"description": "The expected return value; operators $regex, $json, $unordered, {\"$exists\": false} work anywhere"},
+          "output_file": {"type": "string"},
+          "raises": {
+            "type": "object",
+            "required": ["type"],
+            "additionalProperties": false,
+            "properties": {"type": {"type": "string"}, "match": {"type": "string", "description": "A regular expression searched in the error message"}}
+          },
+          "partial": {"type": "boolean", "description": "Extra keys in the returned objects are fine"},
+          "mocks": {"type": "string", "description": "A mock file (aws, http, env, resources, expect), relative to this file"}
+        }
+      }
+    }
+  }
+}
