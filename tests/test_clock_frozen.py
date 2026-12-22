@@ -11,6 +11,7 @@ import time
 import types
 from datetime import datetime, timedelta, timezone
 
+import boto3
 import pytest
 from flow_helper import Flow
 
@@ -102,7 +103,7 @@ def test_real_time_is_back_after_an_error(library):
 def test_the_library_can_be_named(library):
     clock = Kit(settle=0).clock
     with clock.frozen(using=library):
-        assert time.time() == 0
+        assert 0 < time.time() < 0.001  # the epoch, but not 0: see test_moto_hands_over_a_message_at_once
     other = next(n for n in LIBRARIES if n != library)
     with pytest.raises(MockError, match=f"{other} is not installed"), clock.frozen(using=other):
         pass
@@ -124,3 +125,22 @@ def test_the_signature_date_of_http_requests_counts_the_moved_time_once(library)
     assert abs(kit.http.now() - (time.time() + 960)) < 5  # outside: the real time, moved on
     with kit.clock.frozen():
         assert kit.http.now() == kit.clock.timestamp() == 960
+
+
+@pytest.mark.parametrize("start", [None, datetime(1970, 1, 1, tzinfo=timezone.utc), NOON])
+def test_moto_hands_over_a_message_at_once(library, start, monkeypatch):
+    """moto shows a message once "now" is later than 0, so at 1970-01-01 00:00:00 exactly there would be none. The
+    clock itself, which event times read, stays where it was."""
+    if (
+        library in sys.modules and sys.modules[library].__spec__ is None
+    ):  # the stand-in moves time.time only; moto asks datetime
+        monkeypatch.setattr("moto.sqs.models.unix_time_millis", lambda: time.time() * 1000)
+        monkeypatch.setattr("moto.sqs.models.unix_time", lambda: time.time())
+    with Kit(moto=["sqs"], settle=0) as kit:
+        queue, sqs = kit.queue("q", "us-east-1"), boto3.client("sqs", region_name="us-east-1")
+        with kit.clock.frozen():
+            if start:
+                kit.clock.set(start)
+            sqs.send_message(QueueUrl=queue, MessageBody="x")
+            assert [m["Body"] for m in sqs.receive_message(QueueUrl=queue)["Messages"]] == ["x"]
+        assert kit.clock.now() == (start or datetime(1970, 1, 1, tzinfo=timezone.utc))
