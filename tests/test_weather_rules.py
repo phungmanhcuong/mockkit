@@ -7,6 +7,7 @@ import json
 import re
 import threading
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import boto3
@@ -142,6 +143,11 @@ ONE_CALL = {
 }
 
 
+def made(service, **config):
+    """A client of a session of its own: another test's Organizations client changes the retries of a shared one."""
+    return boto3.session.Session(region_name=R).client(service, config=Config(**config))
+
+
 def test_every_service_with_a_code_of_its_own_is_tried_below():
     assert set(_data()["throttled"]) - {"*"} <= set(ONE_CALL)
 
@@ -154,14 +160,14 @@ def test_a_client_that_retries_does_not_see_the_throttle_and_one_that_does_not_g
     stub = {"service": service, "operation": operation, "times": 1}
     with kit("throttle") as k:
         k.load_doc({"aws": [stub]})
-        client = boto3.client(service, region_name=R, config=Config(retries={"mode": mode}))
+        client = made(service, retries={"mode": mode})
         client._make_api_call(operation, params)
         k.verify(f"{service}.{operation}")  # one call, as on a calm day
         assert (k.calls[0].attempt, k.calls[0].waited) == (1, 0.0)
     assert k.weather.applied == [f"throttle: {service}.{operation} got {row['code']}; the SDK tried again"]
     with kit("throttle") as k:
         k.load_doc({"aws": [stub]})
-        client = boto3.client(service, region_name=R, config=Config(retries={"mode": mode, "total_max_attempts": 1}))
+        client = made(service, retries={"mode": mode, "total_max_attempts": 1})
         with pytest.raises(ClientError) as e:
             client._make_api_call(operation, params)
         assert e.value.response["Error"] == {
@@ -177,8 +183,25 @@ def test_a_client_that_retries_does_not_see_the_throttle_and_one_that_does_not_g
 
 def test_an_operation_that_does_not_declare_the_services_code_gets_the_common_one():
     model = shop._client("dynamodb").meta.service_model
-    assert _throttled(model.operation_model("Query"))["code"] == "ProvisionedThroughputExceededException"
-    assert _throttled(model.operation_model("ListTables"))["code"] == "ThrottlingException"
+    assert _throttled(model.operation_model("Query"))[0]["code"] == "ProvisionedThroughputExceededException"
+    assert _throttled(model.operation_model("ListTables"))[0]["code"] == "ThrottlingException"
+
+
+@pytest.mark.parametrize("attempts", [5, 1])
+def test_a_client_that_lost_a_code_from_its_retry_table_is_still_spared(attempts):
+    """An Organizations client changes the retry table botocore keeps for the session: legacy clients made after it do
+    not try a 429 again. With retries off the error is the service's own all the same."""
+    session = boto3.session.Session(region_name=R)
+    session.client("organizations")
+    client = session.client("lambda", config=Config(retries={"mode": "legacy", "total_max_attempts": attempts}))
+    with kit("throttle", strict=False) as k:
+        k.load_doc({"aws": [{"service": "lambda", "operation": "Invoke"}]})
+        if attempts == 1:
+            with pytest.raises(ClientError, match="TooManyRequestsException"):
+                client.invoke(FunctionName="f")
+        else:
+            client.invoke(FunctionName="f")
+        assert len(k.weather.applied) == 1, k.weather.applied
 
 
 def test_the_retries_a_test_scripts_are_not_used_up_by_the_weather():
@@ -361,6 +384,22 @@ def test_the_first_read_after_a_write_is_old_and_the_next_one_is_not():
         assert [t.get_item(Key={"pk": "a"})["Item"]["n"] for _ in range(3)] == [1, 2, 2]
 
 
+def test_a_binary_key_is_found_as_well():
+    with stale():
+        client, item = shop._client("dynamodb"), {"pk": {"B": b"\x00\xff"}}
+        with setup():
+            client.create_table(
+                TableName="t",
+                KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+                AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": "B"}],
+                BillingMode="PAY_PER_REQUEST",
+            )
+        client.put_item(TableName="t", Item=item)
+        client.delete_item(TableName="t", Key=item)
+        assert "Item" in client.get_item(TableName="t", Key=item)
+        assert "Item" not in client.get_item(TableName="t", Key=item)
+
+
 def test_a_new_item_is_missing_and_a_deleted_one_is_still_there():
     with stale():
         t = table("t")
@@ -423,6 +462,23 @@ def test_a_read_that_does_not_show_the_write_is_no_chance_and_a_second_later_all
         assert "Item" in t.get_item(Key={"pk": "b"}) and not k.weather.applied
         k.clock.advance(seconds=1)
         assert "Item" not in t.get_item(Key={"pk": "a"}) and not k.weather.applied
+
+
+def test_a_write_that_was_refused_does_not_hide_the_one_before_it():
+    """The check of a conditional write sees the latest item; the read after it need not."""
+    with stale():
+        t = table("t", {"pk": "a", "n": 1})
+        for refused in (False, True):
+            try:
+                t.update_item(
+                    Key={"pk": "a"},
+                    UpdateExpression="SET n = :n",
+                    ConditionExpression="n <> :n",
+                    ExpressionAttributeValues={":n": 2},
+                )
+            except ClientError:
+                assert refused
+        assert t.get_item(Key={"pk": "a"})["Item"]["n"] == 1
 
 
 def test_the_table_itself_is_never_changed_by_a_look_into_the_past():
@@ -595,6 +651,95 @@ def test_the_made_up_key_goes_on_where_the_search_was():
             assert pages[0] == 0 and sum(pages) == 3 and len(k.weather.applied) == 1
 
 
+def rows(k, moto, *names):
+    """A table of these rows in moto, or stubs that answer a scan of it once."""
+    if moto:
+        table("t", *({"pk": n, "n": 1} for n in names))
+        return
+    items = [{"pk": {"S": n}, "n": {"N": "1"}} for n in names]
+    scan = {"service": "dynamodb", "operation": "Scan", "times": 1}
+    k.load_doc({"aws": [{**scan, "response": {"Items": items, "Count": len(items), "ScannedCount": len(items)}}]})
+
+
+SCAN = {"TableName": "t", "FilterExpression": "n > :n", "ExpressionAttributeValues": {":n": {"N": "0"}}}
+
+
+@pytest.mark.parametrize("moto", [MOTO, ()], ids=["moto", "stubs"])
+def test_the_made_up_key_gives_the_same_page_every_time(moto):
+    with kit("empty_page", moto=moto) as k:
+        rows(k, moto, "a", "b", "c")
+        scan = shop._client("dynamodb").scan
+        key = scan(**SCAN)["LastEvaluatedKey"]
+        assert [scan(**SCAN, ExclusiveStartKey=key)["Count"] for _ in range(3)] == [3, 3, 3]
+
+
+@pytest.mark.parametrize("moto", [MOTO, ()], ids=["moto", "stubs"])
+@pytest.mark.parametrize("size", [{}, {"PageSize": 10}])
+def test_a_paginator_that_goes_on_from_its_token_loses_no_item(moto, size):
+    """`StartingToken` holds the key of the page it stopped in, and asks for that page a second time."""
+    for most in (1, 2, 3):
+        with kit("empty_page", moto=moto) as k:
+            rows(k, moto, "a", "b", "c", "d")
+            pages, seen, token = shop._client("dynamodb").get_paginator("scan"), [], None
+            while True:
+                config = {"MaxItems": most, **size, **({"StartingToken": token} if token else {})}
+                got = pages.paginate(**SCAN, PaginationConfig=config).build_full_result()
+                seen += [i["pk"]["S"] for i in got["Items"]]
+                token = got.get("NextToken")
+                if token is None:
+                    break
+            assert sorted(seen) == ["a", "b", "c", "d"] and k.weather.applied
+
+
+def test_a_page_that_really_ends_at_an_item_is_not_taken_for_the_made_up_one():
+    """Numbers, text and binary, also a number too large for a small step."""
+    for kind, values in {"S": ["1", "a"], "N": ["1", "9" * 38], "B": [b"1", b"a"]}.items():
+        with kit("empty_page", moto=MOTO):
+            client = shop._client("dynamodb")
+            with setup():
+                client.create_table(
+                    TableName="t",
+                    KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
+                    AttributeDefinitions=[{"AttributeName": "pk", "AttributeType": kind}],
+                    BillingMode="PAY_PER_REQUEST",
+                )
+                for v in values:
+                    client.put_item(TableName="t", Item={"pk": {kind: v}, "n": {"N": "1"}})
+            key = client.scan(**SCAN, Limit=1)["LastEvaluatedKey"]
+            assert key["pk"][kind] not in values and list(key["pk"]) == [kind]
+            seen, more = [], {"ExclusiveStartKey": key}
+            while more:
+                page = client.scan(**SCAN, Limit=1, **more)
+                seen += [i["pk"][kind] for i in page["Items"]]
+                more = {"ExclusiveStartKey": page["LastEvaluatedKey"]} if "LastEvaluatedKey" in page else {}
+                assert len(seen) <= 2
+            assert sorted(seen) == sorted(values)
+
+
+# -- what the report says ----------------------------------------------------------------------------------------------
+def test_a_routed_message_is_told_by_what_its_sender_wrote():
+    event = {"version": "0", "id": "x" * 40, "detail-type": "Paid", "account": "1", "detail": {"order": "o-1"}}
+    s3 = {"eventName": "ObjectCreated:Put", "s3": {"bucket": {"name": "files"}, "object": {"key": "in/a.csv"}}}
+    envelope = {"Type": "Notification", "MessageId": "x" * 40, "TopicArn": "y" * 90, "Message": "order o-1"}
+    of_s3 = {"Records": [{"eventVersion": "2.7", "awsRegion": R, **s3}]}
+    said = {
+        json.dumps(event): 'Paid {"order": "o-1"}',
+        json.dumps(envelope, indent=2): "order o-1",
+        json.dumps(of_s3): "ObjectCreated:Put files/in/a.csv",
+        json.dumps({**envelope, "Message": json.dumps(of_s3)}): "ObjectCreated:Put files/in/a.csv",
+        json.dumps({"order": "o-1"}): '{"order": "o-1"}',
+        '["o-1"]': '["o-1"]',
+        "o-1": "o-1",
+    }
+    for body, told in said.items():
+        with sender("duplicate") as k:
+            bodies(k, body)
+            assert k.weather.applied == [f"duplicate: sqs:q: {told}"]
+        with sender("reorder") as k:
+            bodies(k, "first", body)
+            assert k.weather.applied == [f"reorder: sqs:q: {told} before first"]
+
+
 # -- what is left alone ----------------------------------------------------------------------------------------------
 def test_given_and_then_have_calm_weather():
     with kit(moto=MOTO) as k:
@@ -603,6 +748,17 @@ def test_given_and_then_have_calm_weather():
         with story.then("it is there"):
             assert "Item" in t.get_item(Key={"pk": "a"})
         assert not k.weather.applied
+
+
+def test_a_then_may_look_through_the_threads_of_the_code():
+    """One flag for all threads: the pool of the service was made in the When, and the Then reads with it."""
+    with kit(moto=MOTO) as k, ThreadPoolExecutor(2) as pool:
+        t, story = table("t"), flow(k)
+        story.when("an order is stored", lambda: pool.submit(t.put_item, Item={"pk": "a"}).result())
+        before = list(k.weather.applied)
+        with story.then("it is there"):
+            assert "Item" in pool.submit(t.get_item, Key={"pk": "a"}).result()
+        assert k.weather.applied == before
 
 
 def test_a_calm_kit_has_no_weather():

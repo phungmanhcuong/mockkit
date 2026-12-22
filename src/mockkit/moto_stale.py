@@ -3,11 +3,11 @@ from a copy of the table that holds the old items, under a name of its own, so a
 
 from __future__ import annotations
 
-import base64
 import copy
 import functools
 import itertools
 import os
+from decimal import Decimal
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -36,18 +36,14 @@ def items(region: str, table: str, attributes: list[dict]) -> Old:
         names = [n for n in (held.hash_key_attr, held.range_key_attr) if n is not None]
         if not all(n in a for n in names):  # moto refuses the write
             continue
-        key = [DynamoType(_as_moto(a[n])) for n in names]
+        key = [DynamoType(a[n]) for n in names]
         out.append((key[0], key[1] if len(key) > 1 else None, copy.deepcopy(held.get_item(*key))))
     return out
 
 
-def _as_moto(value: dict) -> dict:
-    """moto sees a binary value as the base64 text of the request."""
-    return {k: base64.b64encode(v).decode() if isinstance(v, bytes) else v for k, v in value.items()}
-
-
 def some_key(region: str, table: str, index: str | None) -> dict | None:
-    """The key of an item of the table, as a LastEvaluatedKey; None when there is no item to name."""
+    """A LastEvaluatedKey that no item has: an item's key with its last part changed, so that it can not be taken for a
+    page that really ends there. None when the table is empty."""
     held = _tables(region).get(table)
     if held is None:
         return None
@@ -56,8 +52,18 @@ def some_key(region: str, table: str, index: str | None) -> dict | None:
     for item in held.all_items():
         attributes = item.to_json()["Attributes"]
         if names <= set(attributes):
-            return {n: {k: base64.b64decode(v) if k == "B" else v for k, v in attributes[n].items()} for n in names}
+            key = {n: attributes[n] for n in names}
+            last = held.range_key_attr or held.hash_key_attr
+            return {**key, last: {k: _other(k, v) for k, v in key[last].items()}}
     return None
+
+
+def _other(kind: str, value: Any) -> Any:
+    """Another value of the same type."""
+    if kind == "N":
+        more = Decimal(value) + Decimal("0.0001")
+        return str(more if more != Decimal(value) else -more)  # a number so large that the sum is rounded away
+    return value + b"~mockkit" if isinstance(value, bytes) else f"{value}~mockkit"
 
 
 def read(operation: str, sent: dict, region: str, table: str, old: Old) -> dict | None:

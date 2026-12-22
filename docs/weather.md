@@ -53,7 +53,7 @@ make the *same* call at the same time can change places.
 - **Once.** Each effect strikes once for each operation, queue or table in a test. With `rough` the seed picks the first,
   second or third chance (the first half of the time); an effect you name takes the first.
 - **Not your test.** Calls written in the test file itself or in a `conftest.py`, and everything in the Given and Then steps
-  of a [story](writing-stories.md), are left alone: they prepare the test and look at the result. So keep the code under
+  of a [story](writing-stories.md), in every thread, are left alone: they prepare the test and look at the result. So keep the code under
   test out of the test file, or the weather passes it by.
 - **Your timing.** `story.delivery = "twice"` or `"manual"` says how often a message comes; then there is no `duplicate`.
 - **A second later** by `mockkit.clock`, every read sees the write. AWS says "after a short time".
