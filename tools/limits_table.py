@@ -20,7 +20,7 @@ def render(rows: list[dict]) -> str:
     """One line per row, sorted. A key this table does not know goes to the last column, so nothing is left out."""
     lines = []
     for r in rows:
-        flat = {**r, **r["error"]}
+        flat = {**r, **r.get("error", {})}  # a cap on the answer has no error
         cells = [json.dumps(flat.get(c), ensure_ascii=False) for c in COLUMNS]
         rest = {k: v for k, v in flat.items() if k not in (*COLUMNS, "error", "source", "checked")}
         lines.append("\t".join([*cells, json.dumps(rest, sort_keys=True, ensure_ascii=False)]))
