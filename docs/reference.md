@@ -46,8 +46,11 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 
 > [!NOTE]
 > A stubbed error goes through botocore's own retry decision (all three retry modes). Throttle-then-success ends in
-> success after two calls, as against AWS; the backoff sleep is skipped. On async clients (aiobotocore, aioboto3) stubbed
-> errors are raised without the retry step.
+> success after two calls, as against AWS; the backoff sleep is skipped.
+
+> [!NOTE]
+> Clients of aiobotocore and aioboto3 use the same stubs. An S3 `Body` or a Lambda `Payload` is aiobotocore's own body
+> (`await body.read()`, `async with`, `async for`), and stubbed errors go through its retry decision too.
 
 ### Pages
 

@@ -530,6 +530,33 @@ class AsyncStubEventStream(StubEventStream):
         return StubEventStream.get_initial_response(self)
 
 
+class _Received:
+    """The received answer that aiobotocore's own body class reads from, as aiohttp gives it."""
+
+    url = "mockkit"
+
+    def __init__(self, data: bytes):
+        self.content, self._file, self._size = self, io.BytesIO(data), len(data)
+
+    async def read(self, n: int = -1) -> bytes:
+        return self._file.read(n)
+
+    def at_eof(self) -> bool:
+        return self._file.tell() == self._size
+
+    def close(self) -> None:
+        self._file = io.BytesIO()
+
+
+def _body(data: bytes, is_async: bool) -> Any:
+    """A streaming body (S3 `Body`, Lambda `Payload`) of the class the client's library gives."""
+    if not is_async:
+        return StreamingBody(io.BytesIO(data), len(data))
+    from aiobotocore.response import StreamingBody as AsyncStreamingBody
+
+    return AsyncStreamingBody(_Received(data), len(data))
+
+
 def _stream_member(model: OperationModel) -> str | None:
     if model.output_shape is None:
         return None
@@ -585,6 +612,8 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
         parsed.setdefault(k, copy.deepcopy(v))
     if stream is not None:
         parsed[stream_name] = stream
+    if is_async and streaming is not None and isinstance(parsed.get(streaming), StreamingBody):
+        parsed[streaming] = _body(parsed[streaming].read(), is_async)
     if e.get("_complete"):
         missing = missing_members(parsed, model.output_shape) + missing
         if missing:
@@ -857,13 +886,38 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
             caught_exception=None,
             request_dict=params,
         )
-        if inspect.isawaitable(emitted):  # aiobotocore: async retry handlers; the stubbed error is raised as is
-            emitted.close()  # type: ignore[attr-defined]
-            return response
+        if inspect.isawaitable(emitted):  # aiobotocore: its retry handlers are async, so the loop goes on in one
+            again = functools.partial(_answer, active, model, request, context, client)
+            return _respond_async(emitted, response, attempts, again, client, model, params)
         retry = first_non_none_response(emitted)
         if retry is None or retry is False:
             return _attempted(response, attempts)
         attempts += 1
+
+
+async def _respond_async(
+    emitted: Any, response: Any, attempts: int, again: Any, client: Any, model: OperationModel, params: dict
+) -> Any:
+    """The rest of `_respond` for an aiobotocore client, which awaits what its before-call handlers return."""
+    while True:
+        retry = first_non_none_response(await emitted)
+        if retry is None or retry is False:  # not `not retry`: 0 means again, without a wait
+            return _attempted(response, attempts)
+        attempts += 1
+        response = again()
+        if response is None:
+            return None
+        if response[0].status_code < 300:
+            return _attempted(response, attempts)
+        emitted = client.meta.events.emit(
+            f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
+            response=response,
+            endpoint=getattr(client, "_endpoint", None),
+            operation=model,
+            attempts=attempts,
+            caught_exception=None,
+            request_dict=params,
+        )
 
 
 def _attempted(response: Any, attempts: int) -> Any:
@@ -1225,6 +1279,7 @@ class AwsMock:
             parsed["Error"] = {"Code": err["code"], "Message": err.get("message", "")}
             parsed["ResponseMetadata"] = _meta(status)
             return AWSResponse(None, status, {}, None), parsed
+        kind = params.get("InvocationType") if (e["service"], e["operation"]) == ("lambda", "Invoke") else None
         if "from_document" in e:
             from .textract import build
 
@@ -1235,11 +1290,11 @@ class AwsMock:
             body = copy.deepcopy(e.get("response", {}))
         parsed = wire_response(e, model, body, is_async)
         status = 200
-        if (e["service"], e["operation"]) == ("lambda", "Invoke") and params.get("InvocationType") in LAMBDA_NO_REPLY:
+        if kind in LAMBDA_NO_REPLY:
             # Event and DryRun never return the function's answer, whatever the stub says (checked on AWS, 2026-12-20)
-            status = LAMBDA_NO_REPLY[params["InvocationType"]]
+            status = LAMBDA_NO_REPLY[kind]
             parsed["StatusCode"] = status
-            parsed["Payload"] = StreamingBody(io.BytesIO(b""), 0)
+            parsed["Payload"] = _body(b"", is_async)
             for key in ("FunctionError", "LogResult", "ExecutedVersion"):
                 parsed.pop(key, None)
         if "_page" in e:
