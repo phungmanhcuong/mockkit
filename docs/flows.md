@@ -78,6 +78,10 @@ message blocking its group) and asynchronous retries (SNS, EventBridge, S3: up t
 | `"sns:orders"` | SNS `Publish` | topic named `orders` |
 | `"events:default/OrderPlaced"` | EventBridge `PutEvents` | one detail type; `"events:default"` takes all |
 | `"s3:invoices/in/"` | S3 `PutObject` | keys that start with `in/`; `"s3:invoices"` takes all |
+| `"dynamodb:orders"`, `"kinesis:clicks"` | A DynamoDB write (moto), Kinesis `PutRecord(s)` | [streams](event-sources.md#streams) |
+| `"schedule:nightly"` | nothing: the test calls `story.tick("nightly")` | [schedules](event-sources.md#schedules) |
+
+HTTP requests, and the options of streams, are in [Requests, streams and schedules](event-sources.md).
 
 The handler is called as Lambda calls it: `handler(event, None)`. The event has the fields and types of the sample
 events AWS publishes with SAM CLI; a test compares them. A message the service refused (an error, or a failed entry of
@@ -158,10 +162,11 @@ stub fails. Stubs still come first, so a stub with `"times": 1` can throttle one
 
 | Helper | Creates | Returns |
 |---|---|---|
-| `mockkit.table(name, *items, key="pk", sort=None)` | DynamoDB table with these items | boto3 `Table` |
+| `mockkit.table(name, *items, key="pk", sort=None, stream=False)` | DynamoDB table with these items | boto3 `Table` |
 | `mockkit.queue(name)` | SQS queue | its URL |
 | `mockkit.bucket(name)` | S3 bucket | its name |
 | `mockkit.topic(name)` | SNS topic | its ARN |
+| `mockkit.stream(name, shards=1)` | Kinesis stream | its name |
 
 Name the service in `moto=[...]` first. Set `AWS_DEFAULT_REGION` to the region your code uses, or pass `region=`.
 
