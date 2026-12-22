@@ -131,7 +131,7 @@ def failed_message_returns(target: FlowTarget, observe: Any, queue: str) -> None
         if len(handed) == 1:
             raise RuntimeError("not handled")
 
-    target.story.on(queue_name(queue), "a consumer fails once", fails_once, batch_size=1)
+    target.story.on(queue_name(queue), "a consumer fails once", fails_once, batch_size=1, visibility_timeout=30)
     target.client("sqs").send_message(QueueUrl=queue, MessageBody="v")
     target.deliver()
     observe.value("first_receive", len(handed[0]) if handed else 0)

@@ -266,16 +266,6 @@
     "since": "2026-12-22"
   },
   {
-    "rule": "sqs.fifo.dedup-in-5-minutes",
-    "target": "mockkit-flow",
-    "observation": "received",
-    "sees": 2,
-    "differs": "a second message with the same deduplication id is handed over",
-    "reason": "flows build messages from the request; deduplication is not in flows yet",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
     "rule": "sqs.queue.missing",
     "target": "mockkit-stub",
     "observation": "get_url",
@@ -310,16 +300,6 @@
     },
     "differs": "mockkit fails the test and names the Region; AWS answers NonExistentQueue",
     "reason": "by design (a stub with a `region`): the test author hears of it, the code under test does not",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
-    "rule": "sqs.visibility.message-returns",
-    "target": "mockkit-flow",
-    "observation": "second_receive_at_once",
-    "sees": 1,
-    "differs": "a failed message is handed over again at once, before the visibility timeout",
-    "reason": "the visibility timeout is not simulated in flows",
     "owner": "@phungmanhcuong",
     "since": "2026-12-22"
   }

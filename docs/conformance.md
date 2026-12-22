@@ -8,7 +8,7 @@ three modes on every change.
 |---|---|---|---|---|---|
 | moto | 31 | 5 | 9 | 10 | 55 |
 | stub | 11 | 9 | 30 | 5 | 55 |
-| flow | 1 | 6 | 36 | 12 | 55 |
+| flow | 3 | 4 | 36 | 12 | 55 |
 
 55 rules: 36 recorded on AWS, 0 of these with the request ids AWS gave, 19 waiting for AWS.
 
@@ -72,7 +72,7 @@ three modes on every change.
 | [`sqs.dead-letter.after-max-receive`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
 | [`sqs.delay.hides-message`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-timers.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`sqs.delay.max-900`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sqs.fifo.dedup-in-5-minutes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | **differs**: `received` |
+| [`sqs.fifo.dedup-in-5-minutes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
 | [`sqs.fifo.group-blocked-while-in-flight`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`sqs.message.max-bytes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`sqs.queue.missing`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html) | 2026-12-20, 1.43.74 | no request id | equal | **differs**: `get_url` | n.a. |
@@ -81,7 +81,7 @@ three modes on every change.
 | [`sqs.receive.wait-max-20`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`sqs.region.other-region-client`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-queue-url.html) | 2026-12-20, 1.43.74 | no request id | equal | **differs**: `other_region`, `other_region_send` | n.a. |
 | [`sqs.visibility.expired-handle`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ChangeMessageVisibility.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`sqs.visibility.message-returns`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | **differs**: `second_receive_at_once` |
+| [`sqs.visibility.message-returns`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
 
 ## Differences
 
@@ -114,8 +114,6 @@ one that changed and on one that is gone.
 | `sns.delivery.raw-message` | flow | `bodies` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
 | `sns.filter-policy.drops-message` | flow | `delivered` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
 | `sns.publish-batch.reaches-subscribers` | flow | `delivered` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
-| `sqs.fifo.dedup-in-5-minutes` | flow | `received` | a second message with the same deduplication id is handed over | flows build messages from the request; deduplication is not in flows yet | @phungmanhcuong | 2026-12-22 |
-| `sqs.visibility.message-returns` | flow | `second_receive_at_once` | a failed message is handed over again at once, before the visibility timeout | the visibility timeout is not simulated in flows | @phungmanhcuong | 2026-12-22 |
 
 ## What stub mode compares
 

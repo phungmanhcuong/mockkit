@@ -401,9 +401,11 @@ class HttpMock:
 
     def now(self) -> float:
         """Seconds since the epoch: the real time, or `kit.clock` when the test moved it. A clock that was only advanced
-        still counts from 1970, so its distance from there is added to the real time."""
+        still counts from 1970, so its distance from there is added to the real time (not inside `clock.frozen()`, where
+        `time.time()` is the clock already)."""
         moved = self.clock.timestamp() if self.clock is not None else 0.0
-        return moved if moved > 1e9 else time.time() + moved
+        frozen = self.clock is not None and self.clock.is_frozen
+        return moved if frozen or moved > 1e9 else time.time() + moved
 
     def add(self, entries: list[dict]) -> None:
         n = len(self.entries)
