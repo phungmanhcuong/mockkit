@@ -418,13 +418,27 @@ class Kit:
             self._moto = None
 
     def table(
-        self, name: str, *items: dict, key: str = "pk", sort: str | None = None, region: str | None = None
+        self,
+        name: str,
+        *items: dict,
+        key: str = "pk",
+        sort: str | None = None,
+        region: str | None = None,
+        stream: bool | str = False,
     ) -> Any:
-        """With moto: create a DynamoDB table holding these items; returns the boto3 Table."""
+        """With moto: create a DynamoDB table holding these items; returns the boto3 Table. `stream=True` turns its
+        stream on for later writes (NEW_AND_OLD_IMAGES; or name another StreamViewType)."""
         self._needs_moto("dynamodb")
         from . import moto_backend
 
-        return moto_backend.table(name, items, key, sort, region)
+        return moto_backend.table(name, items, key, sort, region, stream)
+
+    def stream(self, name: str, *, shards: int = 1, region: str | None = None) -> str:
+        """With moto: create a Kinesis data stream and return its name."""
+        self._needs_moto("kinesis")
+        from . import moto_backend
+
+        return moto_backend.stream(name, shards, region)
 
     def invoke(
         self, handler: Callable[..., Any], event: dict, *, function_name: str | None = None, timeout: float = 3.0

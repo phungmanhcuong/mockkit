@@ -59,7 +59,9 @@ def _kind(value: Any) -> str:
     return "N" if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) else "S"
 
 
-def table(name: str, items: tuple[dict, ...], key: str, sort: str | None, region: str | None) -> Any:
+def table(
+    name: str, items: tuple[dict, ...], key: str, sort: str | None, region: str | None, stream: bool | str = False
+) -> Any:
     import boto3
 
     from .aws import _decimals
@@ -76,7 +78,18 @@ def table(name: str, items: tuple[dict, ...], key: str, sort: str | None, region
         )
         for item in items:
             t.put_item(Item=_decimals(item))
+        if stream:  # after the first items: they were there before the test, so the stream does not have them
+            view = stream if isinstance(stream, str) else "NEW_AND_OLD_IMAGES"
+            t.update(StreamSpecification={"StreamEnabled": True, "StreamViewType": view})
     return t
+
+
+def stream(name: str, shards: int, region: str | None) -> str:
+    import boto3
+
+    with setup():
+        boto3.client("kinesis", region_name=region).create_stream(StreamName=name, ShardCount=shards)
+    return name
 
 
 def queue(name: str, region: str | None) -> str:

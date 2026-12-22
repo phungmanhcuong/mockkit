@@ -24,6 +24,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Generic, ParamSpec, TypeVar, overload
 
@@ -177,6 +178,8 @@ class LambdaContext:
 
 DELIVERIES = ("after", "at_once", "twice", "manual")
 MAX_DELIVERIES = 50  # a flow that sends itself messages for ever
+_STREAMS = ("dynamodb:", "kinesis:")  # delivered by sources.py: in order per shard
+_MORE_SOURCES = ("dynamodb", "kinesis", "schedule", "scheduler")
 
 
 class Story:
@@ -309,9 +312,12 @@ class Story:
         timeout: float | None = None,
         function_name: str | None = None,
         retries: int | None = None,
+        bisect_on_error: bool | None = None,
+        on_failure: str | None = None,
     ) -> None:
         """`handler(event, context)` is run for each message from `source`, as its own step: "pack" (an SQS queue),
-        "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/". See docs/flows.md.
+        "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/", "dynamodb:table", "kinesis:stream",
+        "schedule:name" (see `tick`). See docs/flows.md; docs/event-sources.md has the stream options.
 
         `retries=2` (SNS, EventBridge, S3 sources) calls a failing function up to three times in all, as AWS does for
         an asynchronous invocation; the error counts once the retries are used up. The wait between tries is not
@@ -327,8 +333,34 @@ class Story:
         context with `aws_request_id`, `function_name`, `get_remaining_time_in_millis()` and so on, and
         AWS_LAMBDA_FUNCTION_NAME / AWS_REGION are set while it runs."""
         wanted = source if ":" in source else f"sqs:{source}"
-        if wanted.partition(":")[0] not in ("sqs", "sns", "events", "s3"):
-            raise TypeError(f"story.on({source!r}): use a queue name, sns:..., events:... or s3:...")
+        if wanted.partition(":")[0] not in ("sqs", "sns", "events", "s3", *_MORE_SOURCES):
+            raise TypeError(
+                f"story.on({source!r}): use a queue name, sns:..., events:..., s3:..., dynamodb:..., kinesis:... "
+                "or schedule:..."
+            )
+        if wanted.startswith(_STREAMS):
+            if max_receive_count is not None or dead_letter is not None:
+                raise TypeError(f"story.on({source!r}): a stream has retries and on_failure, not a dead-letter queue")
+            from . import sources
+
+            self._consumers.append(
+                sources.stream_consumer(
+                    self,
+                    wanted,
+                    text,
+                    handler,
+                    batch_size=batch_size,
+                    report_batch_item_failures=report_batch_item_failures,
+                    timeout=timeout,
+                    function_name=function_name,
+                    retries=retries,
+                    bisect_on_error=bisect_on_error,
+                    on_failure=on_failure,
+                )
+            )
+            return
+        if bisect_on_error is not None or on_failure is not None:
+            raise TypeError(f"story.on({source!r}): bisect_on_error and on_failure are for dynamodb: and kinesis:")
         if wanted.startswith("sqs:") and any(c.source == wanted for c in self._consumers):
             raise TypeError(f"story.on({source!r}): a queue gives each message to one consumer; it already has one")
         if retries is not None:
@@ -367,6 +399,16 @@ class Story:
                 function_name=name,
             )
         )
+
+    def tick(self, name: str, *, at: datetime | None = None, input: Any = None) -> None:
+        """The schedule `name` fires once, now by `kit.clock` or at the time `at` (the clock is set to it), and runs
+        the consumers registered with `story.on("schedule:name", ...)` (an EventBridge rule) or `"scheduler:name"`
+        (EventBridge Scheduler). `input` is the constant input of the target."""
+        __tracebackhide__ = True
+        from . import sources
+
+        self.check_results()
+        sources.tick(self, name, at, input)
 
     def dead_letters(self, queue: str) -> list[str]:
         """The bodies of the messages a poller moved to the dead-letter queue `queue`, in order."""
@@ -568,6 +610,10 @@ class Story:
 
     def _consume(self, message: Message, c: Consumer) -> Result[Any]:
         """Run one delivery as its own step."""
+        if c.source.startswith(_STREAMS):
+            from . import sources
+
+            return sources.consume(self, message, c)  # type: ignore[arg-type]  # `on` made it a StreamConsumer
         self._deliveries += 1
         if self._deliveries > MAX_DELIVERIES:
             raise MockError(f"more than {MAX_DELIVERIES} deliveries in one test: does the flow send itself messages?")
