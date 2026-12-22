@@ -16,6 +16,123 @@ All notable changes to this project are documented here. The format follows
 - A `_bulk` stub that answers a different number of items than the request has actions fails the test.
 - A string in a stub's answer must be one of the values the botocore model lists for that field (`"JobStatus": "succeeded"` fails at load and names the allowed ones); `"open_enums": true` in a stub lets a value through that the model lacks. Required output members are not checked.
 - `rds.iam_user()` reads the IAM token: user, lifetime (15 minutes) and shape; `host=` and `port=` also check the endpoint.
+- **Flows**
+  - Flows: a FIFO queue drops a message whose `MessageDeduplicationId` (or body, when no id is given) was sent in
+    the last five minutes of `kit.clock`, as AWS does; `DelaySeconds` on a message to a FIFO queue fails the test.
+    A test that sent the same message twice to a `.fifo` queue and wanted two deliveries gives each its own id, or
+    advances the clock.
+  - Flows with moto: a message a consumer handled is deleted from moto's queue, and the event's `receiptHandle` is
+    moto's. The queue's `DelaySeconds` attribute delays its messages.
+  - Flows: a message the clock never reached fails the test and is named, with how far to advance. The cap of 50
+    counts one chain of messages, or the receives of one message, and no longer all deliveries of the test.
+  - Flows with moto: subscriptions, filter policies, rules and notifications decide who gets a message. A queue's
+    consumer gets what the queue received (also from SNS, EventBridge, S3, and what was there before `story.on`),
+    no longer what the request said. A consumer of a topic, bus or bucket that calls no function gets every
+    message, as before.
+  - Flows with moto: a message to a topic or bus that no subscription or rule accepted fails the test when a
+    consumer waits behind one. `story.dropped("sns:orders")` says that it is meant to be dropped. For S3 it fails
+    only while the consumer has had nothing.
+  - Flows: a `s3:` consumer also gets the events of `CopyObject`, `CompleteMultipartUpload`, `DeleteObject` and
+    `DeleteObjects`, and a `sns:` consumer those of `PublishBatch`. A handler that is for new objects only says
+    `story.on(..., events=["ObjectCreated:*"])`.
+  - S3 events are version 2.7 and have `versionId` in a bucket with versioning. An EventBridge event has the
+    entry's own `Time`.
+  - With moto, `ListObjects` and `ListObjectsV2` return at most 1,000 keys whatever `MaxKeys` says, as S3 does
+    (`limits=False` switches it off).
+  - With moto, a message to a topic without a subscription, or an event no rule of its bus fits, fails the test
+    when a consumer sits behind any other subscription or rule. A handler on a topic, bus or bucket that calls
+    functions, but not this one, fails the test.
+  - `story.on("kinesis:...")` is a source now; it used to be a TypeError.
+- **Limits**
+  - The limits layer has 43 more rules (57): a DynamoDB item over 400 KB, a batch over 25 writes or 100 keys in
+    all tables together, one item twice in a batch or a transaction, an SQS or SNS batch over its total size,
+    empty or with one `Id` twice, EventBridge entries over 1 MB, a Lambda payload over 6 MB (1 MB for `Event`),
+    1,001 keys in `DeleteObjects`, part number 10,001, Kinesis and Textract sizes. They fail at once, without a
+    release of warnings: a test that sends such a request would have failed on AWS. Switch: `"limits": "warn"` or
+    `false` in the mock file, `Kit(limits=...)`, or ini `mockkit_limits` for the whole run. All rules, their
+    source and whether AWS was seen doing it: [limits](docs/limits.md).
+  - Message attributes count toward the size of an SQS or SNS message.
+  - `Error.Message` of a refused request is AWS's text only. mockkit's explanation is in
+    `ResponseMetadata.HTTPHeaders["x-mockkit-limit"]` and in the failure report.
+  - With moto, `MaxKeys`, `MaxParts` and `MaxUploads` over 1,000 give pages of 1,000, as on AWS.
+  - `SendMessage` with `DelaySeconds` to a FIFO queue, and `PutItem` with an empty set, get AWS's error; a
+    `PutEvents` entry whose `Detail` is no JSON object fails with `MalformedDetail` in a stub's answer.
+  - An entry of `SendMessageBatch` with a `DelaySeconds` outside 0 to 900 is in `Failed` of a stub's answer, as on
+    AWS.
+  - `limits` of nested mocks: the innermost one that has a switch decides (before: all had to have the limits on).
+- **Stubs and answers**
+  - A key of a map in a stub's answer must be a value the botocore model lists, as a value already must, and only
+    `{mysql_host}`, `{mysql_port}` and `${name}` count as placeholders, not every text with a brace. Switch:
+    `"open_enums": true` in the stub.
+  - An error stub with no `status` gets the documented one for more codes: S3 `InternalError` 500, `SlowDown` 503,
+    `PreconditionFailed` 412, KMS `KMSInternalException` 500, a `HeadObject` code `"404"` 404,
+    `AccessDeniedException` 403 where the service does not speak AWS JSON. SDK clients now retry those that they
+    retry against AWS. A `status` in the stub wins.
+  - The code sees the error code AWS sends: `AWS.SimpleQueueService.NonExistentQueue` for a stub that says
+    `QueueDoesNotExist`, `DBInstanceNotFound` for `DBInstanceNotFoundFault`. `client.exceptions...` still catches
+    it. A stub may use either name.
+  - A stubbed success has the HTTP status of its operation: 204 for S3 `DeleteObject`, 201 for Lambda
+    `CreateFunction`.
+  - A stub for a Lambda `Invoke` whose `match` says `InvocationType` `Event` or `DryRun` does not load when its
+    response has a `Payload`: AWS never sends one. A function given with `kit.answer` does not run for `DryRun`.
+  - A stub's `region` is compared with the Region the call is signed for: `us-east-1` for Support and Billing from
+    any client. A `region` a global service is not signed for (IAM with `eu-west-1`) is a note at the end of the
+    run.
+  - `kit.expect_no_stub()` counts only calls of the thread that entered it. `any_thread=True` gives the old
+    behaviour.
+  - Stubbed errors on async clients (aiobotocore, aioboto3) go through the client's retry decision, so a call
+    count can rise.
+- **MySQL, Data API, Secrets Manager**
+  - A MySQL server with `"role": "reader"` refuses a write with error 1290, as an Aurora reader does. A stub with
+    an `error` still wins; leave `role` out for a writer.
+  - `SELECT @@name` for a variable mockkit does not know is error 1193, not NULL, and the message asks for a stub;
+    Aurora's own variables exist only with `"flavor": "aurora"`. A stub for the statement wins.
+  - A MySQL `error` stub without `state` gets the SQLSTATE of its number (1062: `23000`), so mysql-connector
+    raises `IntegrityError` where it raised `DatabaseError`. Give `state` to choose another.
+  - `rds.iam_user()` also checks that the token was made for the mock server's address, or for `host=` / `port=`,
+    and the Region (`region=`, or the one in the RDS name).
+  - `rds-data` calls with a `transactionId` that was committed, rolled back, or (when the test has a
+    `BeginTransaction` stub) never begun get `TransactionNotFoundException`. Off with `limits=False`.
+  - A `data_api` stub sends `columnMetadata` only when the request has `includeResultMetadata=True`, as AWS does.
+  - `rds.execute_statement(as_json=True)` and a `data_api` stub asked for JSON have no `columnMetadata`.
+- **HTTP, SigV4, OpenSearch**
+  - With `sigv4_credentials` or `require_sigv4`, a request is refused when its `Authorization` header is not a
+    whole `AWS4-HMAC-SHA256` header, when `host` or an `x-amz-*` header is not signed, when the day in the
+    credential scope is not the day of the request, or (`aoss`, `s3`) when `x-amz-content-sha256` is missing.
+    Presigned URLs are verified too: signature, `X-Amz-Expires` (1 to 604800) and expiry. `require_sigv4` without
+    credentials checks all of this but the access key and the signature. Switch: leave both settings out.
+  - Signatures age with `kit.clock`: after `advance(minutes=16)` one the code kept is refused, one it makes then
+    is fresh (botocore signs at the clock's time while a server that checks signatures runs).
+  - A `sigv4_service` stub no longer matches a header of another kind (`Bearer ...`) that has
+    `Credential=.../aws4_request` in its text.
+  - A `_bulk` stub that gives no `items` (no body, or an object without `items`) gets them computed; before, it
+    answered as written. A stub with `items`, another status or `"errors": true` is untouched. The item count
+    check now also sees a `_bulk` body of one `delete` line.
+- **JSON cases and jobs**
+  - JSON cases: `$json` and `$unordered` in an expected output compare exactly, like the rest of the output;
+    `"partial": true` allows extra keys inside them too. `$json` fails on a value that is not text. In a stub's
+    `match` nothing changes.
+  - JSON cases: `raises` with the type `Exception`, `BaseException` or `object` needs a `match`; a dotted type
+    (`botocore.exceptions.ClientError`) must also come from that module (before, only the last part counted); an
+    `input` that does not fit the function's parameters is reported as an input mistake and never counts as the
+    expected error.
+  - Checks that check nothing are refused when the file loads: an empty `expect` or an empty part of it, an empty
+    `$regex`, an empty `match` in `raises`, `"output": {}` with `partial`, and an `$exists` that is not `true` or
+    `false` (also in `expect` and in `verify(match=...)`; `"false"` used to mean "present").
+  - A key given twice in one object of a cases file, a mock file or a `response_file` is a load error that names
+    the key and its place. JSON readers keep the last one, so a whole `cases` list could vanish.
+  - `mockkit.jobs`: each `execution()` and `textract_job()` answers one start, so two jobs in one test get their
+    own ids. Code that starts more jobs than the test declares fails with "used up": call the function once per
+    job. The execution ARN now follows `state_machine_arn` (give `arn=` for another one), and a `SUCCEEDED`
+    execution always has `output` (`null`).
+- **Conformance**
+  - An entry of `conformance/known-differences.json` names its mode and what mockkit answers instead; it excuses
+    that difference only.
+  - The conformance page compares error texts and names those that are not AWS's; docs/limits.md calls an error
+    text recorded only when the AWS snapshot holds it.
+- **This repository's checks**
+  - With `MOCKKIT_NO_SKIPS=1` (this repository's CI) an xfailed test fails the run, as a skipped one does. Users'
+    projects are not affected.
 
 ### Added
 - Docs: [a Python test with a JSON mock file](docs/python-tests.md), one worked example (`examples/pyjson`) with the
@@ -33,7 +150,7 @@ All notable changes to this project are documented here. The format follows
   with `sigv4_service` match only a request whose Authorization header carries the signature those credentials make
   (canonical request recomputed; access key, 15-minute age and body hash checked too; the failure says which). Without
   credentials only the scope (service, Region) is checked, as before. `require_sigv4="es"` refuses every request that
-  is unsigned or signed for another service or badly (403) and fails the test. Presigned URLs are not verified.
+  is unsigned or signed for another service or badly (403) and fails the test.
 - `story.on(..., retries=2)` for SNS, EventBridge and S3 consumers: a failing function is called up to three times in
   all, as AWS does for an asynchronous invocation (the wait between tries is not simulated).
 - `mockkit.jobs`: `execution(("RUNNING", "SUCCEEDED"), output=...)` for Step Functions and `textract_job("analysis",
@@ -45,7 +162,7 @@ All notable changes to this project are documented here. The format follows
   returns only the `batchItemFailures` it lists (an invalid answer returns all), moves a message to the dead-letter queue
   after `max_receive_count` receives (`story.dead_letters(name)`), fails the test with the receive history when there is
   no dead-letter queue, and passes a context object and the `AWS_LAMBDA_FUNCTION_NAME` / `AWS_REGION` variables. Without
-  these options a consumer behaves as before (one record per call). FIFO group blocking and asynchronous retries are not done.
+  these options a consumer behaves as before (one record per call).
 - `kit.clock`: one clock for a test. It starts at the Unix epoch (event fields stay as they were) and moves only with
   `advance(seconds=..., minutes=..., hours=..., days=...)` or `set(datetime)`. SQS `SentTimestamp`, SNS `Timestamp`,
   EventBridge `time`, S3 `eventTime` and the S3 `sequencer` (rising for every event) read it; a message sent with
@@ -62,6 +179,182 @@ All notable changes to this project are documented here. The format follows
 - Recordings carry a `recorded` header (botocore and mockkit versions, date, Regions); a recording made in one
   account replays in another (account ids in ARNs are compared as scrubbed). `mockkit doctor [PATH]` lists
   recordings by age.
+- **Flows**
+  - The poller's options hold with every `story.delivery`; `"twice"` hands a handled batch over again;
+    `story.deliver` hands over one batch. New in `story.on`: `mode="poller"` / `"direct"`, `visibility_timeout=`,
+    `delay_seconds=`. FIFO: a failed message blocks its group, records carry `SequenceNumber`. The context has
+    `client_context` and `identity`; Lambda's documented environment variables are set; `timeout` is checked
+    against 1,800 seconds and also counts real seconds when given.
+  - Asynchronous consumers: `retry_waits=True` (one and two minutes of `kit.clock`), `dead_letter=`,
+    `on_failure=`, `timeout=`, `function_name=`; `"lambda:name"` as a source for `Invoke` with
+    `InvocationType="Event"`.
+  - `with kit.clock.frozen():` shows the test's clock to the code under test through time-machine or freezegun
+    (not dependencies).
+  - `kit.calls[...].attempt` and `.waited`: the SDK's retries and the backoff it would have slept.
+  - `story.on("sns:orders", ..., function_name="mailer")`: the handler is the function moto's subscription, rule
+    or notification names. moto's own Lambda (docker) is not started.
+  - `mockkit.subscription`, `mockkit.rule`, `mockkit.notification`; `gsi`, `lsi`, `ttl` for `mockkit.table`;
+    `visibility_timeout`, `delay_seconds`, `dead_letter`, `max_receive_count`, `content_based_deduplication` for
+    `mockkit.queue`. The same in a mock file's `resources`.
+  - A poller without `max_receive_count` follows the RedrivePolicy of its queue in moto.
+  - A queue can be named by its ARN in `story.on`.
+  - Events for what starts a function: `mockkit.sources` builds API Gateway REST (1.0) and HTTP API (2.0)
+    requests, function URL and load balancer requests, DynamoDB Streams and Kinesis batches, scheduled rules,
+    EventBridge Scheduler, S3 copy, multipart, post and delete events and `s3:TestEvent`. A test compares each
+    with an AWS sample ([guide](docs/event-sources.md)).
+  - `mockkit.invoke(handler, event)` calls a Lambda handler with a context object. For an HTTP request it checks
+    the answer against the format AWS documents (a dict as `body` is a 502 behind a REST API) and returns
+    `.status`, `.headers`, `.json()`.
+  - `story.on("dynamodb:orders", ...)` gets the stream records of the writes to a moto table (`mockkit.table(...,
+    stream=True)`), and `story.on("kinesis:clicks", ...)` those of `PutRecord` and `PutRecords`. Delivery follows
+    Lambda: in order per shard, a failing batch holds up its shard, `retries`, `bisect_on_error`,
+    `report_batch_item_failures`, `on_failure`.
+  - `story.on("schedule:nightly", ...)` and `story.tick("nightly", at=...)` fire a scheduled function once.
+- **Rough weather**
+  - Rough weather: `pytest --mockkit-weather=rough` does to your code what AWS documents it may do: a message
+    comes twice or out of order, a read after a write is stale, one entry of a batch is not done, a call is
+    throttled once, a receive gets fewer messages, a page is empty. Correct code still passes. A failed test shows
+    the seed, what was done and the command that repeats it (`--mockkit-seed`). One test or file: marker
+    `weather=`, key `weather`; one effect: by its name ([weather](docs/weather.md)).
+  - `Kit(weather=..., seed=...)` and `kit.weather.applied`.
+- **Limits**
+  - `"limits": true | "warn" | false` in a mock file, `Kit(limits="warn")`, ini `mockkit_limits`. The test's own
+    file wins.
+  - With moto, an SNS topic's `MaximumMessageSize` (up to 1 MiB) is the limit of `Publish` and `PublishBatch`.
+  - When code catches a limit error and goes on, the "unused stub" failure names the refused call and the limit.
+  - [AWS limits](docs/limits.md): one table of every limit checked, made from the data file.
+- **Permissions, Region, account**
+  - `"deny": [{"action": "dynamodb:PutItem", "resource": "arn:aws:dynamodb:*:*:table/orders"}]` in a mock file,
+    `Kit(deny=...)`, on the marker, or `mockkit.deny(...)`: such a call gets the service's own access-denied error
+    (code, status and AWS's message, which names the action) before any stub or moto. A rule that can never match
+    does not load; a rule no call hit fails the test. Calls the test makes itself are not refused; `with
+    mockkit.as_role():` asks as the role.
+  - `"policy"`: the role's IAM policy document, or the path of one. What no statement allows is refused and a
+    `Deny` wins. A policy with `Condition`, `Principal` or variables does not load, because mockkit cannot
+    evaluate them. Not a replacement for a deployed test: [permissions](docs/permissions.md).
+  - `region` and `account` on a table, queue or topic in `resources`: a client in another Region or account does
+    not find it.
+- **Stubs and answers**
+  - `"strict_pages": true` on the pages of a listing: page N+1 is answered only for the token page N returned;
+    code that drops the token gets no page and a message that shows it. Token names come from botocore's
+    paginators.
+  - `"complete": true` in a stub, or ini `mockkit_complete_answers`, refuses an answer that leaves out members the
+    botocore model calls required; `"partial": true` lets one stub out.
+  - `kit.expect_no_stub("sqs.SendMessage")` names the operation; nested blocks work.
+  - "mockkit notes" at the end of the pytest run, and `note:` lines in `mockkit check`: an error code the
+    operation does not declare, a recording made with a botocore more than 100 releases or more than one minor
+    version away. No warning is raised.
+  - `--mockkit-strict-age[=DAYS]` fails a test with such a recording, or with one older than DAYS. `mockkit
+    doctor` says which to record again.
+  - The payload of a local function that raises has `stackTrace`, as the Python runtime sends it.
+- **MySQL, Data API, Secrets Manager**
+  - A missing commit is noted: a MySQL connection that ends, or is still open at the end of the test, inside a
+    transaction with writes is listed with its statements under "mockkit notes" at the end of the run.
+    `"mysql_server": {"open_transactions": "fail"}` fails the test, `"ignore"` says nothing. The default becomes
+    `"fail"` in the next minor release. A `*.cases.json` case with `raises` is never reported.
+  - `rds.secret_stub(name, value, pending=..., previous=...)` answers by `VersionStage` and `VersionId`; with
+    `value` alone it is the same plain stub as before.
+  - MySQL session settings are followed: `SET [SESSION] TRANSACTION READ ONLY`, `SET SESSION wait_timeout = 60`,
+    and `SELECT @@name` reads back what `SET SESSION` wrote. A savepoint that is gone is error 1305.
+  - MySQL transactions: the autocommit and in-transaction flags follow the statements; `kit.mysql.committed` and
+    `kit.mysql.rolled_back` list what was saved and undone. Guide: [MySQL](docs/mysql.md).
+  - MySQL failover: `{mysql_reader_host}`, `{mysql_reader_port}`, `{mysql_reader_url}` are a second endpoint with
+    the other role; `kit.mysql.failover()` closes live connections and swaps the roles.
+  - MySQL faults: `{"connect": true, "error": {"code": 1040, ...}, "times": 2}` for the login, `after_rows` for a
+    connection lost in a result set, `kit.mysql.down()`, `kit.mysql.drop_connections()`, and
+    `kit.clock.advance(hours=9)` for `wait_timeout`.
+  - `kit.clock.advance(minutes=16)` expires an RDS IAM token; `kit.clock.elapsed()` is the time the test has
+    moved.
+  - MySQL column types `BLOB`, `BINARY`, `VARBINARY` (base64 text in a mock file) and `... UNSIGNED`.
+  - `rds.paused_then_available(stub, pauses=1)`: `DatabaseResumingException`, then the stub's answer.
+  - A `data_api` stub follows `formatRecordsAs` and `includeResultMetadata` and refuses a result over 1 MiB.
+- **HTTP, SigV4, OpenSearch**
+  - Mock-file keys (also on `Kit`, `HttpMock` and the marker) `"require_sigv4": "es"` and `"sigv4_credentials":
+    {"access_key": ..., "secret_key": ..., "session_token": ...}`.
+  - `osk.bulk_stub()` without an answer: one item per action, in order, with ids, `_version`, `_seq_no` and
+    status; `errors={"id": osk.error(...), 0: ...}` (`"bulk_errors"` in a mock file) makes actions fail, and an
+    entry that fits no action fails the test.
+  - `"opensearch": {"store": true}` (or documents to start with) keeps documents with their sequence numbers: a
+    stale `if_seq_no` gets 409 `version_conflict_engine_exception`; a search on a point in time or scroll that is
+    not open gets 404. Search hits still come from stubs.
+  - `"opensearch": {"serverless": true}` (or `"search"`, `"timeseries"`, `"vectorsearch"`) refuses the APIs
+    OpenSearch Serverless does not have, such as `/_scripts`; the list is
+    `src/mockkit/data/opensearch-serverless.json`, from AWS's page, with the date it was read.
+- **JSON cases and jobs**
+  - `mockkit.jobs`: `textract_job` follows `ClientRequestToken` (same token, same `JobId`; other parameters,
+    `IdempotentParameterMismatchException`), serves pages of the `MaxResults` the code asks for (1,000 blocks at
+    most) and can read the first page again; kinds `"expense"` and `"lending"`; `execution(name=...)`;
+    `StopExecution` for an execution that ends `ABORTED`; `sync_execution()` for `StartSyncExecution` of an
+    Express state machine.
+  - Two stub keys behind it, also for hand-written mock files: `"idempotent": "ClientRequestToken"` and `"paged":
+    {"list": "Blocks", "size": 1000}`.
+  - JSON cases: an `async def` function is awaited.
+  - Docs: what each operator checks in a JSON case, how to check the code of an AWS error, how to say how often a
+    call may happen, long jobs, and where the TestState API fits.
+- **Conformance**
+  - Conformance runs in three modes: with moto, with stubs (only what mockkit decides itself is compared, never
+    the stub's own answer) and as a flow (what a `story.on` consumer is handed).
+    [docs/conformance.md](docs/conformance.md) says for each rule and mode equal, differs, not applicable with the
+    reason, or waiting for AWS; nothing is "unverified" any more.
+  - 19 conformance cases (Lambda `Invoke` and SQS batches, S3 events, EventBridge rules, FIFO groups, message
+    delay, an old receipt handle, an empty DynamoDB page) are written with their set-up and wait to be recorded on
+    AWS.
+  - New AWS snapshots keep the request id of every call and the workflow run that recorded them; a snapshot
+    without them fails. The first 36 have none and are shown as "no request id". How to check one:
+    `conformance/AWS-SETUP.md`.
+- **This repository's checks**
+  - The definition of done is frozen and has a page: [what is frozen, what stops which cheat, how to dispute a
+    check](docs/definition-of-done.md). `CODEOWNERS` covers settings files in any folder, `src/mockkit/data/` and
+    `src/mockkit/schema/`, and is compared with `tools/freeze-list.json`.
+  - A `dod-guard` job, taken from the default branch, fails a pull request that touches a frozen path until a code
+    owner sets the label `dod-change` after the last push. `.github/ruleset-main.json` and
+    `.github/actions-policy-dod-guard.json` are for the owner to import.
+  - CI refuses stray settings files (`conftest.py`, `.coveragerc`, `ruff.toml`, ...), names `pyproject.toml` in
+    every command, and checks from outside pytest that every test ran and passed, that no file has fewer tests
+    than before, and that a test that must fail does fail.
+  - `tools/dodlock.py`: `freeze` and `verify [--run]` for an agent on your machine, with the outcomes done, not
+    done and disputed (`DOD-CHANGE-REQUEST.md`).
+  - `limits.json` is compared with a frozen table and with the errors AWS answered; `pragma`, `type: ignore` and
+    `noqa` in `src/` may become fewer, not more.
+  - Mutation testing also covers `spec.py`, `events.py` and `cases.py` (no score yet), with one score per module.
+  - A weekly workflow opens the botocore update as its own pull request with the services walk and the conformance
+    run in its text.
+  - The proof that a run was real is a job of its own; symbolic links, stub files, package data and unlisted names
+    in the root are refused.
+
+### Fixed
+- **Flows**
+  - The poller: one id listed twice in `batchItemFailures` returns the message once; an answer that is not JSON
+    returns the batch; `ApproximateFirstReceiveTimestamp` stays on a redelivery; `dead_letter=` without
+    `max_receive_count=` is refused at `story.on`.
+  - A flow keeps every message a producer sends from a thread pool.
+  - `receive_message` with `WaitTimeSeconds` on an empty moto queue ends inside `kit.clock.frozen()`, after as
+    many real seconds.
+  - An upload over boto3's multipart threshold (8 MB) reaches the S3 handler, with the right size, once.
+  - In a flow with moto, a disabled EventBridge rule and a rule with only a schedule deliver no event.
+- **Limits**
+  - `BatchWriteItem` (25) and `BatchGetItem` (100) were counted per table; AWS counts all tables together.
+- **Permissions, Region, account**
+  - `--mockkit-record` with an async client (aiobotocore, aioboto3) and a streaming body (S3 `GetObject`, Lambda
+    `Invoke`) raised a `TypeError`. The body is awaited and recorded, and the code can still read it.
+- **Stubs and answers**
+  - Async clients can read a stubbed S3 `Body` and Lambda `Payload` (`await body.read()`, `async with`, `async
+    for`).
+  - `{"$b64": ...}` inside an event-stream chunk was delivered as JSON text; it is bytes now, and refused when it
+    is not base64.
+  - `region` on a stub for IAM, Route 53, CloudFront and other global services never matched.
+- **MySQL, Data API, Secrets Manager**
+  - `rds.data_api_error` takes the status from botocore's model: `DatabaseUnavailableException` is 504 (and is
+    retried), `AccessDeniedException` 403, `DatabaseNotFoundException` 404.
+  - `{mysql_host}` and `{mysql_port}` are filled in inside a secret's JSON text too, as docs/mysql.md showed.
+  - A number that does not fit its column is named at load, not a raw `struct.error`.
+- **HTTP, SigV4, OpenSearch**
+  - SigV4 verification refused good requests: a gzip body (`http_compress=True`), a space in the query sent as `+`
+    (opensearch-py), a `Date` header instead of `x-amz-date`, and S3 uploads with `x-amz-content-sha256:
+    STREAMING-...`.
+- **JSON cases and jobs**
+  - `{"$exists": true}` inside `expect.tables` and `expect.queues` works (it never matched).
+  - `textract_job`: a job whose last status is `IN_PROGRESS` keeps answering it, and carries no blocks.
 
 ### Fixed (docs)
 - opensearch-py retries 502, 503 and 504 by default, not 429. Packets over 16 MB work (tested).
