@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,11 @@ AWS_KEYS = {
     "name",
     "open_enums",
     "region",
+    "complete",
+    "partial",
+    "strict_pages",
+    "idempotent",
+    "paged",
 }
 FAULTS = {"connection_reset", "empty_response"}
 HTTP_KEYS = {
@@ -53,6 +59,7 @@ HTTP_KEYS = {
     "description",
     "lenient",
     "name",
+    "bulk_errors",
 }
 TOP_KEYS = {
     "aws",
@@ -66,6 +73,13 @@ TOP_KEYS = {
     "resources",
     "expect",
     "recorded",
+    "limits",
+    "deny",
+    "policy",
+    "weather",
+    "require_sigv4",
+    "sigv4_credentials",
+    "opensearch",
 }
 
 
@@ -87,11 +101,42 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return out
 
 
+def read_file(path: Path) -> Any:
+    """The JSON in a file somebody wrote. A key given twice in one object is a ValueError that says where: Python keeps
+    the last one, so a whole `cases` list or a `times` would vanish without a word."""
+    twice: list[tuple[dict, str]] = []
+
+    def pairs(items: list[tuple[str, Any]]) -> dict:
+        out = dict(items)
+        if len(out) != len(items):
+            names = [k for k, _ in items]
+            twice.append((out, next(k for i, k in enumerate(names) if k in names[:i])))
+        return out
+
+    doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=pairs)
+    for where, obj in _objects(doc) if twice else ():
+        for bad, key in twice:
+            if obj is bad:
+                raise ValueError(f'the key "{key}" is given twice {f"in {where}" if where else "at the top level"}')
+    return doc
+
+
+def _objects(v: Any, where: str = "") -> Iterator[tuple[str, dict]]:
+    """Every object in a JSON value with its path (`cases[0].output`), outer ones first."""
+    if isinstance(v, dict):
+        yield where, v
+        for k, x in v.items():
+            yield from _objects(x, f"{where}.{k}" if where else k)
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            yield from _objects(x, f"{where}[{i}]")
+
+
 def load(path: str | Path) -> dict:
     """Read one mock file. Every entry gets `_src` (file#section[i]) and `_dir` (for relative paths)."""
     p = Path(path)
     try:
-        doc = json.loads(p.read_text(encoding="utf-8"))
+        doc = read_file(p)
     except (OSError, ValueError) as e:
         raise MockError(f"mock file {p}: {e}") from None
     return prepare_doc(doc, p.name, p.parent)
@@ -114,10 +159,26 @@ def prepare_doc(doc: Any, name: str, base: Path) -> dict:
                 prepare_stub(entry, f"{name}#mysql[{i}]")
             else:
                 prepare(entry, section, f"{name}#{section}[{i}]", base)
+    if "limits" in doc:
+        from .limits import mode
+
+        mode(doc["limits"], name)
+    if doc.keys() & {"deny", "policy"}:
+        from .access import rules
+
+        rules(doc, name, base)
+    if "weather" in doc:
+        from .weather import effects
+
+        effects(doc["weather"], name)
     if "mysql_server" in doc:
         from .mysql import check_server
 
         check_server(doc["mysql_server"], name)
+    if doc.keys() & {"require_sigv4", "sigv4_credentials", "opensearch"}:
+        from .http import check_settings
+
+        check_settings(doc, name)
     return doc
 
 
@@ -129,6 +190,8 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     if "$todo" in e:  # --mockkit-fill marks a call with no answer this way: say that, not "unknown key"
         raise MockError(f"{src}: a `$todo` is left; check the request, then delete the `$todo` line")
     bad = set(e) - allowed
+    if callable(e.get("_choose")):  # a stub from mockkit.rds that picks its answer from the request
+        bad -= {"_choose", "_versions"}
     if bad:
         raise MockError(f"{src}: unknown key(s) {sorted(bad)}; allowed {sorted(allowed)}")
     if section == "http" and "fault" in e and e["fault"] not in FAULTS:
@@ -152,7 +215,7 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     if "response_file" in e:
         rf = "response" if section == "aws" else "json"
         try:
-            loaded = json.loads((base / e["response_file"]).read_text(encoding="utf-8"))
+            loaded = read_file(base / e["response_file"])
         except (OSError, ValueError) as err:
             raise MockError(f"{src}: response_file: {err}") from None
         e[rf] = merge_patch(loaded, e["merge"]) if "merge" in e else loaded
@@ -160,12 +223,17 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         raise MockError(f"{src}: `merge` needs `response_file`")
     if unfinished(e):  # also in what a response_file holds
         raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
+    if "bulk_errors" in e:
+        from .opensearch_state import check_bulk_errors
+
+        check_bulk_errors(e, src)
     if "region" in e and not (isinstance(e["region"], str) and re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]", e["region"])):
         raise MockError(f"{src}: `region` must be a Region name like 'us-east-1', got {e['region']!r}")
-    if "open_enums" in e and not isinstance(e["open_enums"], bool):
-        raise MockError(f"{src}: `open_enums` must be true or false, got {e['open_enums']!r}")
-    if "lenient" in e and not isinstance(e["lenient"], bool):
-        raise MockError(f"{src}: `lenient` must be true or false, got {e['lenient']!r}")
+    for key in ("open_enums", "lenient", "complete", "partial", "strict_pages"):
+        if key in e and not isinstance(e[key], bool):
+            raise MockError(f"{src}: `{key}` must be true or false, got {e[key]!r}")
+    if "complete" in e and "partial" in e:
+        raise MockError(f"{src}: `complete` and `partial` say the opposite of each other; keep one")
     if "name" in e:
         if not isinstance(e["name"], str) or not e["name"].strip():
             raise MockError(f"{src}: `name` must be a non-empty string, got {e['name']!r}")
@@ -176,8 +244,9 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
 
 
 def check_operators(v: Any, src: str, unordered: bool = False) -> None:
-    """Match operators that can be checked before any call: `$unordered` takes a list, and a `$regex` inside it
-    cannot remember named groups (which item pairs with which is not fixed, so the value would be a guess)."""
+    """Operators that can be checked before any call: `$exists` takes true or false, `$regex` a pattern that is not
+    empty, `$unordered` a list; and a `$regex` inside `$unordered` cannot remember named groups (which item pairs with
+    which is not fixed, so the value would be a guess)."""
     if isinstance(v, dict):
         if "$either" in v:
             raise MockError(f"{src}: `$either` is not a match operator (mockkit uses it inside); use `$unordered`")
@@ -197,6 +266,8 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
         if set(v) == {"$regex"}:
             if not isinstance(v["$regex"], str):
                 raise MockError(f"{src}: `$regex` takes text, got {v['$regex']!r}")
+            if not v["$regex"]:
+                raise MockError(f'{src}: an empty `$regex` fits any text; use {{"$exists": true}} for "it is there"')
             try:
                 pattern = re.compile(v["$regex"])
             except (re.error, TypeError) as err:
@@ -219,16 +290,18 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
             check_operators(x, src, unordered)
 
 
-def pairing(expected: list, actual: Any) -> tuple[list[int], list[int]]:
+def pairing(expected: list, actual: Any, fits: Callable[[Any, Any], bool] | None = None) -> tuple[list[int], list[int]]:
     """`$unordered`: pair stub items with request items one to one (bipartite matching, so a matcher item does not
-    take a value a literal item needs). Returns the stub items and request items left without a partner."""
+    take a value a literal item needs). `fits` compares two items (default: a stub's partial `matches`). Returns the
+    stub items and request items left without a partner."""
+    fits = fits or matches
     if not isinstance(actual, list):
         return list(range(len(expected))), []
     owner: dict[int, int] = {}  # request item -> stub item
 
     def place(i: int, seen: set[int]) -> bool:
         for j, a in enumerate(actual):
-            if j not in seen and matches(expected[i], a):
+            if j not in seen and fits(expected[i], a):
                 seen.add(j)
                 if j not in owner or place(owner[j], seen):
                     owner[j] = i

@@ -1,7 +1,9 @@
 """AWS-hosted MySQL: answers shaped like RDS, Aurora, the RDS Data API and Secrets Manager.
 
 Each function returns a plain dict. The `*_stub` functions return AWS stubs (`AwsMock([...])`, or the `aws` list of a
-mock file); mockkit checks them against botocore's own models when they load, so a wrong key fails the test at once.
+mock document); mockkit checks them against botocore's own models when they load, so a wrong key fails the test at
+once. `data_api_twin`, and `secret_stub` with `pending` or `previous`, pick the answer from the request: they hold a
+function, so they are for Python, not for a JSON file.
 The wire protocol itself (a driver connecting to the endpoint) is `mockkit.mysql`."""
 
 from __future__ import annotations
@@ -9,8 +11,12 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
+
+from .mysql import BINARY_TYPES
 
 ACCOUNT, REGION = "123456789012", "ap-southeast-1"
 
@@ -169,12 +175,13 @@ def secret(
     username: str,
     password: str,
     host: str,
-    port: int = 3306,
+    port: int | str = 3306,
     dbname: str | None = None,
     engine: str = "mysql",
     cluster: str | None = None,
 ) -> dict:
-    """The JSON an RDS-managed secret holds (also what a rotation Lambda writes)."""
+    """The JSON an RDS-managed secret holds (also what a rotation Lambda writes). `{mysql_host}` and
+    `{mysql_port}` become the mock server's address, as in every AWS answer."""
     body: dict = {"username": username, "password": password, "engine": engine, "host": host, "port": port}
     if dbname:
         body["dbname"] = dbname
@@ -183,17 +190,46 @@ def secret(
     return body
 
 
-def secret_stub(name: str, value: dict, **match: Any) -> dict:
+def secret_stub(
+    name: str, value: dict, *, pending: dict | None = None, previous: dict | None = None, **match: Any
+) -> dict:
+    """`GetSecretValue` for this secret. `value` is the AWSCURRENT version, which a request that names no version gets;
+    `pending` (AWSPENDING, during a rotation) and `previous` (AWSPREVIOUS) are the others. With one of them, a
+    request may name a `VersionStage`, a `VersionId` or both, which must then be the same version; for a version that is
+    not there the answer is ResourceNotFoundException. With `value` alone every request gets it.
+    Source: docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html"""
     arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:{name}-AbCdEf"
-    response = {"ARN": arn, "Name": name, "VersionId": "mockkit-v1", "SecretString": json.dumps(value),
-                "VersionStages": ["AWSCURRENT"]}  # fmt: skip
-    return stub("secretsmanager", "GetSecretValue", response, SecretId=match.pop("SecretId", name), **match)
+    versions = [
+        {"ARN": arn, "Name": name, "VersionId": f"mockkit-{stage.lower():-<24}", "SecretString": json.dumps(v),
+         "VersionStages": [stage]}
+        for stage, v in (("AWSCURRENT", value), ("AWSPENDING", pending), ("AWSPREVIOUS", previous))
+        if v is not None
+    ]  # fmt: skip
+    out = stub("secretsmanager", "GetSecretValue", versions[0], SecretId=match.pop("SecretId", name), **match)
+    if len(versions) == 1:
+        return out  # plain data, for a JSON file too: it answers whatever version the request names
+    return {**out, "_choose": _secret_version, "_versions": versions}
+
+
+def _secret_version(entry: dict, request: dict) -> dict:
+    version, stage = request.get("VersionId"), request.get("VersionStage")
+    if version is None and stage is None:
+        stage = "AWSCURRENT"
+    for v in entry["_versions"]:
+        if version in (None, v["VersionId"]) and (stage is None or stage in v["VersionStages"]):
+            return {"response": v}
+    named = ", ".join(f"{k} {x}" for k, x in (("VersionId", version), ("VersionStage", stage)) if x is not None)
+    text = (
+        f"Secrets Manager can't find the resource that you asked for. (mockkit: the stub has no version with {named})"
+    )
+    return {"error": error("ResourceNotFoundException", text)}
 
 
 # --- RDS Data API (`rds-data`): Aurora's HTTP endpoint ---------------------------------------------------------
 
 _JDBC = {"TINYINT": -6, "SMALLINT": 5, "INT": 4, "BIGINT": -5, "FLOAT": 7, "DOUBLE": 8, "DECIMAL": 3, "VARCHAR": 12,
-         "TEXT": -1, "DATE": 91, "TIME": 92, "DATETIME": 93, "TIMESTAMP": 93, "JSON": 12}  # fmt: skip
+         "TEXT": -1, "DATE": 91, "TIME": 92, "DATETIME": 93, "TIMESTAMP": 93, "JSON": 12,
+         "BLOB": -4, "BINARY": -2, "VARBINARY": -3}  # fmt: skip
 
 
 def field(value: Any) -> dict:
@@ -245,7 +281,8 @@ def execute_statement(
     table: str = "",
     schema: str = "",
 ) -> dict:
-    """An `ExecuteStatement` answer. `columns`: names or (name, MySQL type); `generated`: new auto-increment ids."""
+    """An `ExecuteStatement` answer. `columns`: names or (name, MySQL type); `generated`: new auto-increment ids.
+    `as_json` is the answer to `formatRecordsAs: JSON`: `formattedRecords`, no `records` and no `columnMetadata`."""
     out: dict = {"numberOfRecordsUpdated": updated}
     if generated:
         out["generatedFields"] = [field(g) for g in generated]
@@ -260,17 +297,22 @@ def execute_statement(
             continue
         sample = next((r[i] for r in rows if r[i] is not None), None)
         kinds.append(_kind_of(sample))
+    if as_json:
+        out["formattedRecords"] = json.dumps([dict(zip(names, r, strict=True)) for r in rows], default=_json_value)
+        return out
     out["columnMetadata"] = [
-        {"name": n, "label": n, "typeName": k, "type": _JDBC.get(k, 12), "nullable": 1, "isSigned": k != "VARCHAR",
+        {"name": n, "label": n, "typeName": k, "type": _JDBC.get(k.removesuffix(" UNSIGNED"), 12), "nullable": 1,
+         "isSigned": k not in ("VARCHAR", *BINARY_TYPES) and not k.endswith(" UNSIGNED"),
          "isAutoIncrement": False, "isCaseSensitive": k in ("VARCHAR", "TEXT"), "isCurrency": False,
          "precision": 0, "scale": 0, "tableName": table, "schemaName": schema, "arrayBaseColumnType": 0}
         for n, k in zip(names, kinds, strict=True)
     ]  # fmt: skip
-    if as_json:
-        out["formattedRecords"] = json.dumps([dict(zip(names, r, strict=True)) for r in rows], default=str)
-    else:
-        out["records"] = [[field(v) for v in r] for r in rows]
+    out["records"] = [[field(v) for v in r] for r in rows]
     return out
+
+
+def _json_value(v: Any) -> str:
+    return blob(v) if isinstance(v, bytes) else str(v)
 
 
 def batch_execute(*generated: list, count: int | None = None) -> dict:
@@ -284,11 +326,61 @@ def begin_transaction(transaction_id: str = "mockkit-tx-1") -> dict:
 
 
 def data_api_error(kind: str, message: str) -> dict:
-    """Data API errors: BadRequestException (SQL and constraint errors), StatementTimeoutException,
-    ForbiddenException, ServiceUnavailableError, InternalServerErrorException, TransactionNotFoundException."""
-    status = {"ForbiddenException": 403, "InternalServerErrorException": 500, "ServiceUnavailableError": 503,
-              "StatementTimeoutException": 400, "TransactionNotFoundException": 404}.get(kind, 400)  # fmt: skip
-    return error(kind, message, status)
+    """A Data API error, with the status botocore's model gives it: DatabaseErrorException and BadRequestException (SQL
+    and constraint errors) 400, ForbiddenException 403, TransactionNotFoundException 404, DatabaseUnavailableException
+    504 (botocore retries it), ServiceUnavailableError 503, InternalServerErrorException 500, ..."""
+    from .aws import service_model
+
+    shape = service_model("rds-data").shape_for_error_code(kind)
+    status = shape.metadata.get("error", {}).get("httpStatusCode", 400) if shape is not None else 400
+    return error(kind, message, int(status))
+
+
+def paused_then_available(then: dict, pauses: int = 1) -> list[dict]:
+    """Stubs for an Aurora Serverless database that was paused: DatabaseResumingException for the first `pauses` calls,
+    then the stub `then` (from `execute_statement_stub`, or `stub("rds-data", "BeginTransaction", ...)`). botocore does
+    not retry this error; the code must."""
+    text = (  # docs.aws.amazon.com/rdsdataservice/latest/APIReference/API_ExecuteStatement.html
+        "A request was cancelled because the Aurora Serverless DB instance was paused. The Data API request "
+        "automatically resumes the DB instance. Wait a few seconds and try again."
+    )
+    asked = {k: then[k] for k in ("service", "operation", "match", "region") if k in then}
+    return [{**asked, "error": data_api_error("DatabaseResumingException", text), "times": pauses}, then]
+
+
+class DataApiTransactions:
+    """Which `transactionId`s are open. An id that was committed or rolled back is gone, and so is one that no
+    BeginTransaction gave out, when the test has a BeginTransaction stub (without one, ids come from the test itself).
+    AWS answers TransactionNotFoundException (404), "The transaction ID wasn't found."
+    (docs.aws.amazon.com/rdsdataservice/latest/APIReference/API_CommitTransaction.html)."""
+
+    def __init__(self) -> None:
+        self._open: dict[str, int] = {}  # how often each id was begun and not finished: a stub may give one id twice
+        self._lock = threading.Lock()
+
+    def refuse(self, service: str, operation: str, request: dict, entries: list[dict]) -> dict | None:
+        tx = request.get("transactionId") if service == "rds-data" else None
+        if not tx:
+            return None
+        with self._lock:
+            count = self._open.get(tx)
+        begins = any(e["service"] == "rds-data" and e["operation"] == "BeginTransaction" for e in entries)
+        if count or (count is None and not begins):
+            return None
+        why = "it was already committed or rolled back" if count == 0 else "no BeginTransaction call returned it"
+        return data_api_error(
+            "TransactionNotFoundException",
+            f"The transaction ID wasn't found. (mockkit: {tx!r} in {operation}: {why}; switch off with limits=False)",
+        )
+
+    def follow(self, service: str, operation: str, request: dict, status: int, answer: dict) -> None:
+        if service != "rds-data" or status >= 300:
+            return
+        with self._lock:
+            if operation == "BeginTransaction" and answer.get("transactionId"):
+                self._open[answer["transactionId"]] = self._open.get(answer["transactionId"], 0) + 1
+            elif operation in ("CommitTransaction", "RollbackTransaction"):
+                self._open[request["transactionId"]] = max(self._open.get(request["transactionId"], 1) - 1, 0)
 
 
 def execute_statement_stub(
@@ -317,15 +409,18 @@ IAM_TOKEN_LIFETIME = 900  # seconds; the token's own X-Amz-Expires says the same
 CLOCK_SKEW = 300  # a token dated this far ahead is refused
 
 
-def iam_user(extra: dict | None = None, *, host: str | None = None, port: int | None = None) -> dict:
+def iam_user(
+    extra: dict | None = None, *, host: str | None = None, port: int | None = None, region: str | None = None
+) -> dict:
     """A `mysql_server.users` entry for a user that logs in with an RDS IAM token (needs TLS, as on RDS). The token is
-    read: it must be made for this user, be at most 15 minutes old and have the shape `generate_db_auth_token` gives;
-    with `host` / `port` it must also be made for that endpoint (the name given to `generate_db_auth_token`)."""
-    want = {k: v for k, v in {"host": host, "port": port}.items() if v is not None}
+    read: it must be made for this user and for this server's address, be at most 15 minutes old (`kit.clock.advance`
+    makes it older) and have the shape `generate_db_auth_token` gives. `host` / `port` name another endpoint, when the
+    code makes its token for the RDS name. The Region it is signed for must be `region`, or the one in the RDS name."""
+    want = {k: v for k, v in {"host": host, "port": port, "region": region}.items() if v is not None}
     return {"password": {"$iam_token": want}, "plugin": "mysql_clear_password", **(extra or {})}
 
 
-def iam_token_problem(token: str, user: str, want: dict, now: float | None = None) -> str | None:
+def iam_token_problem(token: str, user: str, want: dict, now: float | tuple[float, ...] | None = None) -> str | None:
     """Why this is not a valid RDS IAM token for `user` (None: valid). Shape read from `aws rds generate-db-auth-token`:
     `host:port/?Action=connect&DBUser=...&X-Amz-Date=...&X-Amz-Expires=900&...&X-Amz-Signature=<64 hex>`. The signature
     is checked for its form only: mockkit holds no credentials to recompute it."""
@@ -346,12 +441,18 @@ def iam_token_problem(token: str, user: str, want: dict, now: float | None = Non
         return f"the token is for host {host!r}, not {want['host']!r}"
     if "port" in want and port != str(want["port"]):
         return f"the token is for port {port}, not {want['port']}"
+    scope = q.get("X-Amz-Credential", "").split("/")  # key/date/region/rds-db/aws4_request
+    named = re.search(r"\.([a-z0-9-]+)\.rds\.amazonaws\.com(\.cn)?$", host)
+    region = want.get("region") or (named.group(1) if named and len(scope) == 5 else None)
+    if region and (len(scope) != 5 or scope[2:4] != [region, "rds-db"]):
+        return f"the token is signed for {'/'.join(scope[2:4]) or 'no Region'}, not {region}/rds-db"
     try:
         made = datetime.strptime(q["X-Amz-Date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
         lifetime = int(q.get("X-Amz-Expires", IAM_TOKEN_LIFETIME))
     except (KeyError, ValueError):
         return "the token has no readable X-Amz-Date / X-Amz-Expires"
-    age = (time.time() if now is None else now) - made
+    nows = now if isinstance(now, tuple) else (time.time() if now is None else now,)
+    age = min((n - made for n in nows), key=abs)  # several: see Clock.moments
     if age > min(lifetime, IAM_TOKEN_LIFETIME):
         return f"the token expired ({int(age)} s old; it lives {IAM_TOKEN_LIFETIME} s)"
     if age < -CLOCK_SKEW:
@@ -361,10 +462,13 @@ def iam_token_problem(token: str, user: str, want: dict, now: float | None = Non
 
 # --- one stub for the driver and for the Data API ------------------------------------------------------------------
 
+RESPONSE_LIMIT = 1024 * 1024  # docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/data-api.limitations.html
+
 
 def data_api_twin(entry: dict) -> dict:
     """The `rds-data` `ExecuteStatement` stub for a `mysql` stub with `"data_api": true`: the same statement, the same
-    rows, in the Data API's shape. `match.params` that is an object (`{"id": 7}`) becomes the named `parameters`."""
+    rows, in the Data API's shape. `match.params` that is an object (`{"id": 7}`) becomes the named `parameters`.
+    `formatRecordsAs` and `includeResultMetadata` in the request are followed; a result over 1 MiB is refused."""
     from .mysql import Result
 
     sql_match: Any = entry["sql"] if "sql" in entry else {"$regex": entry["sql_regex"]}
@@ -378,23 +482,29 @@ def data_api_twin(entry: dict) -> dict:
         out["error"] = data_api_error("BadRequestException", e.get("message", "mockkit error"))
     else:
         r = Result(entry)
-        names: list[str | tuple[str, str]] = [(n, _KIND_NAMES.get(c, "VARCHAR")) for n, c in r.columns]
-        out["response"] = execute_statement(
-            names if r.columns else None,
-            r.rows,
-            updated=r.affected,
-            generated=[r.last_id] if r.last_id else None,
-        )
+        columns: list[str | tuple[str, str]] = [(c.name, c.kind) for c in r.columns]
+        size = sum(map(len, r.text_rows()))
+
+        def answer(as_json: bool = False) -> dict:
+            generated = [r.last_id] if r.last_id else None
+            return execute_statement(columns or None, r.rows, updated=r.affected, generated=generated, as_json=as_json)
+
+        out["response"] = answer()
+        out["_choose"] = _twin_answer(answer, size)
     for key in ("times", "name"):
         if key in entry:
             out[key] = entry[key] if key == "times" else f"{entry[key]}#data_api"
     return out
 
 
-def _kind_names() -> dict[int, str]:
-    from .mysql import TYPES
+def _twin_answer(answer: Callable[[bool], dict], size: int) -> Callable[[dict, dict], dict]:
+    def choose(_: dict, request: dict) -> dict:
+        if size > RESPONSE_LIMIT:
+            text = f"The size was too large. (mockkit: {size} bytes; the Data API returns at most 1 MiB)"
+            return {"error": data_api_error("UnsupportedResultException", text)}
+        body = answer(request.get("formatRecordsAs") == "JSON")
+        if request.get("includeResultMetadata") is not True:
+            body.pop("columnMetadata", None)
+        return {"response": body}
 
-    return {code: name for name, code in reversed(list(TYPES.items()))}
-
-
-_KIND_NAMES = _kind_names()
+    return choose

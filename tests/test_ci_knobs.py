@@ -24,6 +24,11 @@ def test_an_xfail_that_passes_fails_the_run():
     assert run("tests/canaries/canary_xpass.py") != 0
 
 
+def test_an_xfail_that_never_runs_is_a_failure_when_ci_says_so():
+    assert run("tests/canaries/canary_xfail_norun.py") == 0
+    assert run("tests/canaries/canary_xfail_norun.py", MOCKKIT_NO_SKIPS="1") != 0
+
+
 def test_ci_runs_pytest_with_the_options_of_pyproject_and_no_skips():
     text = (ROOT / ".github" / "workflows" / "tests.yml").read_text()
     assert "pytest -q -c pyproject.toml" in text and "MOCKKIT_NO_SKIPS" in text

@@ -1,18 +1,20 @@
 [
  {
   "service": "dynamodb",
-  "operation": "BatchWriteItem",
+  "operation": "BatchExecuteStatement",
   "rule": "count",
-  "path": "RequestItems.*",
+  "path": "Statements",
   "max": 25,
+  "says": "25 statements",
   "error": {
    "code": "ValidationException",
    "status": 400,
-   "message": "1 validation error detected: Value at 'RequestItems.{key}.member' failed to satisfy constraint: Member must have length less than or equal to 25"
+   "message": "1 validation error detected: Value at 'statements' failed to satisfy constraint: Member must have length less than or equal to 25"
   },
-  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
-  "checked": "2026-12-20",
-  "verified_on_aws": "conformance/snapshots/aws/dynamodb.batch-write.max-25.json"
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchExecuteStatement.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
  },
  {
   "service": "dynamodb",
@@ -27,22 +29,145 @@
   },
   "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html",
   "checked": "2026-12-20",
-  "verified_on_aws": "conformance/snapshots/aws/dynamodb.batch-get.max-100.json"
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.batch-get.max-100.json",
+  "says": "100 keys for one table"
  },
  {
   "service": "dynamodb",
-  "operation": "TransactWriteItems",
-  "rule": "count",
-  "path": "TransactItems",
+  "operation": "BatchGetItem",
+  "rule": "sum_count",
+  "path": "RequestItems.*.Keys",
   "max": 100,
+  "says": "100 keys in one call, all tables together",
   "error": {
    "code": "ValidationException",
    "status": 400,
-   "message": "1 validation error detected: Value at 'TransactItems' failed to satisfy constraint: Member must have length less than or equal to 100"
+   "message": "Too many items requested for the BatchGetItem call"
   },
-  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html"
+ },
+ {
+  "service": "dynamodb",
+  "operation": "BatchGetItem",
+  "rule": "copies",
+  "path": "RequestItems.*.Keys",
+  "unit": "item",
+  "max": 1,
+  "says": "each key once",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "Provided list of item keys contains duplicates"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "dynamodb",
+  "operation": "BatchWriteItem",
+  "rule": "count",
+  "path": "RequestItems.*",
+  "max": 25,
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: Value at 'RequestItems.{key}.member' failed to satisfy constraint: Member must have length less than or equal to 25"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
   "checked": "2026-12-20",
-  "verified_on_aws": "conformance/snapshots/aws/dynamodb.transact-write.max-100.json"
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.batch-write.max-25.json",
+  "says": "25 requests for one table"
+ },
+ {
+  "service": "dynamodb",
+  "operation": "BatchWriteItem",
+  "rule": "sum_count",
+  "path": "RequestItems.*",
+  "max": 25,
+  "says": "25 requests in one call, all tables together",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "Too many items requested for the BatchWriteItem call"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "dynamodb",
+  "operation": "BatchWriteItem",
+  "rule": "copies",
+  "path": "RequestItems.*",
+  "unit": "item",
+  "max": 1,
+  "says": "one request for one item",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "Provided list of item keys contains duplicates"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.batch-write.duplicate-key.json"
+ },
+ {
+  "service": "dynamodb",
+  "operation": "BatchWriteItem",
+  "rule": "bytes",
+  "path": "RequestItems.*.[].PutRequest.Item",
+  "unit": "item",
+  "max": 409600,
+  "says": "400 KB (409,600 bytes) for an item, names and values",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "Item size has exceeded the maximum allowed size"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "dynamodb",
+  "operation": "PutItem",
+  "rule": "bytes",
+  "path": "Item",
+  "unit": "item",
+  "max": 409600,
+  "says": "400 KB (409,600 bytes) for an item, names and values",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "Item size has exceeded the maximum allowed size"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.item.max-400kb.json"
+ },
+ {
+  "service": "dynamodb",
+  "operation": "PutItem",
+  "rule": "empty",
+  "path": "Item",
+  "unit": "item",
+  "max": 0,
+  "says": "no empty set",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: One or more parameter values were invalid: An {key} set  may not be empty"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_PutItem.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.empty-set.refused.json"
  },
  {
   "service": "dynamodb",
@@ -57,52 +182,83 @@
   },
   "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactGetItems.html",
   "checked": "2026-12-20",
-  "verified_on_aws": null
+  "verified_on_aws": null,
+  "says": "100 actions"
  },
  {
-  "service": "sqs",
-  "operation": "SendMessage",
+  "service": "dynamodb",
+  "operation": "TransactWriteItems",
+  "rule": "count",
+  "path": "TransactItems",
+  "max": 100,
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: Value at 'TransactItems' failed to satisfy constraint: Member must have length less than or equal to 100"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.transact-write.max-100.json",
+  "says": "100 actions"
+ },
+ {
+  "service": "dynamodb",
+  "operation": "TransactWriteItems",
+  "rule": "copies",
+  "path": "TransactItems",
+  "unit": "item",
+  "max": 1,
+  "says": "one action for one item",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "Transaction request cannot include multiple operations on one item"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://repost.aws/knowledge-center/dynamodb-transactwriteitems"
+ },
+ {
+  "service": "dynamodb",
+  "operation": "TransactWriteItems",
+  "rule": "sum_bytes",
+  "path": "TransactItems.[].*.Item",
+  "paths": [
+   "TransactItems.[].*.Item",
+   "TransactItems.[].*.Key",
+   "TransactItems.[].*.ExpressionAttributeValues"
+  ],
+  "unit": "item",
+  "max": 4194304,
+  "says": "4 MB (4,194,304 bytes) in one call; counted here: items, keys and expression values",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "The total size of the transaction request cannot exceed 4 MB"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "dynamodb",
+  "operation": "UpdateItem",
   "rule": "bytes",
-  "path": "MessageBody",
-  "max": 1048576,
+  "path": "UpdateExpression",
+  "unit": "update",
+  "max": 409600,
+  "says": "400 KB (409,600 bytes) for an item; counted here: its key and the values the expression sets",
   "error": {
-   "code": "InvalidParameterValue",
+   "code": "ValidationException",
    "status": 400,
-   "message": "One or more parameters are invalid. Reason: Message must be shorter than 1048576 bytes."
+   "message": "Item size to update has exceeded the maximum allowed size"
   },
-  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html",
-  "checked": "2026-12-20",
-  "verified_on_aws": "conformance/snapshots/aws/sqs.message.max-bytes.json"
- },
- {
-  "service": "sqs",
-  "operation": "SendMessageBatch",
-  "rule": "count",
-  "path": "Entries",
-  "max": 10,
-  "error": {
-   "code": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
-   "status": 400,
-   "message": "Maximum number of entries per request are 10. You have sent {n}."
-  },
-  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessageBatch.html",
-  "checked": "2026-12-20",
-  "verified_on_aws": "conformance/snapshots/aws/sqs.batch.max-entries.json"
- },
- {
-  "service": "sqs",
-  "operation": "DeleteMessageBatch",
-  "rule": "count",
-  "path": "Entries",
-  "max": 10,
-  "error": {
-   "code": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
-   "status": 400,
-   "message": "Maximum number of entries per request are 10. You have sent {n}."
-  },
-  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessageBatch.html",
-  "checked": "2026-12-20",
-  "verified_on_aws": null
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Constraints.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html"
  },
  {
   "service": "sqs",
@@ -117,7 +273,92 @@
   },
   "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ChangeMessageVisibilityBatch.html",
   "checked": "2026-12-20",
-  "verified_on_aws": null
+  "verified_on_aws": null,
+  "says": "10 entries"
+ },
+ {
+  "service": "sqs",
+  "operation": "ChangeMessageVisibilityBatch",
+  "rule": "empty",
+  "path": "Entries",
+  "max": 0,
+  "says": "at least one entry",
+  "error": {
+   "code": "AWS.SimpleQueueService.EmptyBatchRequest",
+   "status": 400,
+   "message": "There should be at least one ChangeMessageVisibilityBatchRequestEntry in the request."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ChangeMessageVisibilityBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "sqs",
+  "operation": "ChangeMessageVisibilityBatch",
+  "rule": "copies",
+  "path": "Entries.[].Id",
+  "max": 1,
+  "says": "each `Id` once",
+  "error": {
+   "code": "AWS.SimpleQueueService.BatchEntryIdsNotDistinct",
+   "status": 400,
+   "message": "Id {key} repeated."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ChangeMessageVisibilityBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "sqs",
+  "operation": "DeleteMessageBatch",
+  "rule": "count",
+  "path": "Entries",
+  "max": 10,
+  "error": {
+   "code": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
+   "status": 400,
+   "message": "Maximum number of entries per request are 10. You have sent {n}."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessageBatch.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": null,
+  "says": "10 entries"
+ },
+ {
+  "service": "sqs",
+  "operation": "DeleteMessageBatch",
+  "rule": "empty",
+  "path": "Entries",
+  "max": 0,
+  "says": "at least one entry",
+  "error": {
+   "code": "AWS.SimpleQueueService.EmptyBatchRequest",
+   "status": 400,
+   "message": "There should be at least one DeleteMessageBatchRequestEntry in the request."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessageBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "sqs",
+  "operation": "DeleteMessageBatch",
+  "rule": "copies",
+  "path": "Entries.[].Id",
+  "max": 1,
+  "says": "each `Id` once",
+  "error": {
+   "code": "AWS.SimpleQueueService.BatchEntryIdsNotDistinct",
+   "status": 400,
+   "message": "Id {key} repeated."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessageBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
  },
  {
   "service": "sqs",
@@ -133,7 +374,8 @@
   "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html",
   "checked": "2026-12-20",
   "verified_on_aws": "conformance/snapshots/aws/sqs.receive.max-number.json",
-  "min": 1
+  "min": 1,
+  "says": "`MaxNumberOfMessages` 1 to 10"
  },
  {
   "service": "sqs",
@@ -149,7 +391,31 @@
   "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html",
   "checked": "2026-12-20",
   "verified_on_aws": "conformance/snapshots/aws/sqs.receive.wait-max-20.json",
-  "min": 0
+  "min": 0,
+  "says": "`WaitTimeSeconds` 0 to 20"
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessage",
+  "rule": "sum_bytes",
+  "path": "MessageBody",
+  "max": 1048576,
+  "error": {
+   "code": "InvalidParameterValue",
+   "status": 400,
+   "message": "One or more parameters are invalid. Reason: Message must be shorter than 1048576 bytes."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/sqs.message.max-bytes.json",
+  "says": "1,048,576 bytes, body and message attributes together",
+  "paths": [
+   "MessageBody",
+   "MessageAttributes.@names",
+   "MessageAttributes.*.DataType",
+   "MessageAttributes.*.StringValue",
+   "MessageAttributes.*.BinaryValue"
+  ]
  },
  {
   "service": "sqs",
@@ -165,12 +431,147 @@
   "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html",
   "checked": "2026-12-20",
   "verified_on_aws": "conformance/snapshots/aws/sqs.delay.max-900.json",
-  "min": 0
+  "min": 0,
+  "says": "`DelaySeconds` 0 to 900"
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessage",
+  "rule": "range",
+  "when": {
+   "QueueUrl": [
+    "*.fifo"
+   ]
+  },
+  "path": "DelaySeconds",
+  "min": 0,
+  "max": 0,
+  "says": "no `DelaySeconds` for a FIFO queue (the queue has it)",
+  "error": {
+   "code": "InvalidParameterValue",
+   "status": 400,
+   "message": "Value {value} for parameter DelaySeconds is invalid. Reason: The request include parameter that is not valid for this queue type."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.snapshot.json"
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessage",
+  "rule": "count",
+  "path": "MessageAttributes",
+  "max": 100,
+  "says": "100 message attributes (10 until December 2026)",
+  "error": {
+   "code": "InvalidParameterValue",
+   "status": 400,
+   "message": "Number of message attributes [{n}] exceeds the allowed maximum [100]."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessageBatch",
+  "rule": "count",
+  "path": "Entries",
+  "max": 10,
+  "error": {
+   "code": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
+   "status": 400,
+   "message": "Maximum number of entries per request are 10. You have sent {n}."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessageBatch.html",
+  "checked": "2026-12-20",
+  "verified_on_aws": "conformance/snapshots/aws/sqs.batch.max-entries.json",
+  "says": "10 entries"
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessageBatch",
+  "rule": "sum_bytes",
+  "path": "Entries.[].MessageBody",
+  "paths": [
+   "Entries.[].MessageBody",
+   "Entries.[].MessageAttributes.@names",
+   "Entries.[].MessageAttributes.*.DataType",
+   "Entries.[].MessageAttributes.*.StringValue",
+   "Entries.[].MessageAttributes.*.BinaryValue"
+  ],
+  "max": 1048576,
+  "says": "1,048,576 bytes for all entries together, bodies and message attributes",
+  "error": {
+   "code": "AWS.SimpleQueueService.BatchRequestTooLong",
+   "status": 400,
+   "message": "Batch requests cannot be longer than 1048576 bytes. You have sent {n} bytes."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessageBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.snapshot.json"
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessageBatch",
+  "rule": "empty",
+  "path": "Entries",
+  "max": 0,
+  "says": "at least one entry",
+  "error": {
+   "code": "AWS.SimpleQueueService.EmptyBatchRequest",
+   "status": 400,
+   "message": "There should be at least one SendMessageBatchRequestEntry in the request."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessageBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessageBatch",
+  "rule": "copies",
+  "path": "Entries.[].Id",
+  "max": 1,
+  "says": "each `Id` once",
+  "error": {
+   "code": "AWS.SimpleQueueService.BatchEntryIdsNotDistinct",
+   "status": 400,
+   "message": "Id {key} repeated."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessageBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessageBatch",
+  "rule": "range",
+  "effect": "entry",
+  "path": "Entries.[]",
+  "field": "DelaySeconds",
+  "min": 0,
+  "max": 900,
+  "says": "`DelaySeconds` 0 to 900 in an entry",
+  "error": {
+   "code": "InvalidParameterValue",
+   "status": 200,
+   "message": "Value {value} for parameter DelaySeconds is invalid. Reason: DelaySeconds must be >= 0 and <= 900."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessageBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/getmoto/moto/issues/5372"
  },
  {
   "service": "sns",
   "operation": "Publish",
-  "rule": "bytes",
+  "rule": "sum_bytes",
   "path": "Message",
   "max": 262144,
   "error": {
@@ -180,7 +581,19 @@
   },
   "source": "https://docs.aws.amazon.com/sns/latest/api/API_Publish.html",
   "checked": "2026-12-20",
-  "verified_on_aws": "conformance/snapshots/aws/sns.publish.max-bytes.json"
+  "verified_on_aws": "conformance/snapshots/aws/sns.publish.max-bytes.json",
+  "says": "{max} bytes, body and message attributes together (a topic's `MaximumMessageSize` changes it)",
+  "paths": [
+   "Message",
+   "MessageAttributes.@names",
+   "MessageAttributes.*.DataType",
+   "MessageAttributes.*.StringValue",
+   "MessageAttributes.*.BinaryValue"
+  ],
+  "raised_by": [
+   "TopicArn",
+   "TargetArn"
+  ]
  },
  {
   "service": "sns",
@@ -195,7 +608,69 @@
   },
   "source": "https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html",
   "checked": "2026-12-20",
-  "verified_on_aws": "conformance/snapshots/aws/sns.publish-batch.max-10.json"
+  "verified_on_aws": "conformance/snapshots/aws/sns.publish-batch.max-10.json",
+  "says": "10 entries"
+ },
+ {
+  "service": "sns",
+  "operation": "PublishBatch",
+  "rule": "sum_bytes",
+  "path": "PublishBatchRequestEntries.[].Message",
+  "paths": [
+   "PublishBatchRequestEntries.[].Message",
+   "PublishBatchRequestEntries.[].MessageAttributes.@names",
+   "PublishBatchRequestEntries.[].MessageAttributes.*.DataType",
+   "PublishBatchRequestEntries.[].MessageAttributes.*.StringValue",
+   "PublishBatchRequestEntries.[].MessageAttributes.*.BinaryValue"
+  ],
+  "max": 262144,
+  "raised_by": [
+   "TopicArn"
+  ],
+  "says": "{max} bytes for all entries together, bodies and message attributes (a topic's `MaximumMessageSize` changes it)",
+  "error": {
+   "code": "BatchRequestTooLong",
+   "status": 400,
+   "message": "The length of all the messages put together is more than the limit."
+  },
+  "source": "https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/sns/test_sns.snapshot.json"
+ },
+ {
+  "service": "sns",
+  "operation": "PublishBatch",
+  "rule": "empty",
+  "path": "PublishBatchRequestEntries",
+  "max": 0,
+  "says": "at least one entry",
+  "error": {
+   "code": "EmptyBatchRequest",
+   "status": 400,
+   "message": "The batch request doesn't contain any entries."
+  },
+  "source": "https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html"
+ },
+ {
+  "service": "sns",
+  "operation": "PublishBatch",
+  "rule": "copies",
+  "path": "PublishBatchRequestEntries.[].Id",
+  "max": 1,
+  "says": "each `Id` once",
+  "error": {
+   "code": "BatchEntryIdsNotDistinct",
+   "status": 400,
+   "message": "Two or more batch entries in the request have the same Id."
+  },
+  "source": "https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/sns/test_sns.snapshot.json"
  },
  {
   "service": "events",
@@ -210,6 +685,335 @@
   },
   "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html",
   "checked": "2026-12-20",
-  "verified_on_aws": "conformance/snapshots/aws/events.put-events.max-10.json"
+  "verified_on_aws": "conformance/snapshots/aws/events.put-events.max-10.json",
+  "says": "10 entries",
+  "message_verified": false
+ },
+ {
+  "service": "events",
+  "operation": "PutEvents",
+  "rule": "sum_bytes",
+  "path": "Entries.[].Source",
+  "paths": [
+   "Entries.[].Source",
+   "Entries.[].DetailType",
+   "Entries.[].Detail",
+   "Entries.[].Resources.[]"
+  ],
+  "fixed": {
+   "Entries.[].Time": 14
+  },
+  "max": 1048576,
+  "says": "1 MB (1,048,576 bytes) for all entries together: source, detail type, detail, resources and 14 for a time",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "Total size of the entries in the request is over the limit."
+  },
+  "source": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-putevents.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/events/test_events.snapshot.json"
+ },
+ {
+  "service": "events",
+  "operation": "PutEvents",
+  "rule": "json",
+  "effect": "entry",
+  "path": "Entries.[]",
+  "field": "Detail",
+  "max": 0,
+  "says": "`Detail` a JSON object",
+  "error": {
+   "code": "MalformedDetail",
+   "status": 200,
+   "message": "Detail is malformed."
+  },
+  "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEventsResultEntry.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": "conformance/snapshots/aws/events.put-events.malformed-detail.json",
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/events/test_events.snapshot.json"
+ },
+ {
+  "service": "kinesis",
+  "operation": "PutRecords",
+  "rule": "count",
+  "path": "Records",
+  "max": 500,
+  "says": "500 records",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: Value at 'records' failed to satisfy constraint: Member must have length less than or equal to 500"
+  },
+  "source": "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "kinesis",
+  "operation": "PutRecords",
+  "rule": "sum_bytes",
+  "path": "Records.[].Data",
+  "paths": [
+   "Records.[].Data",
+   "Records.[].PartitionKey"
+  ],
+  "max": 10485760,
+  "says": "10 MiB (10,485,760 bytes) for all records, data and partition keys",
+  "error": {
+   "code": "InvalidArgumentException",
+   "status": 400,
+   "message": "Records size exceeds 10 MB limit"
+  },
+  "source": "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "lambda",
+  "operation": "Invoke",
+  "rule": "bytes",
+  "when": {
+   "InvocationType": [
+    null,
+    "RequestResponse"
+   ]
+  },
+  "path": "Payload",
+  "max": 6291456,
+  "says": "6 MB (6,291,456 bytes) for a synchronous call",
+  "error": {
+   "code": "RequestTooLargeException",
+   "status": 413,
+   "message": "Request must be smaller than 6291456 bytes for the InvokeFunction operation"
+  },
+  "source": "https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/aws/aws-sdk-go/issues/3080"
+ },
+ {
+  "service": "lambda",
+  "operation": "Invoke",
+  "rule": "bytes",
+  "when": {
+   "InvocationType": [
+    "Event"
+   ]
+  },
+  "path": "Payload",
+  "max": 1048576,
+  "says": "1 MB (1,048,576 bytes) for an asynchronous call (`Event`)",
+  "error": {
+   "code": "RequestTooLargeException",
+   "status": 413,
+   "message": "Request must be smaller than 1048576 bytes for the InvokeFunction operation"
+  },
+  "source": "https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_verified": false
+ },
+ {
+  "service": "s3",
+  "operation": "CompleteMultipartUpload",
+  "rule": "range",
+  "path": "MultipartUpload.Parts.[].PartNumber",
+  "min": 1,
+  "max": 10000,
+  "says": "part numbers 1 to 10,000, so 10,000 parts",
+  "error": {
+   "code": "InvalidArgument",
+   "status": 400,
+   "message": "Part number must be an integer between 1 and 10000, inclusive"
+  },
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/qfacts.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/s3/test_s3.snapshot.json"
+ },
+ {
+  "service": "s3",
+  "operation": "DeleteObjects",
+  "rule": "count",
+  "path": "Delete.Objects",
+  "max": 1000,
+  "says": "1,000 keys",
+  "error": {
+   "code": "MalformedXML",
+   "status": 400,
+   "message": "The XML you provided was not well-formed or did not validate against our published schema"
+  },
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html"
+ },
+ {
+  "service": "s3",
+  "operation": "ListMultipartUploads",
+  "rule": "range",
+  "effect": "cap",
+  "path": "MaxUploads",
+  "max": 1000,
+  "says": "1,000 uploads in one answer, also when `MaxUploads` is higher",
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null
+ },
+ {
+  "service": "s3",
+  "operation": "ListObjectVersions",
+  "rule": "range",
+  "effect": "cap",
+  "path": "MaxKeys",
+  "max": 1000,
+  "says": "1,000 keys in one answer, also when `MaxKeys` is higher",
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null
+ },
+ {
+  "service": "s3",
+  "operation": "ListObjects",
+  "rule": "range",
+  "effect": "cap",
+  "path": "MaxKeys",
+  "max": 1000,
+  "says": "1,000 keys in one answer, also when `MaxKeys` is higher",
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjects.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null
+ },
+ {
+  "service": "s3",
+  "operation": "ListObjectsV2",
+  "rule": "range",
+  "effect": "cap",
+  "path": "MaxKeys",
+  "max": 1000,
+  "says": "1,000 keys in one answer, also when `MaxKeys` is higher",
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null
+ },
+ {
+  "service": "s3",
+  "operation": "ListParts",
+  "rule": "range",
+  "effect": "cap",
+  "path": "MaxParts",
+  "max": 1000,
+  "says": "1,000 parts in one answer, also when `MaxParts` is higher",
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListParts.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null
+ },
+ {
+  "service": "s3",
+  "operation": "UploadPart",
+  "rule": "range",
+  "path": "PartNumber",
+  "min": 1,
+  "max": 10000,
+  "says": "part number 1 to 10,000",
+  "error": {
+   "code": "InvalidArgument",
+   "status": 400,
+   "message": "Part number must be an integer between 1 and 10000, inclusive"
+  },
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/s3/test_s3.snapshot.json"
+ },
+ {
+  "service": "s3",
+  "operation": "UploadPartCopy",
+  "rule": "range",
+  "path": "PartNumber",
+  "min": 1,
+  "max": 10000,
+  "says": "part number 1 to 10,000",
+  "error": {
+   "code": "InvalidArgument",
+   "status": 400,
+   "message": "Part number must be an integer between 1 and 10000, inclusive"
+  },
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/s3/test_s3.snapshot.json"
+ },
+ {
+  "service": "textract",
+  "operation": "AnalyzeDocument",
+  "rule": "bytes",
+  "path": "Document.Bytes",
+  "max": 10485760,
+  "says": "10 MB (10,485,760 bytes) for a document sent as bytes",
+  "error": {
+   "code": "DocumentTooLargeException",
+   "status": 400,
+   "message": "The document can't be processed because it's too large."
+  },
+  "source": "https://docs.aws.amazon.com/textract/latest/dg/limits-document.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://docs.aws.amazon.com/textract/latest/APIReference/API_AnalyzeDocument.html"
+ },
+ {
+  "service": "textract",
+  "operation": "AnalyzeExpense",
+  "rule": "bytes",
+  "path": "Document.Bytes",
+  "max": 10485760,
+  "says": "10 MB (10,485,760 bytes) for a document sent as bytes",
+  "error": {
+   "code": "DocumentTooLargeException",
+   "status": 400,
+   "message": "The document can't be processed because it's too large."
+  },
+  "source": "https://docs.aws.amazon.com/textract/latest/dg/limits-document.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://docs.aws.amazon.com/textract/latest/APIReference/API_AnalyzeExpense.html"
+ },
+ {
+  "service": "textract",
+  "operation": "AnalyzeID",
+  "rule": "bytes",
+  "path": "DocumentPages.[].Bytes",
+  "max": 10485760,
+  "says": "10 MB (10,485,760 bytes) for a document sent as bytes",
+  "error": {
+   "code": "DocumentTooLargeException",
+   "status": 400,
+   "message": "The document can't be processed because it's too large."
+  },
+  "source": "https://docs.aws.amazon.com/textract/latest/dg/limits-document.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://docs.aws.amazon.com/textract/latest/APIReference/API_AnalyzeID.html"
+ },
+ {
+  "service": "textract",
+  "operation": "DetectDocumentText",
+  "rule": "bytes",
+  "path": "Document.Bytes",
+  "max": 10485760,
+  "says": "10 MB (10,485,760 bytes) for a document sent as bytes",
+  "error": {
+   "code": "DocumentTooLargeException",
+   "status": 400,
+   "message": "The document can't be processed because it's too large."
+  },
+  "source": "https://docs.aws.amazon.com/textract/latest/dg/limits-document.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://docs.aws.amazon.com/textract/latest/APIReference/API_DetectDocumentText.html"
  }
 ]

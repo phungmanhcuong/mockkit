@@ -1,0 +1,131 @@
+[
+  {
+    "target": "mockkit-moto",
+    "reason": "moto runs a Lambda function in Docker, and the compare run does without Docker",
+    "rules": [
+      "lambda.context.fields",
+      "lambda.invoke.async-max-1mb",
+      "lambda.invoke.dry-run-is-204",
+      "lambda.invoke.event-is-202",
+      "lambda.invoke.function-error-is-200",
+      "lambda.invoke.sync-max-6mb",
+      "lambda.sqs.batch-item-failures",
+      "lambda.sqs.batch-of-several-records",
+      "lambda.sqs.whole-batch-returns"
+    ]
+  },
+  {
+    "target": "mockkit-stub",
+    "reason": "the stub is the answer: it depends on what was stored before, and stub mode stores nothing",
+    "rules": [
+      "dynamodb.condition-failed.return-values",
+      "dynamodb.put-item.return-all-old",
+      "dynamodb.query.empty-page-with-key",
+      "dynamodb.scan.limit-before-filter",
+      "dynamodb.transact-write.cancel-reasons",
+      "s3.list-objects.truncated"
+    ]
+  },
+  {
+    "target": "mockkit-stub",
+    "reason": "the stub is the answer: the request does not say that the index is a global one (a local index allows the read)",
+    "rules": [
+      "dynamodb.index.consistent-read-refused"
+    ]
+  },
+  {
+    "target": "mockkit-stub",
+    "reason": "the stub is the answer: it depends on the parts uploaded before",
+    "rules": [
+      "s3.multipart.part-too-small"
+    ]
+  },
+  {
+    "target": "mockkit-stub",
+    "reason": "the stub is the answer: it depends on the messages received before",
+    "rules": [
+      "sqs.batch.partial-failure",
+      "sqs.receipt-handle.of-an-earlier-receive",
+      "sqs.visibility.expired-handle"
+    ]
+  },
+  {
+    "target": "mockkit-stub",
+    "reason": "the stub is the answer: a queue holds what the stub says; deliveries are compared in flow mode",
+    "rules": [
+      "events.rule.disabled-does-not-deliver",
+      "events.rule.pattern-selects",
+      "s3.event.copy",
+      "s3.event.delete",
+      "s3.event.key-encoding",
+      "s3.event.multipart-upload",
+      "sns.delivery.envelope-in-sqs-body",
+      "sns.delivery.raw-message",
+      "sns.filter-policy.drops-message",
+      "sns.publish-batch.reaches-subscribers",
+      "sqs.dead-letter.after-max-receive",
+      "sqs.delay.hides-message",
+      "sqs.fifo.dedup-in-5-minutes",
+      "sqs.fifo.group-blocked-while-in-flight",
+      "sqs.visibility.message-returns"
+    ]
+  },
+  {
+    "target": "mockkit-stub",
+    "reason": "stub mode does not run a function for a queue; flow mode does",
+    "rules": [
+      "lambda.context.fields",
+      "lambda.sqs.batch-item-failures",
+      "lambda.sqs.batch-of-several-records",
+      "lambda.sqs.whole-batch-returns"
+    ]
+  },
+  {
+    "target": "mockkit-flow",
+    "reason": "a flow hands messages to a function; it does not work with receipt handles",
+    "rules": [
+      "sqs.receipt-handle.of-an-earlier-receive",
+      "sqs.visibility.expired-handle"
+    ]
+  },
+  {
+    "target": "mockkit-flow",
+    "reason": "the rule is about the answer the caller gets, not about what reaches a consumer",
+    "rules": [
+      "dynamodb.batch-get.max-100",
+      "dynamodb.batch-write.duplicate-key",
+      "dynamodb.batch-write.max-25",
+      "dynamodb.condition-failed.return-values",
+      "dynamodb.empty-set.refused",
+      "dynamodb.index.consistent-read-refused",
+      "dynamodb.item.max-400kb",
+      "dynamodb.put-item.return-all-old",
+      "dynamodb.query.empty-page-with-key",
+      "dynamodb.region.other-region-client",
+      "dynamodb.scan.limit-before-filter",
+      "dynamodb.transact-write.cancel-reasons",
+      "dynamodb.transact-write.max-100",
+      "events.put-events.malformed-detail",
+      "events.put-events.max-10",
+      "lambda.invoke.async-max-1mb",
+      "lambda.invoke.dry-run-is-204",
+      "lambda.invoke.event-is-202",
+      "lambda.invoke.function-error-is-200",
+      "lambda.invoke.sync-max-6mb",
+      "s3.delete-object.missing-key-succeeds",
+      "s3.get-object.missing-key",
+      "s3.list-objects.truncated",
+      "s3.multipart.part-too-small",
+      "sns.publish-batch.max-10",
+      "sns.publish.max-bytes",
+      "sqs.batch.max-entries",
+      "sqs.batch.partial-failure",
+      "sqs.delay.max-900",
+      "sqs.message.max-bytes",
+      "sqs.queue.missing",
+      "sqs.receive.max-number",
+      "sqs.receive.wait-max-20",
+      "sqs.region.other-region-client"
+    ]
+  }
+]

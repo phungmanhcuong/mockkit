@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
 import os
+import random
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from typing import Any
@@ -10,8 +12,16 @@ from typing import Any
 import pytest
 
 from . import Kit, MockError
+from .limits import mode
 from .spec import env_flag
 from .story import Story
+from .weather import Weather, effects
+
+
+def _days(text: str) -> int:
+    if not text.isdigit():  # `--mockkit-strict-age tests/`: argparse would take the path for the number
+        raise argparse.ArgumentTypeError(f"write --mockkit-strict-age=DAYS, with a whole number; got {text!r}")
+    return int(text)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -26,10 +36,34 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help="send AWS calls to real AWS and write them into the test's mock file",
     )
     parser.getgroup("mockkit").addoption(
+        "--mockkit-strict-age",
+        nargs="?",
+        type=_days,
+        const=True,
+        default=False,
+        metavar="DAYS",
+        help="fail a test whose recording was made with a botocore far from the installed one (without this it is "
+        "a note at the end), or, with =DAYS, more than DAYS days ago",
+    )
+    parser.getgroup("mockkit").addoption(
         "--mockkit-stories",
         metavar="PATH",
         default=None,
         help="write the story scenarios (given/when/then) as a Markdown document, e.g. docs/stories.md",
+    )
+    parser.getgroup("mockkit").addoption(
+        "--mockkit-weather",
+        metavar="WEATHER",
+        default="calm",
+        help="what AWS is allowed to do to the code under test (docs/weather.md): calm (default), rough, or effects by "
+        "name with commas between them; the marker and a mock file win",
+    )
+    parser.getgroup("mockkit").addoption(
+        "--mockkit-seed",
+        type=int,
+        metavar="N",
+        default=None,
+        help="the seed of --mockkit-weather, to get the weather of an earlier run again (default: random)",
     )
     parser.addini(
         "mockkit_settle",
@@ -54,6 +88,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "`story` and HTTP stubs still work",
         type="bool",
         default=True,
+    )
+    parser.addini(
+        "mockkit_complete_answers",
+        "AWS stubs must hold every output member the botocore model calls required; `partial` in a stub lets it out",
+        type="bool",
+        default=False,
+    )
+    parser.addini(
+        "mockkit_limits",
+        "requests over documented AWS limits (docs/limits.md): true (default) refuses them as AWS does, warn only "
+        "warns, false does nothing; `limits` in a mock file wins",
+        default="true",
     )
     parser.addini(
         "mockkit_auto",
@@ -177,11 +223,20 @@ def pytest_configure(config: pytest.Config) -> None:
     ):
         config.add_cleanup(_offline())
         config.stash[_OFFLINE_ON] = True
+    try:
+        effects(config.getoption("mockkit_weather"), "--mockkit-weather")
+    except MockError as e:
+        raise pytest.UsageError(str(e)) from None
+    if config.getoption("mockkit_seed") is None:  # pytest-xdist: the workers take the controller's
+        sent = getattr(config, "workerinput", {}).get("mockkit_seed")
+        config.option.mockkit_seed = random.randrange(1_000_000) if sent is None else sent
     config.addinivalue_line(
         "markers",
         "mockkit(*files, strict=True, moto=[], env={}, aws=True, tls=False): mock files (paths relative to the "
         'test file), moto services, environment variables ("{url}" = the HTTP server, "{ca}" = its CA file with '
-        "tls=True), aws=False leaves AWS to another tool, tls=True serves HTTPS",
+        "tls=True), aws=False leaves AWS to another tool, tls=True serves HTTPS; require_sigv4=, sigv4_credentials=, "
+        "opensearch= set the HTTP server up (docs/opensearch.md); deny=, policy= refuse AWS calls "
+        "(docs/permissions.md); weather=, seed=: what AWS may do (docs/weather.md)",
     )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
     config.addinivalue_line("markers", "no_mockkit: with ini mockkit_auto, leave this test without the mocks")
@@ -199,12 +254,27 @@ def pytest_configure(config: pytest.Config) -> None:
         )
 
 
+def pytest_report_header(config: pytest.Config) -> str | None:
+    if not effects(config.getoption("mockkit_weather")):
+        return None
+    weather, seed = config.getoption("mockkit_weather"), config.getoption("mockkit_seed")
+    return f"mockkit weather: {weather}, seed {seed} (again: --mockkit-weather={weather} --mockkit-seed={seed})"
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: Any) -> None:
+    node.workerinput["mockkit_seed"] = node.config.getoption("mockkit_seed")
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Generator[None, Any, None]:
     outcome: Any = yield
     rep = outcome.get_result()
     if rep.when in ("setup", "call") and not rep.passed:  # failed, skipped or xfailed: not a clean run
         item.stash[_FAILED] = True
+    weather = item.stash.get(_WEATHER, None)
+    if rep.failed and weather is not None and weather.effects:  # also at the end of the test: an unused stub
+        _section(rep, "mockkit weather", weather.report())
     kit = item.stash.get(_KIT, None)
     if rep.failed and rep.when in ("setup", "call") and kit is not None:
         kit.drain()  # an answer still running in another thread may be the cause
@@ -242,8 +312,23 @@ def _section(rep: pytest.TestReport, title: str, text: str) -> None:
 
 
 _FAILED = pytest.StashKey[bool]()
+OPTIONS = (  # of the marker
+    "strict",
+    "moto",
+    "env",
+    "aws",
+    "tls",
+    "require_sigv4",
+    "sigv4_credentials",
+    "opensearch",
+    "deny",
+    "policy",
+    "weather",
+    "seed",
+)
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
+_WEATHER = pytest.StashKey[Weather]()
 
 
 @pytest.fixture(autouse=True)
@@ -266,11 +351,9 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     files: list[str] = []
     strict = None
     for m in _markers(request.node):
-        unknown = sorted(set(m.kwargs) - {"strict", "moto", "env", "aws", "tls"})
+        unknown = sorted(set(m.kwargs) - set(OPTIONS))
         if unknown:  # a typo such as evn= would otherwise be ignored without a word
-            raise MockError(
-                f"@pytest.mark.mockkit: unknown option {unknown[0]}=; the options are strict, moto, env, aws, tls"
-            )
+            raise MockError(f"@pytest.mark.mockkit: unknown option {unknown[0]}=; the options are {', '.join(OPTIONS)}")
         files += m.args
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
@@ -279,6 +362,11 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         (bool(m.kwargs["aws"]) for m in _markers(request.node) if "aws" in m.kwargs),
         bool(request.config.getini("mockkit_aws")),
     )
+    # the closest marker wins; a mock file can set these too
+    server: dict[str, Any] = {
+        k: next((m.kwargs[k] for m in _markers(request.node) if k in m.kwargs), None)
+        for k in ("require_sigv4", "sigv4_credentials", "opensearch", "deny", "policy")
+    }
     tls = any(bool(m.kwargs["tls"]) for m in _markers(request.node) if "tls" in m.kwargs)
     _no_orphans(request)
     own = own_file(request.node)
@@ -290,6 +378,11 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
     settle = float(request.config.getini("mockkit_settle"))
     fill = bool(request.config.getoption("mockkit_fill"))
+    weather = _weather(
+        request.node,
+        next((m.kwargs["weather"] for m in _markers(request.node) if "weather" in m.kwargs), None),
+        next((m.kwargs["seed"] for m in _markers(request.node) if "seed" in m.kwargs), None),
+    )
     env = _env(request)  # checked before the mocks start, so a mistake cannot leave them on
     kit = Kit(
         *files,
@@ -302,7 +395,13 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         apply_env=False,  # through monkeypatch below
         aws=aws,
         tls=tls,
+        complete_answers=bool(request.config.getini("mockkit_complete_answers")),
+        strict_age=request.config.getoption("mockkit_strict_age"),
+        limits=_limits(request.config),
+        weather=weather,
+        **server,
     )
+    kit.where = request.node.nodeid
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)
     kit.__enter__()
@@ -323,8 +422,23 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
             kit.__exit__(AssertionError if failed else None, None, None)
         finally:
             del request.node.stash[_KIT]  # a rerun of the test must not see this kit
+            request.node.user_properties += [(_NOTE, n) for n in kit.notes()]
             if fill:  # after the end-of-test wait, so a late call from another thread is included
                 _fill(request, kit)
+
+
+def _weather(item: Any, value: Any = None, seed: int | None = None) -> Weather:
+    """The weather of one test, kept with it for the report. The marker's `value` and `seed` win over the run's."""
+    run = item.config.getoption("mockkit_weather"), item.config.getoption("mockkit_seed")
+    seed = run[1] if seed is None else seed
+    item.stash[_WEATHER] = Weather(value, seed, default=run[0], node=item.nodeid, test_file=item.path)
+    return item.stash[_WEATHER]
+
+
+def _limits(config: pytest.Config) -> bool | str:
+    text = str(config.getini("mockkit_limits")).strip().lower()
+    words = {**dict.fromkeys(("1", "yes", "true", "on"), True), **dict.fromkeys(("0", "no", "false", "off"), False)}
+    return mode(words.get(text, text), "ini mockkit_limits")  # the words pytest takes for its own on/off options
 
 
 def own_file(node: Any) -> Path | None:
@@ -524,18 +638,27 @@ def _todo_in(path: Path) -> int:
 
 
 _FILL = "mockkit-fill"
+_NOTE = "mockkit-note"  # with the report, like _FILL: pytest-xdist workers send it, and no warning is raised
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if report.when == "teardown":
+        _SEEN.update(dict.fromkeys(str(v) for k, v in report.user_properties if k == _NOTE))
     notes = [str(v) for k, v in report.user_properties if k == _FILL]
     if notes and report.when == "teardown":
         _NOTES.extend(notes)
 
 
 _NOTES: list[str] = []
+_SEEN: dict[str, None] = {}  # each note once, in the order of the tests
 
 
 def pytest_terminal_summary(terminalreporter: Any) -> None:
+    if _SEEN:
+        terminalreporter.write_sep("-", "mockkit notes")
+        for note in _SEEN:
+            terminalreporter.write_line(note)
+        _SEEN.clear()
     if not _NOTES:
         return
     terminalreporter.write_sep("-", "mockkit fill")
@@ -616,7 +739,15 @@ class CaseItem(pytest.Item):
     def runtest(self) -> None:
         from . import cases
 
-        cases.run(self.case, settle=float(self.config.getini("mockkit_settle")))
+        notes = cases.run(
+            self.case,
+            settle=float(self.config.getini("mockkit_settle")),
+            limits=_limits(self.config),
+            complete_answers=bool(self.config.getini("mockkit_complete_answers")),
+            strict_age=self.config.getoption("mockkit_strict_age"),
+            weather=_weather(self),
+        )
+        self.user_properties += [(_NOTE, n) for n in notes]
 
     def reportinfo(self) -> tuple[Path, int, str]:
         return self.path, 0, f"case: {self.case.name}"

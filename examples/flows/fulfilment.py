@@ -63,7 +63,8 @@ def place_order(sku: str, qty: int, email: str) -> str:
 def pack_handler(event: dict, context: Any = None) -> None:
     for record in event["Records"]:
         job = json.loads(record["body"])
-        order = _table("ORDERS_TABLE").get_item(Key={"pk": f"ORDER#{job['order_id']}"})["Item"]
+        # the order was written a moment ago: a read without ConsistentRead may not see it yet
+        order = _table("ORDERS_TABLE").get_item(Key={"pk": f"ORDER#{job['order_id']}"}, ConsistentRead=True)["Item"]
         label_id = order.get("label_id")  # the same message can arrive twice: buy one label only
         if label_id is None:
             r = requests.post(
@@ -103,7 +104,8 @@ def ship_handler(event: dict, context: Any = None) -> None:
         except ClientError as e:
             if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
                 raise
-            if _table("ORDERS_TABLE").get_item(Key=key).get("Item", {}).get("status") != "SHIPPED":
+            order = _table("ORDERS_TABLE").get_item(Key=key, ConsistentRead=True).get("Item", {})
+            if order.get("status") != "SHIPPED":
                 raise
             continue  # already shipped: the same message arrived twice, the customer has the mail
         requests.post(

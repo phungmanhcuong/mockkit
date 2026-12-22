@@ -35,7 +35,9 @@ and no network.
 | 📄 **Textract from documents** | Real-shaped `Blocks` from a .docx or PDF, via [aws-textract-simulator](https://github.com/phungmanhcuong/aws-textract-simulator) |
 | 💥 **Faults and templates** | Connection resets, timeouts, and responses that echo the request |
 | 📖 **Tests as documentation** | `story.given / when / then` in plain pytest; the suite writes a [living document](docs/stories.md) |
-| 🔗 **Whole flows** | Place → pack → ship in one test; messages arrive late, at once or twice; a broken link is [named](docs/flows.md) |
+| 🔗 **Whole flows** | Place → pack → ship in one test; subscriptions, filters and rules decide who gets a message; a broken link is [named](docs/flows.md) |
+| ⛈️ **Rough weather** | `--mockkit-weather=rough`: duplicates, stale reads, partial batches, throttles, as AWS may do them; correct code still [passes](docs/weather.md) |
+| 🚫 **Limits and permissions** | Requests over [AWS limits](docs/limits.md) and calls the role's [policy](docs/permissions.md) does not allow get AWS's own error |
 | 📋 **Stubs written for you** | `pytest --mockkit-fill` writes a stub for each call that has none; you type only the answers ([setup](docs/setup.md)) |
 | 🔎 **OpenSearch, every protocol** | REST, `_bulk` / `_msearch` NDJSON, scroll, SQL and PPL, SigV4 (`es`, `aoss`), HTTPS with a real CA, errors, async, and the AWS control plane ([guide](docs/opensearch.md)) |
 | 🐬 **MySQL and AWS MySQL** | A MySQL server on 127.0.0.1 for PyMySQL, mysql-connector, SQLAlchemy, aiomysql (text and prepared, TLS, native / sha2 / IAM-token auth), plus RDS and Aurora answers: control plane, Data API, Secrets Manager ([guide](docs/mysql.md)) |
@@ -159,7 +161,11 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 | [Setting up a test quickly](docs/setup.md) | One ini line instead of a conftest; mockkit writes the stub files, you fill in the answers |
 | [The start and the end of a test](docs/auto.md) | No marker and no setup lines: the mock file is found by name, creates tables and queues, and checks them at the end |
 | [Which AWS services work](docs/services.md) | Every operation of every service, checked by a test; what a stub does not cover |
-| [Testing a whole flow](docs/flows.md) | Steps that depend on each other: messages, timing, memory, moto |
+| [Testing a whole flow](docs/flows.md) | Steps that depend on each other: messages, routing, timing, memory, moto |
+| [Requests, streams and schedules](docs/event-sources.md) | Events for a Lambda handler: API Gateway, function URL, load balancer, DynamoDB Streams, Kinesis, schedules, S3 |
+| [Rough weather](docs/weather.md) | Run your tests once more with duplicates, stale reads, partial batches and throttles |
+| [Permissions](docs/permissions.md) | Test a missing IAM permission, the role's policy, another Region or account |
+| [AWS limits](docs/limits.md) | Which requests are refused as AWS refuses them, and how to switch it off |
 | [Coming from Mockito](docs/mockito.md) | How often and in what order calls happened; lists in any order; answer functions |
 | [Writing stories](docs/writing-stories.md) | Given / When / Then tests and the living document |
 | [Cookbook](docs/cookbook.md) | 26 tested recipes, each with the bug its test catches |
@@ -178,7 +184,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 ## Contributing
 
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the tests and how the
-generated docs are rebuilt. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+generated docs are rebuilt, and [the definition of done](docs/definition-of-done.md) for the checks that no change may bend. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

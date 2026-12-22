@@ -1,11 +1,18 @@
 {
   "tool": "mutmut 3",
-  "date": "2026-12-20",
+  "date": "2026-12-22",
   "modules": {
     "src/mockkit/limits.py": {
-      "killed": 129,
-      "total": 130,
-      "equivalent_survivors": ["x_check__mutmut_57: float(\"-INF\") is float(\"-inf\"); no test can tell"]
-    }
+      "killed": 771,
+      "total": 774,
+      "equivalent_survivors": [
+        "x__number_size__mutmut_20: strip(\"XX0XX\") on digits is strip(\"0\")",
+        "x__update_size__mutmut_33: an update without an expression assigns nothing, whatever the default text",
+        "x__outside__mutmut_10: float(\"-INF\") is float(\"-inf\"); no test can tell"
+      ]
+    },
+    "src/mockkit/spec.py": { "state": "no score yet" },
+    "src/mockkit/events.py": { "state": "no score yet" },
+    "src/mockkit/cases.py": { "state": "no score yet" }
   }
 }

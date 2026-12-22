@@ -17,28 +17,34 @@ import io
 import json
 import re
 import threading
+import traceback
+import warnings
 import weakref
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
 import botocore.session
+import jmespath
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.awsrequest import AWSResponse
 from botocore.client import BaseClient
-from botocore.exceptions import BotoCoreError, ClientError, UnknownServiceError
+from botocore.exceptions import BotoCoreError, ClientError, DataNotFoundError, UnknownServiceError
 from botocore.hooks import first_non_none_response
 from botocore.model import OperationModel, ServiceModel, Shape
+from botocore.regions import EndpointResolver
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 
-from . import events, limits, paste
+from . import access, events, jobs, limits, paste, weather
 from .calllog import CallLog
 from .clock import Clock
+from .limits import mode as limits_mode
 from .memory import Memory, Unset, jsonable, refers
+from .rds import DataApiTransactions
 from .spec import MockError, available, matches, pairing, prepare, read_json, unused
 
 _SER = TypeSerializer()
@@ -94,7 +100,11 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
                     out[k] = None
                     continue
                 elif isinstance(v, dict) and set(v) == {"$b64"}:
-                    data = base64.b64decode(v["$b64"], validate=True)
+                    decoded = _b64(v)
+                    if decoded is None:
+                        out[k] = v  # reported by the check that follows
+                        continue
+                    data = decoded
                 else:
                     data = v.encode() if isinstance(v, str) else json.dumps(v).encode()
                 out[k] = StreamingBody(io.BytesIO(data), len(data))
@@ -117,9 +127,20 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
             return base64.b64decode(value, validate=True)
         except ValueError:
             return value  # reported by the check that follows
+    if t == "blob" and isinstance(value, dict) and set(value) == {"$b64"}:
+        decoded = _b64(value)
+        return value if decoded is None else decoded
     if t == "blob" and isinstance(value, (dict, list)):  # JSON written inline, e.g. a Lambda Payload
         return json.dumps(value).encode()
     return value
+
+
+def _b64(value: dict) -> bytes | None:
+    """The bytes of {"$b64": "..."}, or None when the text is not base64."""
+    try:
+        return base64.b64decode(value["$b64"], validate=True)
+    except (ValueError, TypeError):
+        return None
 
 
 def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
@@ -310,6 +331,92 @@ GENERIC_ERRORS = {
 
 
 @functools.cache
+def _error_groups() -> list[dict]:
+    """The status of codes the botocore models give none for, by page of the AWS documentation."""
+    return list(json.loads((Path(__file__).parent / "data" / "error-status.json").read_text(encoding="utf-8")))
+
+
+@functools.cache
+def _statuses(group: str) -> dict[str, int]:
+    """Code -> status for one `for` of the table: "any", "protocol:json", "service:s3"."""
+    return {
+        code: int(s)
+        for g in _error_groups()
+        if g["for"] == group
+        for s, codes in g.get("status", {}).items()
+        for code in codes
+    }
+
+
+@functools.cache
+def _wire_codes(service: str) -> dict[str, str]:
+    """Exception name -> the code AWS sends for it, where the botocore model leaves that out (SQS)."""
+    return {k: v for g in _error_groups() if g["for"] == f"service:{service}" for k, v in g.get("wire", {}).items()}
+
+
+def _error_shape(sm: ServiceModel, code: str) -> Any:
+    """The modeled exception a stub means: by the code AWS sends, or by the exception's name."""
+    names = {code} | {name for name, wire in _wire_codes(sm.service_name).items() if wire == code}
+    return sm.shape_for_error_code(code) or next((s for s in sm.error_shapes if s.name in names), None)
+
+
+def _wire_error(sm: ServiceModel, shape: Any, code: str) -> dict[str, str]:
+    """`Error` as botocore's parser gives it: the code AWS sends, and for services that once spoke the Query protocol
+    also the exception's name, from which botocore picks the class for SQS."""
+    if shape is None:
+        return {"Code": code}
+    wire = shape.metadata.get("error", {}).get("code") or _wire_codes(sm.service_name).get(shape.name, shape.name)
+    return {"Code": wire, **({"QueryErrorCode": shape.name} if "awsQueryCompatible" in sm.metadata else {})}
+
+
+def _common_codes(sm: ServiceModel) -> set[str]:
+    """Codes any operation of the service may answer: AWS's common errors, and the service's own table."""
+    own = (f"protocol:{sm.metadata.get('protocol')}", f"service:{sm.service_name}")
+    return {*GENERIC_ERRORS, *COMMON_STATUS, *(code for group in own for code in _statuses(group))}
+
+
+def _codes(shapes: Any) -> set[str]:
+    return {s.name for s in shapes} | {s.error_code for s in shapes if getattr(s, "error_code", None)}
+
+
+def _known_codes(sm: ServiceModel) -> set[str]:
+    """Codes a stub may use as they are: the model's names and codes, and the common ones."""
+    return _codes(sm.error_shapes) | GENERIC_ERRORS | {*COMMON_STATUS, *_wire_codes(sm.service_name).values()}
+
+
+def _other_region(e: dict) -> str | None:
+    """A note for a `region` that a global service is not signed for. No error: a client with its own `endpoint_url`
+    signs for the Region it was made with."""
+    here = signing_region(e["service"], e["region"]) if "region" in e else None
+    if here == e.get("region"):
+        return None
+    return (
+        f"{e['_src']}: {e['service']} is a global service: its calls count as {here}, so `region` {e['region']} "
+        "matches only a client with its own endpoint_url"
+    )
+
+
+def undeclared_code(e: dict) -> str | None:
+    """A note for an error stub whose code belongs to the service but not to the operation: AWS would not answer it
+    there. A note and no error, because the models are not complete."""
+    if "error" not in e or e["error"].get("unmodeled"):
+        return None
+    sm = service_model(e["service"])
+    code, declared = str(e["error"].get("code")), _codes(sm.operation_model(e["operation"]).error_shapes)
+    if (
+        code in declared
+        or getattr(_error_shape(sm, code), "name", None) in declared
+        or code in _common_codes(sm)
+        or re.fullmatch(r"[3-5][0-9][0-9]", code)
+    ):
+        return None
+    return (
+        f"{e['_src']}: {e['service']}.{e['operation']} does not declare {code} in the botocore model "
+        f'(it declares: {", ".join(sorted(declared)) or "none"}); `"unmodeled": true` in the error says it is real'
+    )
+
+
+@functools.cache
 def service_model(name: str) -> ServiceModel:
     try:
         return _SESSION.get_service_model(name)
@@ -321,7 +428,35 @@ def service_model(name: str) -> ServiceModel:
 _NUMBER = {"integer": (int,), "long": (int,), "float": (float, Decimal, int), "double": (float, Decimal, int)}
 
 
+@functools.cache
+def signing_region(service: str, region: str) -> str:
+    """The Region botocore's endpoint data signs a service's requests for: the client's own, but for a global service
+    (IAM, Route 53; the client says `aws-global`) one of the partition, us-east-1 in `aws`."""
+    endpoint = EndpointResolver(_SESSION.get_data("endpoints")).construct_endpoint(service, region) or {}
+    if str(endpoint.get("endpointName", "")).endswith("-global") and "credentialScope" in endpoint:
+        return str(endpoint["credentialScope"]["region"])
+    for partition in _SESSION.get_data("partitions")["partitions"]:
+        if region == f"{partition['id']}-global":
+            return str(partition["outputs"]["implicitGlobalRegion"])
+    return region
+
+
+def _call_region(service: str, context: dict, client: Any) -> str:
+    """The Region this call is signed for. The endpoint rules of the service decide (Billing: us-east-1 from anywhere);
+    botocore has just asked them. Where they name none (a custom `endpoint_url`), the client's signer knows."""
+    region = str((context.get("signing") or {}).get("region") or "*")
+    if "*" in region:  # none, or a signature for every Region
+        signer = getattr(client, "_request_signer", None)
+        region = str(getattr(signer, "region_name", None) or context.get("client_region") or "us-east-1")
+    return signing_region(service, region) if region.endswith("-global") else region
+
+
 ENUM_HINT = ' (a service may add values the model lacks: `"open_enums": true` in the stub lets one through)'
+
+
+def _filled_in_later(value: str) -> bool:
+    """One of mockkit's own placeholders: its value is not known when the file loads."""
+    return value in ("{mysql_host}", "{mysql_port}") or refers(value)
 
 
 def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[str]:
@@ -364,17 +499,18 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
             for k in value
             if not isinstance(k, str)
         ]
+        out += [x for k in value if isinstance(k, str) for x in answer_problems(k, shape.key, f"{path} (key)")]
         return out + [x for k, v in value.items() for x in answer_problems(v, shape.value, f"{path}.{k}")]
     if t == "string":
         if not isinstance(value, str):
             return wrong("<class 'str'>")
         allowed = getattr(shape, "enum", None)
-        if allowed and value not in allowed and "{" not in value:  # a `{...}` is a placeholder filled in later
+        if allowed and value not in allowed and not _filled_in_later(value):
             return [f"{path}: {value!r} is not one of {list(allowed)}{ENUM_HINT}"]
         return []
     if t in _NUMBER:
         ok = isinstance(value, _NUMBER[t]) and not isinstance(value, bool)
-        ok = ok or value == "{mysql_port}"  # a placeholder mockkit fills in when the test starts
+        ok = ok or value in ("{mysql_port}", "{mysql_reader_port}")  # filled in when the test starts
         return [] if ok else wrong(", ".join(str(x) for x in _NUMBER[t]))
     if t == "boolean":
         return [] if isinstance(value, bool) else wrong("<class 'bool'>")
@@ -389,10 +525,27 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
             return wrong("<class 'datetime.datetime'>, timestamp-string")
         return []
     if t == "blob":
-        if isinstance(value, str):  # to_wire could not decode it
+        if isinstance(value, str) or (isinstance(value, dict) and set(value) == {"$b64"}):  # not decoded by to_wire
             return [f"Invalid value for parameter {path}: write bytes as base64 text; {value!r} is not base64"]
         ok = isinstance(value, (bytes, bytearray)) or hasattr(value, "read")
         return [] if ok else wrong("base64 text, inline JSON")
+    return []
+
+
+def missing_members(value: Any, shape: Shape, path: str = "response") -> list[str]:
+    """Paths of the output members the botocore model calls required and an answer leaves out. Only for stubs that
+    ask for it (`complete`): a test needs only the fields its code reads."""
+    t = shape.type_name
+    if t == "structure" and isinstance(value, dict):
+        out = [f"{path}.{name}" for name in shape.required_members if name not in value]
+        members = shape.members
+        return out + [
+            x for k, v in value.items() if k in members for x in missing_members(v, members[k], f"{path}.{k}")
+        ]
+    if t == "list" and isinstance(value, list):
+        return [x for i, v in enumerate(value) for x in missing_members(v, shape.member, f"{path}[{i}]")]
+    if t == "map" and isinstance(value, dict):
+        return [x for k, v in value.items() for x in missing_members(v, shape.value, f"{path}.{k}")]
     return []
 
 
@@ -452,6 +605,33 @@ class AsyncStubEventStream(StubEventStream):
         return StubEventStream.get_initial_response(self)
 
 
+class _Received:
+    """The received answer that aiobotocore's own body class reads from, as aiohttp gives it."""
+
+    url = "mockkit"
+
+    def __init__(self, data: bytes):
+        self.content, self._file, self._size = self, io.BytesIO(data), len(data)
+
+    async def read(self, n: int = -1) -> bytes:
+        return self._file.read(n)
+
+    def at_eof(self) -> bool:
+        return self._file.tell() == self._size
+
+    def close(self) -> None:
+        self._file = io.BytesIO()
+
+
+def _body(data: bytes, is_async: bool) -> Any:
+    """A streaming body (S3 `Body`, Lambda `Payload`) of the class the client's library gives."""
+    if not is_async:
+        return StreamingBody(io.BytesIO(data), len(data))
+    from aiobotocore.response import StreamingBody as AsyncStreamingBody
+
+    return AsyncStreamingBody(_Received(data), len(data))
+
+
 def _stream_member(model: OperationModel) -> str | None:
     if model.output_shape is None:
         return None
@@ -477,6 +657,7 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
     plain = bool(e.get("plain"))
     stream_name = _stream_member(model)
     stream = None
+    missing: list[str] = []
     if stream_name is not None and isinstance(body, dict) and stream_name in body:
         es = model.output_shape.members[stream_name]
         events = body[stream_name]
@@ -492,6 +673,7 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
             bad = [b for b in bad if not b.endswith(ENUM_HINT)]
         if bad:
             raise MockError(f"{e['_src']}: response does not fit the botocore shape of {where}:\n" + "\n".join(bad))
+        missing = [x for i, w in enumerate(wired) for x in missing_members(w, es, f"response.{stream_name}[{i}]")]
         stream = (AsyncStubEventStream if is_async else StubEventStream)(wired, es, model.name)
     streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
     parsed = to_wire(model.output_shape, body, plain, streaming)
@@ -505,7 +687,71 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
         parsed.setdefault(k, copy.deepcopy(v))
     if stream is not None:
         parsed[stream_name] = stream
+    if is_async and streaming is not None and isinstance(parsed.get(streaming), StreamingBody):
+        parsed[streaming] = _body(parsed[streaming].read(), is_async)
+    if e.get("_complete"):
+        missing = missing_members(parsed, model.output_shape) + missing
+        if missing:
+            raise MockError(
+                f"{e['_src']}: the answer of {where} leaves out what the botocore model calls required: "
+                f'{", ".join(missing)}. Add them, or say that the answer is short on purpose: `"partial": true`'
+            )
     return parsed
+
+
+def _several(v: Any) -> list:
+    return v if isinstance(v, list) else [v]
+
+
+@functools.cache
+def _paginator(service: str, operation: str) -> dict | None:
+    """botocore's own description of the operation's pages. An operation it has no paginator for (Textract
+    GetDocumentAnalysis) has pages when both the request and the answer have a `NextToken`; None: it has none."""
+    try:
+        return dict(_SESSION.get_paginator_model(service).get_paginator(operation))
+    except (DataNotFoundError, ValueError):
+        model = service_model(service).operation_model(operation)
+        shapes = (model.input_shape, model.output_shape)
+        paged = all(shape is not None and "NextToken" in shape.members for shape in shapes)
+        return {"input_token": "NextToken", "output_token": "NextToken"} if paged else None
+
+
+def next_tokens(pager: dict, answer: dict) -> dict[str, Any]:
+    """Request parameter -> token for the page after `answer`; empty on the last page. Read as botocore's paginator
+    does: nothing while `more_results` (IsTruncated) is false, and an empty token is no token."""
+    if "more_results" in pager and not jmespath.search(pager["more_results"], answer):
+        return {}
+    pairs = zip(_several(pager["output_token"]), _several(pager["input_token"]), strict=True)
+    return {name: token for path, name in pairs if (token := jmespath.search(path, answer))}
+
+
+class _Listing:
+    """The pages of one listing (`strict_pages` stubs in a row). `given`: page number -> the tokens its answer held;
+    `dropped`: the page whose token no request has sent yet."""
+
+    def __init__(self, pager: dict):
+        self.names = _several(pager["input_token"])
+        self.given: dict[int, dict] = {}
+        self.dropped: int | None = None
+
+    def answered(self, page: int, tokens: dict) -> None:
+        self.given[page] = tokens
+        self.dropped = page if tokens else None
+
+    def refuses(self, page: int, params: dict, own_token: bool) -> str | None:
+        """Why this page does not answer the request; None when it does. `own_token`: the stub's match names one."""
+        sent = {n: params[n] for n in self.names if n in params}
+        said = f"sends {sent}" if sent else f"sends no {' / '.join(self.names)}"
+        if page == 1:
+            if not sent and self.dropped is not None:
+                return f"page {self.dropped} returned a token this request does not send: {self.given[self.dropped]}"
+            return f"page 1 is answered without a token; the request {said}" if sent and not own_token else None
+        if page - 1 not in self.given:
+            return f"page {page} is answered after page {page - 1}"
+        want = self.given[page - 1]
+        if want in (sent, _without_accounts(sent)):
+            return None
+        return f"page {page} is answered only for the token page {page - 1} returned: {want}; the request {said}"
 
 
 def check_entry(e: dict) -> None:
@@ -521,6 +767,14 @@ def check_entry(e: dict) -> None:
     bad = set(e.get("match", {})) - members
     if bad:
         raise MockError(f"{e['_src']}: match key(s) {sorted(bad)} are not parameters of {model.name}")
+    kind = e.get("match", {}).get("InvocationType")
+    if (e["service"], e["operation"]) == ("lambda", "Invoke") and isinstance(kind, str) and kind in LAMBDA_NO_REPLY:
+        payload = e["response"].get("Payload") if isinstance(e.get("response"), dict) else None
+        if payload not in (None, "", {"$b64": ""}):
+            raise MockError(
+                f"{e['_src']}: an Invoke with InvocationType {kind} answers with an empty payload, the function's "
+                f"answer never comes back; remove `Payload` from the response"
+            )
     kinds = [k for k in ("response", "error", "from_document") if k in e]
     if len(kinds) > 1:
         raise MockError(f"{e['_src']}: use one of response / error / from_document, not {kinds}")
@@ -529,35 +783,45 @@ def check_entry(e: dict) -> None:
             raise MockError(f"{e['_src']}: `error` takes code, message, status, extra, unmodeled")
         if int(e["error"].get("status", 400)) < 300:
             raise MockError(f"{e['_src']}: error status must be >= 300 (botocore raises only for those)")
-        known = (
-            {s.name for s in sm.error_shapes}
-            | {s.error_code for s in sm.error_shapes if getattr(s, "error_code", None)}
-            | GENERIC_ERRORS
-        )
+        known = _known_codes(sm)
         code = str(e["error"].get("code"))
         # S3 HEAD errors carry the status as the code ("404"); recordings mark codes the model lacks as unmodeled
         if code not in known and not re.fullmatch(r"[3-5][0-9][0-9]", code) and not e["error"].get("unmodeled"):
+            if code in _statuses(f"service:{sm.service_name}"):
+                raise MockError(
+                    f"{e['_src']}: error code {code!r} is not an error of {e['service']} in the botocore model, but "
+                    f'AWS documents it: add `"unmodeled": true` to the error'
+                )
             close = difflib.get_close_matches(str(e["error"].get("code")), sorted(known), n=3)
             raise MockError(
                 f"{e['_src']}: error code {e['error'].get('code')!r} is not an error of {e['service']}; "
                 f"did you mean {close}?"
             )
-    elif "from_document" not in e and not refers(e.get("response")):  # `${name}`: checked when it is answered
+    elif "from_document" not in e and "_answer" not in e and not refers(e.get("response")):
+        # a function's answer, or one with `${name}`, is checked when it is given
         wire_response(e, model, copy.deepcopy(e.get("response", {})))
+    jobs.check(e, model)
 
 
-# Codes that are not in a service's model, with the status AWS documents for them (common errors pages).
 LAMBDA_NO_REPLY = {"Event": 202, "DryRun": 204}
-COMMON_STATUS = {"InternalFailure": 500, "InternalServerError": 500, "ServiceUnavailable": 503}
+COMMON_STATUS = _statuses("any")
 
 
-def _default_status(shape: Any, code: str) -> int:
-    """The status of an error stub that names none: the modeled exception's own, else the documented one for a
-    common code, else 400. The SDK decides on retries from this number."""
+def _default_status(sm: ServiceModel, shape: Any, code: str) -> int:
+    """The status of an error stub that names none. The SDK decides on retries from this number. In this order: a code
+    that is a status (S3 HEAD answers), the modeled exception's own, 500 for one the model marks as the service's fault
+    (https://smithy.io/2.0/spec/http-bindings.html#default-http-status-codes), the documented tables, else 400."""
+    if re.fullmatch(r"[3-5][0-9][0-9]", code):
+        return int(code)
     if shape is not None:
         status = shape.metadata.get("error", {}).get("httpStatusCode")
         if status:
             return int(status)
+        if _SESSION.get_service_data(sm.service_name)["shapes"][shape.name].get("fault"):
+            return 500
+    for group in (f"service:{sm.service_name}", f"protocol:{sm.metadata.get('protocol')}"):
+        if code in _statuses(group):
+            return _statuses(group)[code]
     return COMMON_STATUS.get(code, 400)
 
 
@@ -605,6 +869,31 @@ def _async_patchers() -> list[Any]:
         return await original(client, operation_name, api_params)
 
     return [mock.patch.object(AioBaseClient, "_make_api_call", wrapper)]
+
+
+def _token_patcher() -> Any:
+    """A token of `generate_db_auth_token` is dated by the test's clock: botocore signs it without a call, with the real
+    time, so after `clock.advance()` a new token would look as old as one the code kept. The signature is not made
+    again (mockkit checks its form only). aiobotocore has a signer of its own, which is left alone."""
+    from botocore.signers import RequestSigner
+
+    original = RequestSigner.generate_presigned_url
+
+    def presign(self: Any, *args: Any, **kwargs: Any) -> str:
+        url = str(original(self, *args, **kwargs))
+        clock = _ACTIVE[-1].clock if _ACTIVE else Clock()
+        moved = 0.0 if clock.is_frozen else clock.elapsed()  # in frozen() botocore sees the clock itself
+        if kwargs.get("signing_name") != "rds-db" or not moved:
+            return url
+
+        def later(_: re.Match) -> str:
+            # from now, not from the date it has: a server that checks signatures moves that one already (http.py)
+            made = datetime.now(timezone.utc) + timedelta(seconds=moved)
+            return f"X-Amz-Date={made:%Y%m%dT%H%M%SZ}"
+
+        return re.sub(r"X-Amz-Date=(\w+)", later, url)
+
+    return mock.patch.object(RequestSigner, "generate_presigned_url", presign)
 
 
 def _waiter_config(kwargs: dict) -> dict:
@@ -669,15 +958,35 @@ def _attach(client: BaseClient) -> None:
         _STATE["clients"].add(client)
 
 
-def _stash(params: dict, context: dict, **_: Any) -> None:
+def _stash(params: dict, context: dict, model: OperationModel | None = None, **_: Any) -> None:
     if _ACTIVE:  # handlers stay attached after a mock ends; they do nothing then
         context["mockkit_params"] = snapshot(params)
+        if model is not None:
+            _for_moto(params, model)
+            weather.prepare(params, context, model)
+
+
+def _for_moto(params: dict, model: OperationModel) -> None:
+    """MaxKeys=5000 is no error on AWS, the page just holds 1,000 keys. moto would return all of them, so it gets the
+    number AWS uses, and an entry AWS refuses in a form it refuses too; the call list keeps what the code sent."""
+    service = model.service_model.service_name
+    with _STATE["lock"]:
+        active = list(_ACTIVE)
+    switch = limits.in_force(active)
+    if not switch or any(m.record for m in active) or not any(service in m.moto for m in active):
+        return
+    for name, most in limits.caps(service, model.name).items():
+        if isinstance(params.get(name), int) and params[name] > most:
+            params[name] = most
+    if switch is True and not getattr(SETUP, "on", False):
+        limits.for_moto(service, model.name, params)
 
 
 def _respond(model: OperationModel, params: dict, context: dict, client: BaseClient | None = None, **_: Any) -> Any:
     """One handler for all active mocks: the innermost mock that has a matching stub answers.
     A stubbed error then goes through botocore's own retry decision (the `needs-retry` event its retry modes
-    listen to), so a throttle followed by a success behaves as it does against AWS; the backoff sleep is skipped."""
+    listen to), so a throttle followed by a success behaves as it does against AWS; the backoff sleep is skipped, and
+    its length is kept in the call log."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
     if not active:
@@ -688,31 +997,60 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
 
             moto_backend.attach(client)
         return None
+    again = functools.partial(_respond, model, params, context, client)
+    refused = weather.throttle(model, params, context, client, again)
+    if refused is not None:
+        return refused
     # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
     request = _json_blobs_parsed(model.input_shape, to_json(model.input_shape, context.get("mockkit_params", {})))
-    attempts = 1
+    attempts, waited = 1, 0.0
     while True:
-        response = _answer(active, model, request, context, client)
+        response = _answer(active, model, request, context, client, attempts, waited)
         if response is None:  # an outer record-mode mock takes the call, or moto
             return None
         if response[0].status_code < 300 or client is None:
             return _attempted(response, attempts)
-        emitted = client.meta.events.emit(
-            f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
-            response=response,
-            endpoint=getattr(client, "_endpoint", None),
-            operation=model,
-            attempts=attempts,
-            caught_exception=None,
-            request_dict=params,
-        )
-        if inspect.isawaitable(emitted):  # aiobotocore: async retry handlers; the stubbed error is raised as is
-            emitted.close()  # type: ignore[attr-defined]
-            return response
+        emitted = ask_retry(client, model, response, attempts, params)
+        if inspect.isawaitable(emitted):  # aiobotocore: its retry handlers are async, so the loop goes on in one
+            again = functools.partial(_answer, active, model, request, context, client)
+            return _respond_async(emitted, response, again, client, model, params)
         retry = first_non_none_response(emitted)
         if retry is None or retry is False:
             return _attempted(response, attempts)
         attempts += 1
+        waited += float(retry)  # what botocore's endpoint would give to time.sleep
+
+
+def ask_retry(client: Any, model: OperationModel, response: Any, attempts: int, params: dict) -> Any:
+    """botocore's own decision about this answer (awaitable for an async client)."""
+    return client.meta.events.emit(
+        f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
+        response=response,
+        endpoint=getattr(client, "_endpoint", None),
+        operation=model,
+        attempts=attempts,
+        caught_exception=None,
+        request_dict=params,
+    )
+
+
+async def _respond_async(
+    emitted: Any, response: Any, again: Any, client: Any, model: OperationModel, params: dict
+) -> Any:
+    """The rest of `_respond` for an aiobotocore client, which awaits what its before-call handlers return."""
+    attempts, waited = 1, 0.0
+    while True:
+        retry = first_non_none_response(await emitted)
+        if retry is None or retry is False:  # not `not retry`: 0 means again, without a wait
+            return _attempted(response, attempts)
+        attempts += 1
+        waited += float(retry)
+        response = again(attempts, waited)
+        if response is None:
+            return None
+        if response[0].status_code < 300:
+            return _attempted(response, attempts)
+        emitted = ask_retry(client, model, response, attempts, params)
 
 
 def _attempted(response: Any, attempts: int) -> Any:
@@ -724,7 +1062,13 @@ def _attempted(response: Any, attempts: int) -> Any:
 
 
 def _answer(
-    active: list[AwsMock], model: OperationModel, request: dict, context: dict, client: BaseClient | None = None
+    active: list[AwsMock],
+    model: OperationModel,
+    request: dict,
+    context: dict,
+    client: BaseClient | None = None,
+    attempt: int = 1,
+    waited: float = 0.0,
 ) -> Any:
     service, op = model.service_model.service_name, model.name
     call = {"service": service, "operation": op, "params": request}
@@ -739,7 +1083,8 @@ def _answer(
             m.busy += 1
     logged: list = []
     try:
-        logged = [(m.log, m.log.add("aws", f"{service}.{op}", request)) for m in active if m.log is not None]
+        target = f"{service}.{op}"
+        logged = [(m.log, m.log.add("aws", target, request, attempt, waited)) for m in active if m.log is not None]
         if count > active[-1].max_calls:
             text = (
                 f"more than {active[-1].max_calls} AWS calls in one test: a pagination or retry loop "
@@ -769,34 +1114,73 @@ def _answer_one(
 ) -> Any:
     service, op = model.service_model.service_name, model.name
     near: list[str] = []
-    if not any(m.record for m in active) and all(m.limits for m in active):
-        over = limits.check(service, op, request)  # before any stub or moto: AWS refuses these whatever else is true
+    failed: list[dict] = []  # batch entries AWS refuses one by one, in the answer of a call that succeeds
+    region = _call_region(service, context, client)
+    if not any(m.record for m in active):  # permissions first: AWS's answer to a caller who may not do it at all
+        on_moto = any(service in m.moto for m in active)
+        spared = tuple(m.access for m in active if m.access.spares(m.weather.is_the_tests_own))
+        denied = access.check(
+            [m.access for m in active], service, op, context.get("mockkit_params", {}), region, client, on_moto, spared
+        )
+        if denied:
+            return _denied(active, denied, model, request, client, logged)
+    if not any(m.record for m in active) and limits.in_force(active):
+        # before any stub or moto: AWS refuses these whatever else is true. The typed request: bytes count as bytes
+        sent, on_moto = context.get("mockkit_params", {}), any(service in m.moto for m in active)
+        over = limits.check(service, op, sent, _own_limit if on_moto else None)
+        failed = limits.failed_entries(service, op, sent)
+        if limits.in_force(active) == "warn":
+            notes = ([over["hint"]] if over else []) + [f"entry {f['Id']}: {f['Message']}" for f in failed]
+            for note in notes:
+                warnings.warn(f"{service}.{op}: {note}", stacklevel=2)
+            over, failed = None, []
         if over:
             for log, c in logged:
                 log.answered(c, "limits")
+            for m in active:
+                m.refused.append(f"{service}.{op} got {over['code']} from mockkit: {over['hint']}")
             refusal = {
                 "service": service,
                 "operation": op,
                 "_src": "limits",
                 "error": {k: over[k] for k in ("code", "message", "status")},
             }
+            response, parsed = active[-1]._build(refusal, model, request, _is_async(client))
+            # AWS's text stays AWS's text: code may compare it. Why mockkit says so is here and in the test report
+            parsed["ResponseMetadata"]["HTTPHeaders"]["x-mockkit-limit"] = over["hint"]
+            return response, parsed
+        lost = active[0].transactions.refuse(service, op, request, [e for m in active for e in m.entries])
+        if lost:
+            for log, c in logged:
+                log.answered(c, "transactions")
+            refusal = {"service": service, "operation": op, "_src": "transactions", "error": lost}
             return active[-1]._build(refusal, model, request, _is_async(client))
+    request, ready = weather.debts(model, request, context)
+    if ready is not None:
+        for log, c in logged:
+            log.answered(c, "weather")
+        return ready
     for m in reversed(active):
         if m.record:
             context["mockkit_record"] = m
             return None
-        hit = m._find(model, request, near, context.get("client_region") or "us-east-1")
+        hit = m._find(model, request, near, region)
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
-            return m._build(hit, model, request, _is_async(client))
+            answer = m._build(hit, model, request, _is_async(client))
+            if failed and "Error" not in answer[1]:
+                limits.fail_entries(service, answer[1], failed)
+            active[0].transactions.follow(service, op, request, answer[0].status_code, answer[1])
+            return answer
     if any(service in m.moto for m in active):
         from . import moto_backend
 
         for log, c in logged:
             log.answered(c, "moto")
         moto_backend.attach(client)
-        return None
+        context["mockkit_moto"], context["mockkit_failed"] = True, failed
+        return weather.from_moto(model, context)
     stub = paste.aws_stub(
         service,
         op,
@@ -823,20 +1207,62 @@ def _answer_one(
     raise MockError(text)
 
 
-def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> None:
+def _denied(
+    active: list[AwsMock], denied: dict, model: OperationModel, request: dict, client: BaseClient | None, logged: list
+) -> Any:
+    """The answer to a call that `deny` or `policy` refuses. Which rule it was is in a header and in the test report."""
+    for log, c in logged:
+        log.answered(c, "access")
+    target = f"{model.service_model.service_name}.{model.name}"
+    said = denied["error"]["code"] if "error" in denied else "an error for each entry"
+    for m in active:
+        m.refused.append(f"{target} got {said} from mockkit: {denied['hint']}")
+    refusal = {k: v for k, v in denied.items() if k != "hint"}
+    refusal.update(service=model.service_model.service_name, operation=model.name, _src="access")
+    response, parsed = active[-1]._build(refusal, model, request, _is_async(client))
+    parsed["ResponseMetadata"]["HTTPHeaders"]["x-mockkit-access"] = denied["hint"]
+    return response, parsed
+
+
+def _own_limit(arn: str) -> int | None:
+    from . import moto_backend
+
+    return moto_backend.max_message_size(arn)
+
+
+def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> Any:
     rec = context.get("mockkit_record")
+    streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
+    if rec is not None and inspect.iscoroutinefunction(getattr(parsed.get(streaming), "read", None)):
+        return _keep_async(http_response, parsed, model, context, streaming)  # aiobotocore awaits it
     if rec is not None:
         rec._keep(http_response, parsed, model, context)
+    if context.get("mockkit_failed"):
+        limits.reword(parsed, context["mockkit_failed"])
+    weather.after(http_response, parsed, model, context)
     with _STATE["lock"]:
         listeners = [fn for m in _ACTIVE for fn in m.listeners]
-    if listeners and not getattr(SETUP, "on", False) and http_response.status_code < 300:
+        watchers = [fn for m in _ACTIVE for fn in m.watchers]
+    if (listeners or watchers) and not getattr(SETUP, "on", False) and http_response.status_code < 300:
         region = context.get("client_region") or "us-east-1"
         params = context.get("mockkit_params", {})
+        for fn in watchers:
+            fn(model.service_model.service_name, model.name, params, parsed)
         for message in events.sent(
             model.service_model.service_name, model.name, params, parsed, region, _ACTIVE[-1].clock if _ACTIVE else None
         ):
+            message.moto = "mockkit_moto" in context
             for fn in listeners:
                 fn(message)
+
+
+async def _keep_async(http_response: Any, parsed: dict, model: OperationModel, context: dict, name: Any) -> None:
+    """Record an answer whose body has to be awaited: it is read here, and the code gets a new body with the same
+    bytes."""
+    data = await parsed[name].read()
+    parsed[name] = StreamingBody(io.BytesIO(data), len(data))
+    _keep(http_response, parsed, model, context)
+    parsed[name] = _body(data, True)
 
 
 def _untyped(shape: Shape | None, v: Any) -> Any:
@@ -867,21 +1293,37 @@ class AwsMock:
 
     max_calls = 1000
 
-    def __init__(self, entries: list[dict] | None = None, record: bool = False, limits: bool = True):
+    def __init__(
+        self,
+        entries: list[dict] | None = None,
+        record: bool = False,
+        limits: bool | str | None = None,
+        complete_answers: bool = False,
+    ):
         self.entries: list[dict] = []
         self.record = record
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
         self.clock = Clock()  # replaced by the Kit's own: event times and delays read it
-        self.limits: bool = limits  # refuse requests over the documented AWS limits (mockkit.limits)
+        # refuse requests over the documented AWS limits (mockkit.limits); "warn": say so and answer all the same;
+        # None: the mock around this one says it, and with none around it they are refused
+        self.limits: bool | str | None = None if limits is None else limits_mode(limits, "AwsMock")
+        self.refused: list[str] = []  # what the limits and permissions refused, for the test report
+        self.access = access.Access()  # `deny` and `policy`
+        self.complete_answers = complete_answers  # required output members must be there; `partial` lets a stub out
         self.regions: set[str] = set()  # Regions the recorded calls went to, for the recording header
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
+        self.notes: list[str] = []  # doubts about stubs that load all the same, for the end report and `mockkit check`
         self.memory = Memory()
+        self.transactions = DataApiTransactions()  # the ids the RDS Data API has given out
+        self.weather = weather.Weather()  # calm; replaced by the Kit's
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures
+        self.expected: list[tuple[tuple[int, str], str, str, str]] = []  # those a kit.expect_no_stub() block took
         self.busy = 0  # answers being worked out right now (answer functions run outside every lock)
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
+        self.watchers: list[Any] = []  # called with every successful call: service, operation, request, answer
         self._lock = threading.Lock()
         self.add(entries or [])
 
@@ -892,12 +1334,44 @@ class AwsMock:
             e = copy.deepcopy(e)
             if "_src" in e:
                 e["_used"] = 0
-            check_entry(prepare(e, "aws", f"inline#aws[{n + i}]"))
+            prepare(e, "aws", f"inline#aws[{n + i}]")
+            e["_complete"] = bool(e.get("complete", self.complete_answers and not e.get("partial")))
+            check_entry(e)
             if "match" in e:  # normalise once to the JSON form requests are compared in (plain -> typed too)
                 e["_match"] = self._normal(e, e["match"])
+            if e.get("strict_pages"):
+                self._add_page(e)
             self.memory.declare(e)
+            self.notes += [note for note in (undeclared_code(e), _other_region(e)) if note]
             with self._lock:
                 self.entries.append(e)
+
+    def _add_page(self, e: dict) -> None:
+        """A `strict_pages` stub is the next page of the one before it when that one's answer holds a token, else the
+        first page of a new listing."""
+        target = f"{e['service']}.{e['operation']}"
+        pager = _paginator(e["service"], e["operation"])
+        if pager is None:
+            raise MockError(
+                f"{e['_src']}: `strict_pages`: {target} has no pages (no paginator in botocore, no NextToken)"
+            )
+        if "paged" in e:
+            raise MockError(f"{e['_src']}: `paged` makes the pages of its list itself; leave `strict_pages` out")
+        if not isinstance(e.get("response"), dict):
+            raise MockError(f"{e['_src']}: `strict_pages` needs a `response`: the token in it leads to the next page")
+        more = pager.get("more_results")
+        if more and jmespath.search(more, e["response"]) is None:
+            tokens = [t for t in _several(pager["output_token"]) if e["response"].get(t)]
+            if tokens:
+                raise MockError(
+                    f"{e['_src']}: `strict_pages`: the answer holds {', '.join(tokens)} without `{more}`: AWS sends "
+                    f"`{more}: true` with it, and botocore's paginator stops where it is missing"
+                )
+        same = [x for x in self.entries if "_page" in x and f"{x['service']}.{x['operation']}" == target]
+        if same and next_tokens(pager, same[-1]["response"]):
+            e["_listing"], e["_page"] = same[-1]["_listing"], same[-1]["_page"] + 1
+        else:
+            e["_listing"], e["_page"] = _Listing(pager), 1
 
     @staticmethod
     def _normal(e: dict, match: dict) -> Any:
@@ -920,6 +1394,7 @@ class AwsMock:
                 patchers = [mock.patch.object(BaseClient, "_make_api_call", wrapper)]
                 patchers += _async_patchers()
                 patchers += _waiter_patchers()
+                patchers.append(_token_patcher())
                 for p in patchers:
                     p.start()
                 _STATE["patch"] = patchers
@@ -938,11 +1413,15 @@ class AwsMock:
                 # it is unsafe, and with no active mock the handlers return at once
 
     def unused(self) -> list[str]:
-        return unused(self.entries)
+        return unused(self.entries) + self.access.unused()
 
     def _find(self, model: OperationModel, params: dict, near: list[str], region: str = "us-east-1") -> dict | None:
         service, op = model.service_model.service_name, model.name
+        dropped = False  # a token was dropped: no listing answers, also not a later one with the same match
         with self._lock:
+            again = jobs.started_before(self.entries, service, op, params, region)
+            if again is not None:
+                return self._filled(again)
             for e in self.entries:
                 if e["service"] != service or e["operation"] != op:
                     continue
@@ -950,7 +1429,8 @@ class AwsMock:
                 if e.get("region") and e["region"] != region:  # AWS answers the resource's not-found error here
                     near.append(f"  {e['_src']}: the stub is for Region {e['region']}, the client is in {region}")
                     continue
-                if not available(e):
+                first = e.get("_page") == 1  # looked at when used up too: it is the one that knows of a dropped token
+                if not available(e) and not first:
                     near.append(f"  {e['_src']}: used up (times={e['times']})")
                     continue
                 if self.memory.used_in(e.get("match")):
@@ -961,11 +1441,25 @@ class AwsMock:
                         near.append(f"  {e['_src']}: needs ${{{unset}}}, which no earlier call has set")
                         continue
                 if matches(expected, params) or matches(expected, _without_accounts(params)):
+                    if "_page" in e:
+                        listing = e["_listing"]
+                        own = any(name in e.get("match", {}) for name in listing.names)
+                        why = listing.refuses(e["_page"], params, own)
+                        if first and why and listing.dropped is not None:
+                            dropped = dropped or not any(name in params for name in listing.names)
+                        if why is None and dropped:
+                            why = "not looked at: the token of an earlier listing was dropped"
+                        if why is None and not available(e):
+                            why = f"used up (times={e['times']})"
+                        if why:
+                            near.append(f"  {e['_src']}: {why} (strict_pages)")
+                            continue
                     self.memory.bind(expected, params, e["_src"])
                     if e.get("remember"):
                         self.memory.remember(e, _untyped(model.input_shape, params) if e.get("plain") else params)
                     hit = self._filled(e)  # with this call's values, before another thread's call changes them
                     e["_used"] += 1
+                    jobs.keep_token(e, params, region)
                     return hit
                 else:
                     near.append(f"  {e['_src']}: {mismatch(expected, params)}")
@@ -997,7 +1491,13 @@ class AwsMock:
                 return {
                     "StatusCode": 200,
                     "FunctionError": "Unhandled",
-                    "Payload": {"errorMessage": str(err), "errorType": type(err).__name__},
+                    "Payload": {
+                        "errorMessage": str(err),
+                        "errorType": type(err).__name__,
+                        # as the Python runtime writes it (recorded: fidelity/recorded/aws/pricing_error.json), from
+                        # the function's own first frame on
+                        "stackTrace": traceback.format_list(traceback.extract_tb(err.__traceback__)[1:]),
+                    },
                 }
             text = f"{e['_label']} raised {type(err).__name__}: {err}"
             with self._lock:
@@ -1009,31 +1509,44 @@ class AwsMock:
 
     def _build(self, e: dict, model: OperationModel, params: dict, is_async: bool = False) -> tuple:
         plain = bool(e.get("plain"))
+        if (
+            "_choose" in e and "error" not in e
+        ):  # the answer depends on the request: {"response": ...} or {"error": ...}
+            e = {**{k: v for k, v in e.items() if k not in ("response", "error")}, **e["_choose"](e, params)}
         if "error" in e:
             err = e["error"]
-            shape = model.service_model.shape_for_error_code(err["code"])
-            status = int(err["status"]) if "status" in err else _default_status(shape, str(err["code"]))
+            sm, code = model.service_model, str(err["code"])
+            shape = _error_shape(sm, code)
+            status = int(err["status"]) if "status" in err else _default_status(sm, shape, code)
             parsed = to_wire(shape, dict(err.get("extra", {})), plain) if shape else dict(err.get("extra", {}))
-            parsed["Error"] = {"Code": err["code"], "Message": err.get("message", "")}
+            parsed["Error"] = {**_wire_error(sm, shape, code), "Message": err.get("message", "")}
             parsed["ResponseMetadata"] = _meta(status)
             return AWSResponse(None, status, {}, None), parsed
+        kind = params.get("InvocationType") if (e["service"], e["operation"]) == ("lambda", "Invoke") else None
         if "from_document" in e:
             from .textract import build
 
             body = build(e, model.name, params)
+        elif "_answer" in e and kind == "DryRun":  # AWS checks the call and does not run the function
+            body = {}
         elif "_answer" in e:
             body = self._call_answer(e, model, params)
         else:
-            body = copy.deepcopy(e.get("response", {}))
+            body = copy.deepcopy(jobs.page(e, params) if "paged" in e else e.get("response", {}))
         parsed = wire_response(e, model, body, is_async)
-        status = 200
-        if (e["service"], e["operation"]) == ("lambda", "Invoke") and params.get("InvocationType") in LAMBDA_NO_REPLY:
+        status = int(model.http.get("responseCode") or 200)  # S3 DeleteObject 204, Lambda CreateFunction 201
+        if kind in LAMBDA_NO_REPLY:
             # Event and DryRun never return the function's answer, whatever the stub says (checked on AWS, 2026-12-20)
-            status = LAMBDA_NO_REPLY[params["InvocationType"]]
+            status = LAMBDA_NO_REPLY[kind]
             parsed["StatusCode"] = status
-            parsed["Payload"] = StreamingBody(io.BytesIO(b""), 0)
+            parsed["Payload"] = _body(b"", is_async)
             for key in ("FunctionError", "LogResult", "ExecutedVersion"):
                 parsed.pop(key, None)
+        if "_page" in e:
+            found = next_tokens(_paginator(e["service"], e["operation"]) or {}, parsed)
+            members = model.input_shape.members if model.input_shape else {}
+            with self._lock:
+                e["_listing"].answered(e["_page"], {k: to_json(members.get(k), v) for k, v in found.items()})
         parsed["ResponseMetadata"] = _meta(status)
         return AWSResponse(None, status, {}, None), parsed
 
@@ -1054,13 +1567,13 @@ class AwsMock:
         streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
         if "Error" in body:
             err = body.pop("Error")
-            shape = model.service_model.shape_for_error_code(err.get("Code", ""))
+            shape = _error_shape(model.service_model, str(err.get("Code", "")))
             entry["error"] = {
                 "code": err.get("Code"),
                 "message": err.get("Message", ""),
                 "status": http_response.status_code,
             }
-            known = {s.name for s in model.service_model.error_shapes} | GENERIC_ERRORS
+            known = _known_codes(model.service_model)
             if err.get("Code") not in known and not re.fullmatch(r"[3-5][0-9][0-9]", str(err.get("Code"))):
                 entry["error"]["unmodeled"] = True  # real, but not in the botocore model: keep it loadable
             if body:

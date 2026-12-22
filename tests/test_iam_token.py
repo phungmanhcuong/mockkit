@@ -31,7 +31,7 @@ def test_a_fresh_token_for_the_right_user_is_accepted():
     [
         (token(user="other"), "DBUser 'other'"),
         (token(age_min=16), "expired"),
-        (token(age_min=-30), "in the future"),
+        (token(age_min=-24 * 60), "in the future"),  # made when the run starts, read when it gets here
         (token().replace("Action=connect", "Action=other"), "Action"),
         (token().replace(SIG, "abc"), "Signature"),
         ("plain", "not an RDS IAM token"),

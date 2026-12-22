@@ -1,7 +1,8 @@
 """The parts of a mock file that start a test and check it at the end.
 
 `env`        environment variables for the test
-`resources`  moto tables (with items), queues, topics and buckets (with objects), made when the test starts
+`resources`  moto tables (with items), queues, topics, buckets (with objects), and what connects them: subscriptions,
+             rules and notifications; made when the test starts
 `expect`     what must be true when the test ends: queue contents, table contents, bucket contents, call counts
 
 All three are checked when the file is loaded: a misspelled key is an error, never a check that is skipped."""
@@ -15,15 +16,33 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .spec import MockError, matches
+from . import access
+from .spec import MockError, check_operators, matches
 
 if TYPE_CHECKING:
     from . import Kit
 
 KEYS = ("env", "resources", "expect")
-SERVICES = {"tables": "dynamodb", "queues": "sqs", "topics": "sns", "buckets": "s3"}
+SERVICES = {
+    "tables": "dynamodb",
+    "queues": "sqs",
+    "topics": "sns",
+    "buckets": "s3",
+    "subscriptions": "sns",
+    "rules": "events",
+    "notifications": "s3",
+}
+RESOURCE_KEYS = {  # the keys of one table, queue, ...; those of the last three and the queue are the helpers' options
+    "tables": {"key", "sort", "items", "gsi", "lsi", "stream", "ttl"},
+    "queues": {
+        *("name", "visibility_timeout", "delay_seconds", "dead_letter", "max_receive_count"),
+        "content_based_deduplication",
+    },
+    "subscriptions": {"topic", "to", "filter_policy", "filter_scope", "raw"},
+    "rules": {"pattern", "to", "bus", "enabled"},
+    "notifications": {"bucket", "to", "events", "prefix", "suffix"},
+}
 EXPECT = ("queues", "tables", "buckets", "calls")
-TABLE_KEYS = {"key", "sort", "items"}
 PLACE = re.compile(r"\{(queue|topic)\.([^{}\s]+)\}")
 OPERATORS = ({"$regex"}, {"$exists"}, {"$json"}, {"$unordered"})
 MAX_MESSAGES = 10_000
@@ -35,10 +54,12 @@ def _only(value: Any, kind: type | tuple[type, ...], what: str, example: str) ->
     return value
 
 
-def _keys(given: dict, allowed: Any, what: str) -> None:
+def _keys(given: dict, allowed: Any, what: str, places: bool = False) -> None:
+    """`places`: `region` and `account` are allowed too; access.places() has read and removed them by now."""
     bad = sorted(set(given) - set(allowed))
     if bad:
-        raise MockError(f"{what}: unknown key(s) {bad}; allowed {sorted(allowed)}")
+        known = {*allowed, "region", "account"} if places else allowed
+        raise MockError(f"{what}: unknown key(s) {bad}; allowed {sorted(known)}")
 
 
 def _body(value: Any, folder: Path, what: str) -> bytes:
@@ -107,7 +128,7 @@ def same(expected: Any, actual: Any) -> bool:
         absent = {k for k, v in expected.items() if v == {"$exists": False}}
         if set(expected) - absent != set(actual):
             return False
-        return all(same(v, actual[k]) for k, v in expected.items() if k not in absent)
+        return all(v == {"$exists": True} or same(v, actual[k]) for k, v in expected.items() if k not in absent)
     if isinstance(expected, list) and isinstance(actual, AnyOrder):
         return same_items(expected, list(actual))
     if isinstance(expected, list):
@@ -142,14 +163,18 @@ class Scene:
     def __init__(self) -> None:
         self.env: dict[str, str] = {}
         self.tables: dict[str, dict] = {}
-        self.queues: list[str] = []
+        self.queues: dict[str, dict] = {}  # name -> its options
         self.topics: list[str] = []
         self.buckets: dict[str, dict[str, bytes]] = {}
+        self.subscriptions: list[dict] = []
+        self.rules: dict[str, dict] = {}
+        self.notifications: list[dict] = []
         self.expect: dict[str, dict] = {k: {} for k in EXPECT}
         self.names: dict[str, str] = {}  # "queue.ship" -> its URL, "topic.x" -> its ARN, once created
         self.checked = False  # the end checks ran (once, also when the plugin ran them before the mocks stop)
         self._read: dict[str, list] = {}  # only when moto cannot be looked into: messages taken out so far
         self._region: str | None = None  # where the resources were made; the end checks look there
+        self.places: access.Places = {}  # those that name a Region or an account of their own
 
     def reset(self) -> None:
         """Before each start: nothing is left of an earlier run of the same Kit."""
@@ -166,18 +191,35 @@ class Scene:
                 raise MockError(f"{name}: env.{k} must be text (and a name has no '=' or null character); got {v!r}")
         res = _only(doc.get("resources", {}), dict, f"{name}: `resources`", "an object")
         _keys(res, SERVICES, f"{name}: resources")
+        res, own_places = access.places(res, name)
         exp = _only(doc.get("expect", {}), dict, f"{name}: `expect`", "an object")
         _keys(exp, EXPECT, f"{name}: expect")
+        for what, part in [("expect", doc.get("expect")), *((f"expect.{k}", v) for k, v in exp.items())]:
+            if part == {}:
+                raise MockError(f"{name}: `{what}` is empty, so it checks nothing; say what must be true, or delete it")
         tables = {
             n: self._table(n, t, name)
             for n, t in _only(
                 res.get("tables", {}), dict, f"{name}: resources.tables", "an object of table names"
             ).items()
         }
-        queues = _only(res.get("queues", []), list, f"{name}: resources.queues", 'a list of names, e.g. ["jobs"]')
+        queue_list = _only(res.get("queues", []), list, f"{name}: resources.queues", 'a list of names, e.g. ["jobs"]')
+        queue_options = [self._queue(q, f"{name}: resources.queues") for q in queue_list]
+        queues = [q["name"] for q in queue_options]
         topics = _only(res.get("topics", []), list, f"{name}: resources.topics", 'a list of names, e.g. ["news"]')
         for n in [*queues, *topics]:
             _only(n, str, f"{name}: a queue or topic name", "text")
+        connections = {
+            part: [
+                self._connection(c, needed, part, f"{name}: resources.{part}[{i}]")
+                for i, c in enumerate(_only(res.get(part, []), list, f"{name}: resources.{part}", "a list of objects"))
+            ]
+            for part, needed in (("subscriptions", "topic"), ("notifications", "bucket"))
+        }
+        rules = {
+            n: self._connection(r, "pattern", "rules", f"{name}: resources.rules.{n}")
+            for n, r in _only(res.get("rules", {}), dict, f"{name}: resources.rules", "an object of rule names").items()
+        }
         buckets: dict[str, dict[str, bytes]] = {}
         for b, objects in _only(
             res.get("buckets", {}), dict, f"{name}: resources.buckets", "an object of bucket names"
@@ -187,10 +229,12 @@ class Scene:
         checks: dict[str, dict] = {k: _only(exp.get(k, {}), dict, f"{name}: expect.{k}", "an object") for k in EXPECT}
         for q, want in checks["queues"].items():
             _only(want, list, f"{name}: expect.queues.{q}", "the list of messages the queue must hold")
+            check_operators(want, f"{name}: expect.queues.{q}")
         for t, want in checks["tables"].items():
             _only(want, list, f"{name}: expect.tables.{t}", "the list of items the table must hold")
             for item in want:
                 _only(item, dict, f"{name}: expect.tables.{t}: an item", "an object")
+            check_operators(want, f"{name}: expect.tables.{t}")
         held: dict[str, dict[str, bytes]] = {}
         for b, want in checks["buckets"].items():
             _only(want, dict, f"{name}: expect.buckets.{b}", "an object of keys to content")
@@ -207,6 +251,7 @@ class Scene:
             + [f"queue {n}" for n in queues if n in self.queues or queues.count(n) > 1]
             + [f"topic {n}" for n in topics if n in self.topics or topics.count(n) > 1]
             + [f"bucket {n}" for n in buckets if n in self.buckets]
+            + [f"rule {n}" for n in rules if n in self.rules]
             + [f"expect.{k}.{n}" for k in EXPECT for n in checks[k] if n in self.expect[k]]
         )
         if twice:
@@ -214,11 +259,36 @@ class Scene:
         for k, v in env.items():
             self.env.setdefault(k, v)
         self.tables.update(tables)
-        self.queues += queues
+        self.queues.update({q.pop("name"): q for q in queue_options})
+        self.subscriptions += connections["subscriptions"]
+        self.notifications += connections["notifications"]
+        self.rules.update(rules)
         self.topics += topics
         self.buckets.update(buckets)
+        self.places.update(own_places)
         for k in EXPECT:
             self.expect[k].update(checks[k])
+
+    @staticmethod
+    def _queue(q: Any, what: str) -> dict:
+        """A name, or an object with the name and the options of `mockkit.queue`."""
+        if isinstance(q, str):
+            return {"name": q}
+        _only(q, (str, dict), f"{what}: a queue", 'a name or an object like {"name": "jobs", "delay_seconds": 5}')
+        _keys(q, RESOURCE_KEYS["queues"], what, places=True)
+        if not isinstance(q.get("name"), str):
+            raise MockError(f"{what}: a queue needs a name; got {q!r}")
+        return dict(q)
+
+    @staticmethod
+    def _connection(c: Any, needed: str, part: str, what: str) -> dict:
+        """A subscription, rule or notification: what it is for, and where it sends."""
+        _only(c, dict, what, f"an object with {needed!r} and 'to'")
+        _keys(c, RESOURCE_KEYS[part], what)
+        for k in (needed, "to"):
+            if k not in c:
+                raise MockError(f"{what} needs {k!r}")
+        return dict(c)
 
     @staticmethod
     def _table(n: str, t: Any, name: str) -> dict:
@@ -226,8 +296,8 @@ class Scene:
         if isinstance(t, list):
             t = {"items": t}
         _only(t, dict, what, 'a list of items, or {"key": "pk", "sort": "sk", "items": [...]}')
-        _keys(t, TABLE_KEYS, what)
-        out = {"key": t.get("key", "pk"), "sort": t.get("sort"), "items": t.get("items", [])}
+        _keys(t, RESOURCE_KEYS["tables"], what, places=True)
+        out = {**t, "key": t.get("key", "pk"), "sort": t.get("sort"), "items": t.get("items", [])}
         _only(out["key"], str, f"{what}.key", "the name of the partition key")
         if out["sort"] is not None:
             _only(out["sort"], str, f"{what}.sort", "the name of the sort key")
@@ -249,8 +319,7 @@ class Scene:
 
     def services(self) -> tuple[str, ...]:
         """The moto services the declared resources need."""
-        used = {"tables": self.tables, "queues": self.queues, "topics": self.topics, "buckets": self.buckets}
-        return tuple(sorted(SERVICES[k] for k, v in used.items() if v))
+        return tuple(sorted({service for part, service in SERVICES.items() if getattr(self, part)}))
 
     # -- start ---------------------------------------------------------------------------------------------
     def create(self, kit: Kit) -> None:
@@ -268,20 +337,80 @@ class Scene:
 
             self._region = boto3.session.Session().region_name  # the test's code may switch region later
         for n, t in self.tables.items():
-            kit.table(n, *t["items"], key=t["key"], sort=t["sort"])
-        for n in self.queues:
-            self.names[f"queue.{n}"] = kit.queue(n)
+            with access.at(self.places, f"tables.{n}") as region:
+                kit.table(n, *t["items"], region=region, **{k: v for k, v in t.items() if k != "items"})
+        policy = ("dead_letter", "max_receive_count")
+        for n, options in self.queues.items():
+            whole = any(k in options for k in policy) and not all(k in options for k in policy)
+            own = options if whole else {k: v for k, v in options.items() if k not in policy}
+            with access.at(self.places, f"queues.{n}") as region:
+                self.names[f"queue.{n}"] = kit.queue(n, region, **own)
+        for n, options in self.queues.items():  # when every queue is there, in whatever order the file has them
+            if "dead_letter" in options:
+                with access.at(self.places, f"queues.{n}") as region:
+                    moto_backend.redrive(n, options["dead_letter"], options["max_receive_count"], region)
         for n in self.topics:
-            self.names[f"topic.{n}"] = kit.topic(n)
+            with access.at(self.places, f"topics.{n}") as region:
+                self.names[f"topic.{n}"] = kit.topic(n, region)
+        kit.aws.access.homes = access.homes(self.places, self._region)
         if self.buckets:
             import boto3
 
             for b, objects in self.buckets.items():
-                kit.bucket(b)
+                kit.bucket(b, self._home(b))
                 with moto_backend.setup():
                     s3 = boto3.client("s3")
                     for key, body in objects.items():
                         s3.put_object(Bucket=b, Key=key, Body=body)
+        for s in self.subscriptions:  # in the Region and account of the topic
+            topic = s["topic"]
+            with access.at(self.places, f"topics.{topic}") as region:
+                named = self.names.get(f"topic.{topic}", topic)
+                kit.subscription(**{**s, "topic": named, "to": self._arn(s["to"])}, region=region)
+        for n, r in self.rules.items():  # in those of its queues
+            to = [self._arn(t) for t in ([r["to"]] if isinstance(r["to"], str) else r["to"])]
+            with access.at(self.places, self._shared(f"rule {n!r}", r["to"])) as region:
+                kit.rule(n, **{**r, "to": to}, region=region)
+        for one in self.notifications:  # after the first objects: they were there before the test
+            kit.notification(**{**one, "to": self._arn(one["to"])}, region=self._home(one["bucket"]))
+
+    def _arn(self, to: str) -> str:
+        """The target of a connection: the ARN of a declared queue or topic, else as it was written."""
+        from . import moto_backend
+
+        kind, _, name = to.rpartition(":")
+        if kind == "sns":
+            return self.names.get(f"topic.{name}", to)
+        if kind in ("", "sqs") and name in self.queues:
+            with access.at(self.places, f"queues.{name}") as region:
+                return moto_backend.queue_arn(name, region)
+        return to
+
+    def _shared(self, what: str, to: str | list[str]) -> str:
+        """Which declared target has the place of all of them, as a key of `places`. moto delivers the events of a rule
+        and the notifications of a bucket only there."""
+        found = {}
+        for t in [to] if isinstance(to, str) else to:
+            kind, _, name = t.rpartition(":")
+            part = {"": "queues", "sqs": "queues", "sns": "topics"}.get(kind)
+            if part and name in getattr(self, part):
+                region, account = self.places.get(f"{part}.{name}", (None, None))
+                found[region or self._region, account] = f"{part}.{name}"
+        if len(found) > 1:
+            raise MockError(f"{what}: its targets {', '.join(found.values())} are not in one Region and account")
+        return next(iter(found.values()), "")
+
+    def _home(self, bucket: str) -> str | None:
+        """The Region of a bucket: the one its notifications go to. "The Amazon SQS queue must be in the same AWS Region
+        as your Amazon S3 bucket"
+        (https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)."""
+        to = [n["to"] for n in self.notifications if n["bucket"] == bucket]
+        region, account = self.places.get(self._shared(f"notifications of the bucket {bucket!r}", to), (None, None))
+        if account:
+            raise MockError(
+                f"notifications of the bucket {bucket!r}: moto delivers them inside the default account only"
+            )
+        return region
 
     def expand(self, name: str, text: str) -> str:
         """`{queue.NAME}` -> the queue's URL, `{topic.NAME}` -> the topic's ARN. Other braces are left alone."""
@@ -308,7 +437,8 @@ class Scene:
             r = self._region
             with moto_backend.setup():
                 for q, want in self.expect["queues"].items():
-                    got = self._messages(boto3.client("sqs", region_name=r), q, self.names[f"queue.{q}"])
+                    with access.at(self.places, f"queues.{q}") as own:
+                        got = self._messages(boto3.client("sqs", region_name=own or r), q, self.names[f"queue.{q}"])
                     ok = same(want, got) if q.endswith(".fifo") else same_items(want, got)
                     if not ok:
                         order = "in this order" if q.endswith(".fifo") else "in any order"
@@ -316,7 +446,8 @@ class Scene:
                             f"expect.queues.{q}: the queue holds {_show(got)}\n  the file says ({order}) {_show(want)}"
                         )
                 for t, want in self.expect["tables"].items():
-                    got = self._items(boto3.resource("dynamodb", region_name=r).Table(t))
+                    with access.at(self.places, f"tables.{t}") as own:
+                        got = self._items(boto3.resource("dynamodb", region_name=own or r).Table(t))
                     if not same_items(want, got):
                         out.append(f"expect.tables.{t}: the table holds {_show(got)}\n  the file says {_show(want)}")
                 for b, want_objects in self.expect["buckets"].items():
@@ -341,7 +472,8 @@ class Scene:
             from moto.core.models import DEFAULT_ACCOUNT_ID
             from moto.sqs.models import sqs_backends
 
-            held = sqs_backends[DEFAULT_ACCOUNT_ID][sqs.meta.region_name].queues[name]._messages
+            account = url.split("/")[-2] or DEFAULT_ACCOUNT_ID
+            held = sqs_backends[account][sqs.meta.region_name].queues[name]._messages
             return [_message(m.body) for m in list(held)]
         except (ImportError, KeyError, AttributeError):  # another moto: read the queue as a client would
             got = self._read.setdefault(name, [])

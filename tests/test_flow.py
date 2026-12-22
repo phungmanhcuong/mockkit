@@ -435,7 +435,7 @@ def test_f(story):
     with pytest.raises(TypeError, match="already has one"):
         story.on("sqs:pack", "y", app.c)
     with pytest.raises(TypeError, match="queue name"):
-        story.on("kinesis:x", "y", app.c)
+        story.on("kafka:x", "y", app.c)
     with pytest.raises(ValueError, match="after, at_once, twice, manual"):
         story.delivery = "soon"
     story._consumers.clear()
