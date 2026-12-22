@@ -154,6 +154,23 @@
  },
  {
   "service": "dynamodb",
+  "operation": "PutItem",
+  "rule": "empty",
+  "path": "Item",
+  "unit": "item",
+  "max": 0,
+  "says": "no empty set",
+  "error": {
+   "code": "ValidationException",
+   "status": 400,
+   "message": "1 validation error detected: One or more parameter values were invalid: An {key} set  may not be empty"
+  },
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_PutItem.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": "conformance/snapshots/aws/dynamodb.empty-set.refused.json"
+ },
+ {
+  "service": "dynamodb",
   "operation": "TransactGetItems",
   "rule": "count",
   "path": "TransactItems",
@@ -420,6 +437,29 @@
  {
   "service": "sqs",
   "operation": "SendMessage",
+  "rule": "range",
+  "when": {
+   "QueueUrl": [
+    "*.fifo"
+   ]
+  },
+  "path": "DelaySeconds",
+  "min": 0,
+  "max": 0,
+  "says": "no `DelaySeconds` for a FIFO queue (the queue has it)",
+  "error": {
+   "code": "InvalidParameterValue",
+   "status": 400,
+   "message": "Value {value} for parameter DelaySeconds is invalid. Reason: The request include parameter that is not valid for this queue type."
+  },
+  "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": null,
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/sqs/test_sqs.snapshot.json"
+ },
+ {
+  "service": "sqs",
+  "operation": "SendMessage",
   "rule": "count",
   "path": "MessageAttributes",
   "max": 100,
@@ -668,6 +708,24 @@
   "checked": "2026-12-22",
   "verified_on_aws": null,
   "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/events/test_events.snapshot.json"
+ },
+ {
+  "service": "events",
+  "operation": "PutEvents",
+  "rule": "json",
+  "effect": "entry",
+  "path": "Entries.[]",
+  "field": "Detail",
+  "max": 0,
+  "says": "`Detail` a JSON object",
+  "error": {
+   "code": "MalformedDetail",
+   "status": 200,
+   "message": "Detail is malformed."
+  },
+  "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEventsResultEntry.html",
+  "checked": "2026-12-22",
+  "verified_on_aws": "conformance/snapshots/aws/events.put-events.malformed-detail.json"
  },
  {
   "service": "kinesis",

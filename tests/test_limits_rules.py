@@ -4,7 +4,7 @@ rules for one value of another field. No client and no moto, so mutation testing
 import pytest
 from limit_calls import ATTRIBUTE, KB400, MIB, item, put
 
-from mockkit import limits
+from mockkit import MockError, limits
 
 
 def text(service, operation, request):
@@ -100,6 +100,29 @@ def test_an_update_counts_its_key_and_the_values_it_sets():
     assert text("dynamodb", "UpdateItem", {"Key": item(3)}) is None
 
 
+def test_an_empty_set_is_found_at_any_depth_and_an_empty_list_or_map_is_fine():
+    def put_item(value):
+        return text("dynamodb", "PutItem", {"Item": {**item(1), "v": value}})
+
+    message = "1 validation error detected: One or more parameter values were invalid: An %s set  may not be empty"
+    assert put_item({"SS": []}) == message % "string"
+    assert put_item({"L": [{"S": ""}, {"M": {"k": {"NS": []}}}]}) == message % "number"
+    assert put_item({"M": {"k": {"BS": []}}}) == message % "binary"
+    for fine in ({"L": []}, {"M": {}}, {"S": ""}, {"SS": ["a"]}, {"NULL": True}):
+        assert put_item(fine) is None
+
+
+def test_a_fifo_queue_takes_no_delay_per_message():
+    def send(queue, delay):
+        return text("sqs", "SendMessage", {"QueueUrl": queue, "MessageBody": "x", "DelaySeconds": delay})
+
+    assert send("https://sqs/1/q", 5) is None and send("https://sqs/1/q.fifo", 0) is None
+    assert send("https://sqs/1/q.fifo", 5) == (
+        "Value 5 for parameter DelaySeconds is invalid. Reason: The request include parameter that is not valid for "
+        "this queue type."
+    )
+
+
 def test_batch_ids_and_sizes_name_the_entry_and_the_total():
     twice = {"Entries": [{"Id": "a"}, {"Id": "b"}, {"Id": "b"}]}
     assert text("sqs", "DeleteMessageBatch", twice) == "Id b repeated."
@@ -141,3 +164,113 @@ def test_part_numbers_start_at_one():
         text("s3", "UploadPart", {"PartNumber": 0}) == "Part number must be an integer between 1 and 10000, inclusive"
     )
     assert text("s3", "UploadPart", {"PartNumber": 1}) is None
+
+
+# --- the parts around the rules: the switch, the hint, a resource's own limit, entries, caps --------------------------
+
+
+def test_the_switch_takes_three_values_and_names_the_place_of_another():
+    assert [limits.mode(v, "x") for v in (True, False, "warn")] == [True, False, "warn"]
+    with pytest.raises(MockError) as e:
+        limits.mode("off", "orders.json")
+    assert str(e.value) == "orders.json: `limits` is true, false or \"warn\", got 'off'"
+
+
+def test_the_hint_names_the_limit_the_request_the_page_and_the_switch():
+    got = limits.check("sns", "Publish", {"Message": "x" * 262145})
+    assert got["hint"] == (
+        "mockkit limit: 262144 bytes, body and message attributes together (a topic's `MaximumMessageSize` changes "
+        "it); this request has 262145 (https://docs.aws.amazon.com/sns/latest/api/API_Publish.html); "
+        'switch off with "limits": false in the mock file, Kit(limits=False) or ini mockkit_limits'
+    )
+    assert (got["code"], got["status"], got["message"]) == (
+        "InvalidParameter",
+        400,
+        "Invalid parameter: Message too long",
+    )
+
+
+def test_a_resource_can_have_its_own_limit():
+    asked = []
+
+    def raised(arn):
+        asked.append(arn)
+        return {"arn:big": 300000, "arn:small": 1024}.get(arn)
+
+    def publish(size, **target):
+        return limits.check("sns", "Publish", {"Message": "x" * size, **target}, raised)
+
+    assert publish(300000, TopicArn="arn:big") is None and publish(300001, TopicArn="arn:big")
+    assert publish(1024, TopicArn="arn:small") is None
+    assert publish(1025, TopicArn="arn:small")["rule"]["max"] == 1024
+    assert publish(262144, TopicArn="arn:other") is None and publish(262145, TopicArn="arn:other")
+    assert publish(262145, PhoneNumber="1")
+    assert set(asked) == {"arn:big", "arn:small", "arn:other", ""}
+    asked.clear()
+    assert limits.check("sqs", "SendMessage", {"MessageBody": "x"}, raised) is None and not asked
+
+
+def test_the_size_of_events_counts_what_the_guide_counts():
+    entry = {"Source": "s", "DetailType": "dt", "Detail": "é", "Resources": ["r1", "r2"]}  # 1 + 2 + 2 + 4 = 9
+    rest = {"Source": "s", "DetailType": "d", "Detail": "x" * (MIB - 9 - 14 - 2)}
+    assert limits.check("events", "PutEvents", {"Entries": [{**entry, "Time": "2026-12-22"}, rest]}) is None
+    twice = limits.check("events", "PutEvents", {"Entries": [{**entry, "Time": 0}, {**rest, "Time": 0}]})
+    assert twice["message"] == "Total size of the entries in the request is over the limit."
+    assert f"this request has {MIB + 14} " in twice["hint"]
+    ignored = {**rest, "EventBusName": "a-long-name", "TraceHeader": "x"}
+    assert limits.check("events", "PutEvents", {"Entries": [{**entry, "Time": 0}, ignored]}) is None
+
+
+def test_the_entries_that_fail_alone_and_how_the_answer_says_so():
+    entries = [{"Id": f"e{i}", "DelaySeconds": d} for i, d in enumerate((0, -1, 900, 901))] + [{"Id": "none"}]
+    failed = limits.failed_entries("sqs", "SendMessageBatch", {"Entries": entries})
+    text = "Value {} for parameter DelaySeconds is invalid. Reason: DelaySeconds must be >= 0 and <= 900."
+    late = {"Code": "InvalidParameterValue"}
+    assert failed == [
+        {"n": 1, "Id": "e1", **late, "Message": text.format(-1)},
+        {"n": 3, "Id": "e3", **late, "Message": text.format(901)},
+    ]
+    before = {"Id": "e9", "Code": "Other"}
+    answer = {"Successful": [{"Id": "e0"}, {"Id": "e1"}], "Failed": [before, {"Id": "e3", "Code": "from the stub"}]}
+    limits.fail_entries("sqs", answer, failed)
+    assert answer == {
+        "Successful": [{"Id": "e0"}],
+        "Failed": [
+            before,
+            {"Id": "e1", "SenderFault": True, **late, "Message": text.format(-1)},
+            {"Id": "e3", "SenderFault": True, **late, "Message": text.format(901)},
+        ],
+    }
+    empty: dict = {}
+    limits.fail_entries("sqs", empty, failed[:1])
+    assert [f["Id"] for f in empty["Failed"]] == ["e1"] and "Successful" not in empty
+    assert limits.failed_entries("sqs", "SendMessage", {"DelaySeconds": 901}) == []
+
+
+def test_events_that_fail_alone_keep_their_place_in_the_answer():
+    entries = [{"Detail": d} for d in ("{}", "[1]", '{"a": 1}', "{", '"text"')] + [{"Source": "no detail"}]
+    failed = limits.failed_entries("events", "PutEvents", {"Entries": entries})
+    malformed = {"Code": "MalformedDetail", "Message": "Detail is malformed."}
+    assert failed == [{"n": n, "Id": str(n), **malformed} for n in (1, 3, 4)]
+    said = {"ErrorCode": "MalformedDetail", "ErrorMessage": "Detail is malformed."}
+    answer = {"FailedEntryCount": 1, "Entries": [{"EventId": "0"}, {"EventId": "1"}, {"ErrorCode": "Throttled"}]}
+    limits.fail_entries("events", answer, failed)
+    assert answer == {
+        "FailedEntryCount": 4,
+        "Entries": [{"EventId": "0"}, said, {"ErrorCode": "Throttled"}, said, said],
+    }
+    bare: dict = {}
+    limits.fail_entries("events", bare, failed[:1])
+    assert bare == {"FailedEntryCount": 1, "Entries": [{}, said]}
+
+
+def test_the_numbers_aws_lowers():
+    assert limits.caps("s3", "ListObjectsV2") == {"MaxKeys": 1000}
+    assert limits.caps("s3", "ListParts") == {"MaxParts": 1000}
+    assert limits.caps("s3", "GetObject") == {}
+    assert limits.check("s3", "ListObjectsV2", {"MaxKeys": 5000}) is None  # no error
+
+
+def test_every_row_is_in_one_group():
+    groups = [r for effect in ("refuse", "entry", "cap") for rows in limits.rows(effect).values() for r in rows]
+    assert len(groups) == len(limits.table()) and limits.rows() == limits.rows("refuse")

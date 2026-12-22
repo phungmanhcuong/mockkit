@@ -578,7 +578,7 @@ def limits_page() -> str:
         if r.get("effect") == "cap":
             return "no error, a shorter page"
         text = f"`{r['error']['code']}`, {r['error']['status']}"
-        return text + (", in `Failed` for that entry" if r.get("effect") == "entry" else "")
+        return text + (", for that entry only: the call succeeds" if r.get("effect") == "entry" else "")
 
     def seen(r: dict) -> str:
         if not r["verified_on_aws"]:

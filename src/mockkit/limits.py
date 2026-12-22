@@ -14,12 +14,13 @@ What a row counts (`rule`), always against `max`:
   sum_bytes    the size of all values at the `paths` together; `fixed` gives a value a size of its own
   range        a number, which must also be at least `min`
   copies       how often one value (an entry's Id, a DynamoDB item) is in the request
-  empty        how many lists at the path have nothing in them
+  empty        how many lists at the path have nothing in them (`unit: item`: how many sets of a DynamoDB item)
+  json         a text that must hold a JSON object (only for entries, see `effect`)
 
 Path: dotted names; `*` is every value of a map, `[]` every item of a list, `@names` the names of a map. `unit: item`
 sizes and compares DynamoDB items, `unit: update` is the part of an updated item that UpdateItem itself names. `when`
-limits a row to requests with one of these values in a field (null: the field is absent). `raised_by` names the
-field with the ARN of a resource whose own setting replaces `max` when moto holds it.
+limits a row to requests with one of these values in a field (null: the field is absent, "*.fifo": the end of it).
+`raised_by` names the field with the ARN of a resource whose own setting replaces `max` when moto holds it.
 
 `effect` is what goes wrong: by default the call is refused; `entry` fails that batch entry only and the call
 succeeds; `cap` lowers the number without an error."""
@@ -111,6 +112,18 @@ def _value_size(value: dict) -> int:
     return sum(_number_size(p) if kind in ("N", "NS") else _size(p) or 0 for p in parts)
 
 
+_SETS = {"SS": "string", "NS": "number", "BS": "binary"}
+
+
+def _empty_sets(value: dict) -> Iterator[str]:
+    """The kind of each empty set in a DynamoDB value, at any depth."""
+    ((kind, v),) = value.items()
+    if kind in _SETS and not v:
+        yield _SETS[kind]
+    for inner in v.values() if kind == "M" else v if kind == "L" else ():
+        yield from _empty_sets(inner)
+
+
 def item_size(item: dict) -> int:
     """The names and values of a DynamoDB item."""
     return sum(len(name.encode("utf-8")) + _value_size(v) for name, v in item.items())
@@ -182,7 +195,11 @@ def _measured(row: dict, request: dict) -> Iterator[tuple[str, Any]]:
         same = _same_items(request) if unit == "item" else [str(node) for _, node in found]
         yield from Counter(same).most_common(1)
     elif rule == "empty":
-        yield "", sum(node == [] for _, node in found)
+        if unit == "item":
+            empty = [kind for _, node in found for value in node.values() for kind in _empty_sets(value)]
+            yield "".join(empty[:1]), len(empty)
+        else:
+            yield "", sum(node == [] for _, node in found)
     else:  # range
         for key, node in found:
             yield key, node if isinstance(node, (int, float)) and not isinstance(node, bool) else None
@@ -194,7 +211,7 @@ def check(
     """The error AWS would answer for this request, or None: `code`, `status`, `message` (AWS's own text), `hint`
     (what mockkit has to say about it) and `rule`. `raised(arn)` gives a resource's own limit, if it has one."""
     for row in rows().get((service, operation), []):
-        if any(request.get(field) not in allowed for field, allowed in row.get("when", {}).items()):
+        if not all(_one_of(request.get(field), allowed) for field, allowed in row.get("when", {}).items()):
             continue
         if raised is not None and "raised_by" in row:
             row = {**row, "max": raised(request.get(row["raised_by"], "")) or row["max"]}
@@ -218,6 +235,11 @@ def check(
     return None
 
 
+def _one_of(value: Any, allowed: list) -> bool:
+    ends = tuple(a[1:] for a in allowed if isinstance(a, str) and a.startswith("*"))
+    return value in allowed or bool(ends) and str(value).endswith(ends)
+
+
 def _outside(row: dict, got: float) -> bool:
     return not row.get("min", float("-inf")) <= got <= row["max"]
 
@@ -228,17 +250,46 @@ def _text(text: str, key: str, got: Any, row: dict) -> str:
     return text
 
 
+def _is_json_object(text: Any) -> bool:
+    try:
+        return isinstance(json.loads(text), dict)
+    except (TypeError, ValueError):
+        return False
+
+
 def failed_entries(service: str, operation: str, request: dict) -> list[dict]:
-    """The `Failed` list of a batch answer: the entries AWS refuses one by one while the call itself succeeds."""
+    """The entries of a batch AWS refuses one by one while the call itself succeeds: `n` (which one), `Id`, `Code`,
+    `Message`."""
     out = []
     for row in rows("entry").get((service, operation), []):
-        for _, entry in _nodes(request, row["path"].split(".")):
+        for n, (_, entry) in enumerate(_nodes(request, row["path"].split("."))):
             got = entry.get(row["field"])
-            if got is not None and _outside(row, got):
+            if got is None:
+                continue
+            if not _is_json_object(got) if row["rule"] == "json" else _outside(row, got):
                 err = row["error"]
                 text = _text(err["message"], "", got, row)
-                out.append({"Id": entry.get("Id", ""), "SenderFault": True, "Code": err["code"], "Message": text})
+                out.append({"n": n, "Id": entry.get("Id", str(n)), "Code": err["code"], "Message": text})
     return out
+
+
+def fail_entries(service: str, answer: dict, failed: list[dict]) -> None:
+    """Put them into a stub's answer that says success: EventBridge answers by position, SQS by Id."""
+    if service == "events":
+        entries = answer.setdefault("Entries", [])
+        for f in failed:
+            entries += [{} for _ in range(f["n"] + 1 - len(entries))]
+            entries[f["n"]] = {"ErrorCode": f["Code"], "ErrorMessage": f["Message"]}
+        answer["FailedEntryCount"] = sum("ErrorCode" in e for e in entries)
+        return
+    ids = {f["Id"] for f in failed}
+    for part in ("Successful", "Failed"):
+        if part in answer:
+            answer[part] = [x for x in answer[part] if x.get("Id") not in ids]
+    answer["Failed"] = [
+        *answer.get("Failed", []),
+        *({"Id": f["Id"], "SenderFault": True, "Code": f["Code"], "Message": f["Message"]} for f in failed),
+    ]
 
 
 def caps(service: str, operation: str) -> dict[str, int]:

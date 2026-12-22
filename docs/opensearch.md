@@ -11,13 +11,15 @@ Every row below is a test in [`tests/test_opensearch.py`](../tests/test_opensear
 | REST + JSON: search, count, get, index, delete, cluster health, `GET /` | HTTP stub, `json` | works |
 | `HEAD` (index exists) | HTTP stub, status 200 / 404 | works |
 | NDJSON bodies: `_bulk`, `_msearch` | `match.ndjson`, line by line | works (plain and gzip) |
-| Scroll, point in time | one stub per page (`times: 1`), `match.json` on the id | works |
+| Scroll, point in time | one stub per page (`times: 1`), `match.json` on the id; the [store](#a-store-for-versions-and-points-in-time) checks that the id is open | works |
+| Optimistic concurrency (`if_seq_no`) | the [store](#a-store-for-versions-and-points-in-time) | works, opt-in |
 | SQL plugin (`jdbc`) and PPL | `/_plugins/_sql`, `/_plugins/_ppl` | works |
 | SQL `format=csv/txt/raw`, `_cat/*` | `text` answer + `Content-Type` | works with any HTTP client; `opensearch-py` cannot decode `text/csv` (nor against a real cluster) |
 | Errors (404, 409, 429, 403) | `error_stub(...)` | raise the client's own exceptions; opensearch-py retries 502, 503 and 504 by default, not 429 (set `retry_on_status=(429,)`) |
 | Basic auth, API key, bearer | `match.headers` | works |
-| SigV4 signing | `match.sigv4_service` (`es`, `aoss`) and `match.sigv4_region` | works, also presigned URLs |
+| SigV4 signing | `match.sigv4_service` (`es`, `aoss`) and `match.sigv4_region` | works, also presigned URLs; [verified](#verifying-the-signature) with test credentials |
 | Sync and async clients (`opensearch-py`, `AsyncOpenSearch`) | the same stubs | works |
+| APIs that Serverless does not have | `"opensearch": {"serverless": true}` | [refused](#opensearch-serverless) |
 | Managed domains, Serverless, Ingestion (control plane) | AWS stubs for `opensearch`, `opensearchserverless`, `osis`, checked against botocore's models | works; all 96 operations of `opensearch` are walked ([services](services.md)) |
 | Other languages (Java, Go, JS, .NET clients) | point them at `mockkit.url` | untested here; it is plain HTTP |
 | HTTPS / TLS | `tls=True`, certificate checking stays on | works with `opensearch-py` (sync, async, SigV4), `requests`, `httpx`, `urllib3` |
@@ -78,6 +80,32 @@ osk.bulk_stub(
 A request with a different document line gets no answer, and the failure names the part:
 `match.ndjson: ...`. A body that is one JSON value stays in `json`; `ndjson` is `None` for it.
 
+Leave the answer out and mockkit computes it: one item per action, in order, so no lost document hides behind a short
+hand-written answer. `errors` names the actions that fail, by document id or by position from 0:
+
+```python
+osk.bulk_stub(errors={"mug": osk.error("mapper_parsing_exception", "failed to parse field [price]", 400)})
+```
+
+In a mock file the same stub is:
+
+```json
+{
+  "http": [
+    {
+      "method": "POST",
+      "path": "/_bulk",
+      "bulk_errors": [
+        {"id": "mug", "status": 400, "error": {"type": "mapper_parsing_exception", "reason": "failed to parse field [price]"}}
+      ]
+    }
+  ]
+}
+```
+
+`"at": 0` instead of `id` means the first action. An entry that fits no action fails the test. A stub that has `items`,
+another status or `"errors": true` answers as written.
+
 ## As Given / When / Then
 
 The same stubs read well as [stories](writing-stories.md): the stub file is named after the business fact, the test
@@ -97,17 +125,96 @@ Five stories (search, a busy cluster that is retried, bulk indexing, SQL, search
 
 ## Verifying the signature
 
-A stub with `sigv4_service` (and optionally `sigv4_region`) matches by the scope the request is signed for. Give the mock
-the test credentials and it also recomputes the signature: `HttpMock(stubs, sigv4_credentials=("AKID", "secret"))` or
-`Kit(sigv4_credentials=...)`. A request signed with another secret or access key, with a changed path, query or
-body, or dated more than 15 minutes ago, then matches nothing, and the "why" line names the cause.
-`require_sigv4="aoss"` (on `HttpMock` or `Kit`) makes every request that is unsigned, signed for another service or
-badly signed get a 403 and fail the test. Not verified: presigned URLs (signature in the query string). The clock of the
-age check is the wall clock, not `kit.clock`.
+A stub with `sigv4_service` (and optionally `sigv4_region`) matches by the scope the request is signed for. Two keys of
+the mock file (or arguments of `Kit`, `HttpMock` and the marker, where the argument wins) make it a real check:
+
+```json
+{
+  "require_sigv4": "es",
+  "sigv4_credentials": {"access_key": "AKIDEXAMPLE", "secret_key": "test-secret"},
+  "http": [{"method": "POST", "path": "/products/_search", "json": {"hits": {"hits": []}}}]
+}
+```
+
+| Key | Does |
+|---|---|
+| `sigv4_credentials` | Recomputes the signature for stubs with `sigv4_service`: a request that AWS would refuse matches nothing, and the "why" line names the cause. Test credentials only. In Python a tuple: `("AKIDEXAMPLE", "test-secret")`, with a third item for a session token |
+| `require_sigv4` | Every HTTP request must be signed for this service (`es`, `aoss`, `s3`, ...). Another one gets a 403 and fails the test. Without credentials all but the access key and the signature is checked |
+
+| Checked | Refused when | Source |
+|---|---|---|
+| Header | `Authorization` is not `AWS4-HMAC-SHA256 Credential=..., SignedHeaders=..., Signature=...`, whatever text it holds | [signed request][sr] |
+| Presigned URL | the signature is not the one for this URL, `X-Amz-Expires` is not 1 to 604800, or that time has passed | [query parameters][qs] |
+| Signed headers | `host` or an `x-amz-*` header that was sent is not in `SignedHeaders` | [signed request][sr] |
+| Date | the day in the credential scope is not the day of `x-amz-date` (or `Date`); a header is older than 15 minutes | [troubleshooting][ts], [S3][s3] |
+| Body | it does not have the hash in `x-amz-content-sha256`. `UNSIGNED-PAYLOAD` is taken except for `aoss`; for S3 also `STREAMING-...`, whose chunk signatures are not checked | [signed request][sr] |
+| `aoss`, `s3` | the header `x-amz-content-sha256` is missing or not signed | [Serverless][sl] |
+| Session token | the credentials have one and the request has none, or another | [signed request][sr] |
+
+[sr]: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-create-signed-request.html
+[qs]: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sigv4-query-string-auth.html
+[ts]: https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-troubleshooting.html
+[s3]: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sig-v4-authenticating-requests.html
+[sl]: https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-clients.html#serverless-signing
+
+Dates are compared with the real time until the test moves `kit.clock`. After `kit.clock.advance(...)` it is that much
+later, so a presigned URL expires without a wait; a new request must then be signed at that time too (`freezegun`), or
+the clock put back with `kit.clock.set(datetime.now(timezone.utc))`.
+
+Two things differ from the letter of the documentation, because real clients do them: an unsigned `x-amz-content-sha256` is
+taken for services other than `aoss` and `s3` (`opensearch-py` before 3.2 sends it so), and a space in the query may be
+signed as `+` (`opensearch-py`) or `%20`.
+
+## A store for versions and points in time
+
+Off by default. `"opensearch": {"store": true}` keeps the documents the code writes, each with `_seq_no`, `_primary_term`
+and `_version`. Give documents to start with instead of `true`:
+
+```json
+{"opensearch": {"store": {"products": {"kettle": {"stock": 3}}}}, "http": []}
+```
+
+| Request | With the store |
+|---|---|
+| `PUT`/`POST _doc`, `_create`, `_update`, `DELETE _doc`, `_bulk` | kept; a stale `if_seq_no` / `if_primary_term` gets 409 `version_conflict_engine_exception`, `_create` on an existing id too |
+| `GET`/`HEAD _doc`, `_source` | the document, or 404 |
+| `_search` with a `pit` | refused with 404 unless the id was created, is not deleted and its `keep_alive` has not passed on `kit.clock`; 400 when the path names an index |
+| `_search/scroll` | refused with 404 unless a search with this `_scroll_id` was answered and it was not cleared |
+| `_search`, `_count`, `_msearch` hits | never: they come from stubs |
+
+Stubs answer first; the store answers what no stub does (not the two refusals: they come before stubs). An id that a stub
+hands out (`osk.pit("PIT1")`) counts as created. A request with `version`, `pipeline` or an update script is not answered,
+and the failure says so.
+
+## OpenSearch Serverless
+
+`"opensearch": {"serverless": true}` refuses the APIs a collection does not have, before any stub: `/_scripts` (stored
+scripts), `_refresh`, `_reindex`, `_search/scroll`, `_delete_by_query`, `_cluster`, `_nodes`, `GET /` and every other
+operation that is not in AWS's list of
+[supported operations](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-genref.html). The
+list is data, with the date it was read: `src/mockkit/data/opensearch-serverless.json`. A search that names a stored script
+is refused too. Name the collection type when it matters: in `"timeseries"` and `"vectorsearch"` a document cannot have your
+own id.
+
+```json
+{
+  "opensearch": {"serverless": "vectorsearch"},
+  "require_sigv4": "aoss",
+  "http": [{"method": "POST", "path": "/products/_search", "json": {"hits": {"hits": []}}}]
+}
+```
+
+> [!NOTE]
+> AWS does not document the error of an unsupported call. mockkit answers 404, which is what users
+> [report](https://github.com/opensearch-project/opensearch-py/issues/646), with a body of its own: test the status, not
+> the text.
 
 ## Fails when
 
 - The client does not trust `ca_cert`: `SSLError`, and the request never reaches a stub.
 - The client signs for `es` and the stub wants `aoss`, or the region differs: `match.sigv4_service: stub wants 'aoss', request has 'es'`.
+- `require_sigv4` is on and a request is unsigned, forged or expired: `require_sigv4='es' refused it: ...` with the reason.
+- The code calls an API that Serverless does not have, in Serverless mode: 404 whatever the stubs say.
+- A `bulk_errors` entry fits no action of the request: `bulk_errors[0] fits no action`.
 - A bulk action line or document differs from the stub's: `match.ndjson`.
 - A stubbed `429` reaches the code at once with a default opensearch-py client (it retries only 502, 503, 504). If your client sets `retry_on_status=(429,)` and the `429` is the only answer, it retries, gets the same, and raises: give the error `times: 1` and a success after it.

@@ -58,6 +58,7 @@ def resources():
             KeySchema=[{"AttributeName": "pk", "KeyType": "HASH"}],
         )
     c("sqs").create_queue(QueueName="q")
+    c("sqs").create_queue(QueueName="q.fifo", Attributes={"FifoQueue": "true"})
     c("sqs").send_message(QueueUrl=Q, MessageBody="waiting")  # a long poll returns at once
     c("sns").create_topic(Name="t")
     c("s3").create_bucket(Bucket="bucket")
@@ -175,6 +176,27 @@ def test_a_batch_entry_with_a_wrong_delay_fails_alone_with_moto():
         got = send_batch([sqs_entry(1, DelaySeconds=901), sqs_entry(2, DelaySeconds=900)])
     assert [f["Id"] for f in got["Failed"]] == ["1"] and got["Failed"][0]["Code"] == "InvalidParameterValue"
     assert [s["Id"] for s in got["Successful"]] == ["2"]
+
+
+MALFORMED = {"ErrorCode": "MalformedDetail", "ErrorMessage": "Detail is malformed."}
+
+
+def test_an_event_whose_detail_is_no_json_object_fails_alone():
+    def event(detail):
+        return {"Source": "s", "DetailType": "d", "Detail": detail}
+
+    entries = [event("not json"), event("{}"), event("[]"), {"Source": "s", "DetailType": "d"}]
+    ids = [{"EventId": f"e-{i}"} for i in range(4)]
+    success = stub("events", "PutEvents", response={"FailedEntryCount": 0, "Entries": ids})
+    with AwsMock([success]):
+        got = c("events").put_events(Entries=entries)
+        assert got["Entries"] == [MALFORMED, ids[1], MALFORMED, ids[3]] and got["FailedEntryCount"] == 2
+    with AwsMock([stub("events", "PutEvents")]):  # a stub that names no entries
+        got = c("events").put_events(Entries=entries[1:3])
+        assert got["Entries"] == [{}, MALFORMED] and got["FailedEntryCount"] == 1
+    with Kit(moto=["events"], settle=0):
+        got = c("events").put_events(Entries=entries[:2])
+        assert got["Entries"][0] == MALFORMED and got["FailedEntryCount"] == 1
 
 
 # --- numbers AWS lowers -----------------------------------------------------------------------------------------------

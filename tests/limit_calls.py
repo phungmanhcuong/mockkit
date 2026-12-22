@@ -127,6 +127,10 @@ CALLS = {
         lambda n: c("dynamodb").batch_get_item(RequestItems={"t": {"Keys": [item(1)] * n + [item(2)]}}),
     ),
     ("dynamodb", "PutItem"): (KB400, lambda n: c("dynamodb").put_item(TableName="t", Item=item(1, n))),
+    ("dynamodb", "PutItem#sets"): (
+        0,
+        lambda n: c("dynamodb").put_item(TableName="t", Item={**item(1), "tags": {"SS": ["a"] * (1 - n)}}),
+    ),
     ("dynamodb", "UpdateItem"): (KB400, update),
     ("dynamodb", "TransactWriteItems#copies"): (1, lambda n: transact([item(1)] * n + [item(2)])),
     ("dynamodb", "TransactWriteItems#bytes"): (4 * MIB, transact_bytes),
@@ -156,6 +160,12 @@ CALLS = {
         100,
         lambda n: c("sqs").send_message(
             QueueUrl=Q, MessageBody="x", MessageAttributes={f"a{i}": ATTRIBUTE["a"] for i in range(n)}
+        ),
+    ),
+    ("sqs", "SendMessage#fifo"): (
+        0,
+        lambda n: c("sqs").send_message(
+            QueueUrl=f"{Q}.fifo", MessageBody="x", MessageGroupId="g", MessageDeduplicationId=str(n), DelaySeconds=n
         ),
     ),
     ("sns", "PublishBatch#bytes"): (
@@ -195,6 +205,7 @@ CALLS = {
 # rows that do not refuse the call: an entry that fails alone, a number AWS lowers (tests/test_limits_table.py)
 OTHER = {
     ("sqs", "SendMessageBatch"),
+    ("events", "PutEvents"),
     ("s3", "ListObjectsV2"),
     ("s3", "ListObjects"),
     ("s3", "ListObjectVersions"),
