@@ -30,6 +30,7 @@ allowed ones.
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
 | `from_document` + `features` | path + list | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`, `GetDocumentTextDetection` built from a .docx or PDF |
 | `remember` | object | Name → path in the request; later stubs use `${name}` ([flows](flows.md#own-stubs)) |
+| `strict_pages` | bool | `true`: this stub is one page of a listing; see [pages](#pages) |
 | `open_enums` | bool | `true`: lets a value (or map key) through that the botocore model's list for that field lacks, because the service added it later |
 | `complete` | bool | `true`: the stub does not load while its answer leaves out a member the botocore model calls required; the message lists them |
 | `partial` | bool | With ini `mockkit_complete_answers`: `true` says this answer is short on purpose |
@@ -47,6 +48,31 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 > A stubbed error goes through botocore's own retry decision (all three retry modes). Throttle-then-success ends in
 > success after two calls, as against AWS; the backoff sleep is skipped. On async clients (aiobotocore, aioboto3) stubbed
 > errors are raised without the retry step.
+
+### Pages
+
+`"strict_pages": true` on every page of a listing ties each page to the token the page before it returned:
+
+```json
+{"aws": [
+  {"service": "dynamodb", "operation": "Query", "plain": true, "strict_pages": true,
+   "response": {"Items": [{"pk": "o-1"}], "LastEvaluatedKey": {"pk": "o-1"}}},
+  {"service": "dynamodb", "operation": "Query", "plain": true, "strict_pages": true,
+   "response": {"Items": [{"pk": "o-2"}]}}
+]}
+```
+
+| The code | Gets |
+|---|---|
+| sends the token page 1 returned (here as `ExclusiveStartKey`) | page 2 |
+| calls again without it | no page: the test fails and the message shows the token that was dropped |
+| sends another token | no page |
+| starts again after the last page, or asks for a page twice with the same token | the page |
+
+The names of the tokens come from botocore's paginators, so it works for every operation that has one, also with
+several tokens (Route 53); without a paginator, `NextToken` counts (Textract `GetDocumentAnalysis`). A page whose answer holds no token ends the listing; the next `strict_pages` stub starts a new
+one. While a listing is open, a second one that the same `match` fits counts as a dropped token: give the two a
+`match` that tells them apart.
 
 ### The status of an error
 

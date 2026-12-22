@@ -82,6 +82,10 @@
             "type": "boolean",
             "description": "With mockkit_complete_answers: this answer is short on purpose"
           },
+          "strict_pages": {
+            "type": "boolean",
+            "description": "This stub is one page of a listing: the next strict_pages stub answers only the token this one returned"
+          },
           "open_enums": {
             "type": "boolean",
             "description": "Let a string value through that the botocore model's enum list does not have (a service added it)"

@@ -34,6 +34,7 @@ AWS_KEYS = {
     "region",
     "complete",
     "partial",
+    "strict_pages",
 }
 FAULTS = {"connection_reset", "empty_response"}
 HTTP_KEYS = {
@@ -164,7 +165,7 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
     if "region" in e and not (isinstance(e["region"], str) and re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]", e["region"])):
         raise MockError(f"{src}: `region` must be a Region name like 'us-east-1', got {e['region']!r}")
-    for key in ("open_enums", "lenient", "complete", "partial"):
+    for key in ("open_enums", "lenient", "complete", "partial", "strict_pages"):
         if key in e and not isinstance(e[key], bool):
             raise MockError(f"{src}: `{key}` must be true or false, got {e[key]!r}")
     if "complete" in e and "partial" in e:

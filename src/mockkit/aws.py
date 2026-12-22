@@ -26,10 +26,11 @@ from typing import Any
 from unittest import mock
 
 import botocore.session
+import jmespath
 from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.awsrequest import AWSResponse
 from botocore.client import BaseClient
-from botocore.exceptions import BotoCoreError, ClientError, UnknownServiceError
+from botocore.exceptions import BotoCoreError, ClientError, DataNotFoundError, UnknownServiceError
 from botocore.hooks import first_non_none_response
 from botocore.model import OperationModel, ServiceModel, Shape
 from botocore.response import StreamingBody
@@ -594,6 +595,61 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
     return parsed
 
 
+def _several(v: Any) -> list:
+    return v if isinstance(v, list) else [v]
+
+
+@functools.cache
+def _paginator(service: str, operation: str) -> dict | None:
+    """botocore's own description of the operation's pages. An operation it has no paginator for (Textract
+    GetDocumentAnalysis) has pages when both the request and the answer have a `NextToken`; None: it has none."""
+    try:
+        return dict(_SESSION.get_paginator_model(service).get_paginator(operation))
+    except (DataNotFoundError, ValueError):
+        model = service_model(service).operation_model(operation)
+        shapes = (model.input_shape, model.output_shape)
+        paged = all(shape is not None and "NextToken" in shape.members for shape in shapes)
+        return {"input_token": "NextToken", "output_token": "NextToken"} if paged else None
+
+
+def next_tokens(pager: dict, answer: dict) -> dict[str, Any]:
+    """Request parameter -> token for the page after `answer`; empty on the last page. Read as botocore's paginator
+    does: nothing while `more_results` (IsTruncated) is false, and an empty token is no token."""
+    if "more_results" in pager and not jmespath.search(pager["more_results"], answer):
+        return {}
+    pairs = zip(_several(pager["output_token"]), _several(pager["input_token"]), strict=True)
+    return {name: token for path, name in pairs if (token := jmespath.search(path, answer))}
+
+
+class _Listing:
+    """The pages of one listing (`strict_pages` stubs in a row). `given`: page number -> the tokens its answer held;
+    `dropped`: the page whose token no request has sent yet."""
+
+    def __init__(self, pager: dict):
+        self.names = _several(pager["input_token"])
+        self.given: dict[int, dict] = {}
+        self.dropped: int | None = None
+
+    def answered(self, page: int, tokens: dict) -> None:
+        self.given[page] = tokens
+        self.dropped = page if tokens else None
+
+    def refuses(self, page: int, params: dict, own_token: bool) -> str | None:
+        """Why this page does not answer the request; None when it does. `own_token`: the stub's match names one."""
+        sent = {n: params[n] for n in self.names if n in params}
+        said = f"sends {sent}" if sent else f"sends no {' / '.join(self.names)}"
+        if page == 1:
+            if not sent and self.dropped is not None:
+                return f"page {self.dropped} returned a token this request does not send: {self.given[self.dropped]}"
+            return f"page 1 is answered without a token; the request {said}" if sent and not own_token else None
+        if page - 1 not in self.given:
+            return f"page {page} is answered after page {page - 1}"
+        want = self.given[page - 1]
+        if want in (sent, _without_accounts(sent)):
+            return None
+        return f"page {page} is answered only for the token page {page - 1} returned: {want}; the request {said}"
+
+
 def check_entry(e: dict) -> None:
     """At load time: service, operation, match keys, error code and response shape must exist in the model."""
     sm = service_model(e["service"])
@@ -1000,12 +1056,39 @@ class AwsMock:
             check_entry(e)
             if "match" in e:  # normalise once to the JSON form requests are compared in (plain -> typed too)
                 e["_match"] = self._normal(e, e["match"])
+            if e.get("strict_pages"):
+                self._add_page(e)
             self.memory.declare(e)
             note = undeclared_code(e)
             if note:
                 self.notes.append(note)
             with self._lock:
                 self.entries.append(e)
+
+    def _add_page(self, e: dict) -> None:
+        """A `strict_pages` stub is the next page of the one before it when that one's answer holds a token, else the
+        first page of a new listing."""
+        target = f"{e['service']}.{e['operation']}"
+        pager = _paginator(e["service"], e["operation"])
+        if pager is None:
+            raise MockError(
+                f"{e['_src']}: `strict_pages`: {target} has no pages (no paginator in botocore, no NextToken)"
+            )
+        if not isinstance(e.get("response"), dict):
+            raise MockError(f"{e['_src']}: `strict_pages` needs a `response`: the token in it leads to the next page")
+        more = pager.get("more_results")
+        if more and jmespath.search(more, e["response"]) is None:
+            tokens = [t for t in _several(pager["output_token"]) if e["response"].get(t)]
+            if tokens:
+                raise MockError(
+                    f"{e['_src']}: `strict_pages`: the answer holds {', '.join(tokens)} without `{more}`: AWS sends "
+                    f"`{more}: true` with it, and botocore's paginator stops where it is missing"
+                )
+        same = [x for x in self.entries if "_page" in x and f"{x['service']}.{x['operation']}" == target]
+        if same and next_tokens(pager, same[-1]["response"]):
+            e["_listing"], e["_page"] = same[-1]["_listing"], same[-1]["_page"] + 1
+        else:
+            e["_listing"], e["_page"] = _Listing(pager), 1
 
     @staticmethod
     def _normal(e: dict, match: dict) -> Any:
@@ -1050,6 +1133,7 @@ class AwsMock:
 
     def _find(self, model: OperationModel, params: dict, near: list[str], region: str = "us-east-1") -> dict | None:
         service, op = model.service_model.service_name, model.name
+        dropped = False  # a token was dropped: no listing answers, also not a later one with the same match
         with self._lock:
             for e in self.entries:
                 if e["service"] != service or e["operation"] != op:
@@ -1058,7 +1142,8 @@ class AwsMock:
                 if e.get("region") and e["region"] != region:  # AWS answers the resource's not-found error here
                     near.append(f"  {e['_src']}: the stub is for Region {e['region']}, the client is in {region}")
                     continue
-                if not available(e):
+                first = e.get("_page") == 1  # looked at when used up too: it is the one that knows of a dropped token
+                if not available(e) and not first:
                     near.append(f"  {e['_src']}: used up (times={e['times']})")
                     continue
                 if self.memory.used_in(e.get("match")):
@@ -1069,6 +1154,19 @@ class AwsMock:
                         near.append(f"  {e['_src']}: needs ${{{unset}}}, which no earlier call has set")
                         continue
                 if matches(expected, params) or matches(expected, _without_accounts(params)):
+                    if "_page" in e:
+                        listing = e["_listing"]
+                        own = any(name in e.get("match", {}) for name in listing.names)
+                        why = listing.refuses(e["_page"], params, own)
+                        if first and why and listing.dropped is not None:
+                            dropped = dropped or not any(name in params for name in listing.names)
+                        if why is None and dropped:
+                            why = "not looked at: the token of an earlier listing was dropped"
+                        if why is None and not available(e):
+                            why = f"used up (times={e['times']})"
+                        if why:
+                            near.append(f"  {e['_src']}: {why} (strict_pages)")
+                            continue
                     self.memory.bind(expected, params, e["_src"])
                     if e.get("remember"):
                         self.memory.remember(e, _untyped(model.input_shape, params) if e.get("plain") else params)
@@ -1144,6 +1242,11 @@ class AwsMock:
             parsed["Payload"] = StreamingBody(io.BytesIO(b""), 0)
             for key in ("FunctionError", "LogResult", "ExecutedVersion"):
                 parsed.pop(key, None)
+        if "_page" in e:
+            found = next_tokens(_paginator(e["service"], e["operation"]) or {}, parsed)
+            members = model.input_shape.members if model.input_shape else {}
+            with self._lock:
+                e["_listing"].answered(e["_page"], {k: to_json(members.get(k), v) for k, v in found.items()})
         parsed["ResponseMetadata"] = _meta(status)
         return AWSResponse(None, status, {}, None), parsed
 
