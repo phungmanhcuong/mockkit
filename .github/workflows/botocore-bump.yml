@@ -1,0 +1,61 @@
+# A botocore update is its own pull request, with the services walk and the conformance compare as its evidence
+# (roadmap 2.5). Not Dependabot: it can update uv.lock, but it cannot rewrite docs/services.md, which names the botocore
+# version and must equal a fresh walk, so each of its pull requests would be red.
+name: botocore-bump
+
+on:
+  schedule:
+    - cron: "23 4 * * 3"  # Wednesdays 04:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bump:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: "3.13"
+      - name: Take the newest boto3 and botocore that the other packages allow
+        id: lock
+        run: |
+          uv lock --upgrade-package boto3 --upgrade-package botocore 2>&1 | tee "$RUNNER_TEMP/lock.txt"
+          git diff --quiet uv.lock || echo "changed=true" >> "$GITHUB_OUTPUT"
+      - name: Walk every operation, compare with the AWS snapshots
+        if: steps.lock.outputs.changed == 'true'
+        run: |
+          uv sync --all-extras --locked
+          evidence() {  # title, command: its exit code and last lines; a red result is evidence too, so go on
+            code=0; "${@:2}" > "$RUNNER_TEMP/out.txt" 2>&1 || code=$?
+            printf '\n### %s: %s\n\n```\n$ %s\n' "$1" "$([ $code = 0 ] && echo passed || echo "FAILED ($code)")" "${*:2}"
+            tail -n 15 "$RUNNER_TEMP/out.txt"
+            printf '```\n'
+          }
+          {
+            echo "Opened by the scheduled workflow botocore-bump. Read the evidence, then set the label \`dod-change\`: uv.lock is frozen."
+            printf '\n```\n'; grep -E '^(Updated|Added|Removed)' "$RUNNER_TEMP/lock.txt" || true; printf '```\n'
+            evidence "Services walk (rewrites docs/services.md)" uv run python tests/aws_walk.py --write
+            evidence "Services walk test (README quotes the totals: edit them by hand when it fails for that)" uv run pytest -q -c pyproject.toml tests/test_all_services.py
+            evidence "Conformance: mockkit against the AWS snapshots" uv run pytest -q -c pyproject.toml conformance
+          } > "$RUNNER_TEMP/body.md"
+          cat "$RUNNER_TEMP/body.md" >> "$GITHUB_STEP_SUMMARY"
+      # GitHub starts the checks of a pull request opened with this token only after "Approve workflows to run":
+      # https://docs.github.com/en/actions/concepts/security/github_token
+      - uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676 # v7.0.11
+        if: steps.lock.outputs.changed == 'true'
+        with:
+          branch: deps/botocore
+          title: "Update boto3 and botocore"
+          commit-message: "Update boto3 and botocore in uv.lock; docs/services.md from a fresh walk"
+          body-path: ${{ runner.temp }}/body.md
+          add-paths: |
+            uv.lock
+            docs/services.md
