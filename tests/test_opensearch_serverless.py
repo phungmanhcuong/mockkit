@@ -92,6 +92,20 @@ def test_document_ids_are_for_search_collections_only():
         assert client(m).index(index="p", id="1", body={"v": 1})["_id"] == "1"
 
 
+def test_a_time_series_collection_takes_no_upsert():
+    """serverless-overview.html: "For time series collections, you can't index by custom document ID or update by upsert
+    requests"; an update by document ID is allowed."""
+    upserts = [{"doc": {"a": 1}, "doc_as_upsert": True}, {"doc": {"a": 1}, "upsert": {"a": 1}}]
+    for kind, refused in (("timeseries", 2), ("search", 0)):
+        with serverless(osk.bulk_stub(), kind=kind) as m:
+            body = [
+                x for line in (*upserts, {"doc": {"a": 1}}) for x in ({"update": {"_index": "p", "_id": "1"}}, line)
+            ]
+            items = [i["update"] for i in client(m).bulk(body=body)["items"]]
+            assert [i["status"] for i in items] == [400] * refused + [200] * (3 - refused), kind
+            assert all("upsert" in i["error"]["reason"] for i in items[:refused])
+
+
 def test_off_unless_asked():
     with HttpMock([osk.stub("GET", "/", osk.info())]) as m:
         assert client(m).info()["name"]

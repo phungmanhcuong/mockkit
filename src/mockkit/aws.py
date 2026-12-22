@@ -867,8 +867,9 @@ def _token_patcher() -> Any:
         if kwargs.get("signing_name") != "rds-db" or not moved:
             return url
 
-        def later(m: re.Match) -> str:
-            made = datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ") + timedelta(seconds=moved)
+        def later(_: re.Match) -> str:
+            # from now, not from the date it has: a server that checks signatures moves that one already (http.py)
+            made = datetime.now(timezone.utc) + timedelta(seconds=moved)
             return f"X-Amz-Date={made:%Y%m%dT%H%M%SZ}"
 
         return re.sub(r"X-Amz-Date=(\w+)", later, url)

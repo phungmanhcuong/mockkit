@@ -222,6 +222,38 @@ def test_a_point_in_time_from_a_stub_counts_and_runs_out_on_the_clock():
             pit_search(kit, "PIT1")
 
 
+def test_a_longer_keep_alive_in_a_search_lasts_and_a_shorter_one_does_not_shorten():
+    """Point in Time API: "the PIT's keep-alive becomes the larger of the current value and the new value"."""
+    kit = Kit(settle=0, opensearch=STORE)
+    kit.load_doc({"http": [osk.search_stub(None, osk.search())]})
+    with kit:
+        c = client(kit)
+        pid = c.create_pit(index="p", params={"keep_alive": "1m"})["pit_id"]
+
+        def search(keep):
+            c.search(body={"pit": {"id": pid, "keep_alive": keep}})
+
+        search("10m")
+        kit.clock.advance(minutes=9)
+        search("1m")
+        kit.clock.advance(minutes=9)
+        search("1m")
+        kit.clock.advance(minutes=11)
+        with pytest.raises(NotFoundError):
+            search("1m")
+
+
+def test_choosing_the_date_does_not_close_a_point_in_time():
+    from datetime import datetime, timezone
+
+    kit = Kit(settle=0, opensearch=STORE)
+    kit.load_doc({"http": [osk.search_stub(None, osk.search())]})
+    with kit:
+        pid = client(kit).create_pit(index="p", params={"keep_alive": "1m"})["pit_id"]
+        kit.clock.set(datetime(2031, 1, 1, tzinfo=timezone.utc))
+        pit_search(kit, pid)
+
+
 def test_a_scroll_must_come_from_a_search_and_is_gone_after_clear():
     pages = osk.scroll_pages([[osk.hit("p", "1", {})]])
     stubs = [osk.search_stub("p", pages[0]), osk.stub("POST", "/_search/scroll", pages[1])]
