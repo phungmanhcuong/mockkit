@@ -39,7 +39,7 @@ from botocore.regions import EndpointResolver
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 
-from . import events, jobs, limits, paste
+from . import access, events, jobs, limits, paste
 from .calllog import CallLog
 from .clock import Clock
 from .limits import mode as limits_mode
@@ -1089,6 +1089,14 @@ def _answer_one(
     service, op = model.service_model.service_name, model.name
     near: list[str] = []
     failed: list[dict] = []  # batch entries AWS refuses one by one, in the answer of a call that succeeds
+    region = signing_region(service, context.get("client_region") or "us-east-1")
+    if not any(m.record for m in active):  # permissions first: AWS's answer to a caller who may not do it at all
+        on_moto = any(service in m.moto for m in active)
+        denied = access.check(
+            [m.access for m in active], service, op, context.get("mockkit_params", {}), region, client, on_moto
+        )
+        if denied:
+            return _denied(active, denied, model, request, client, logged)
     if not any(m.record for m in active) and all(m.limits for m in active):
         # before any stub or moto: AWS refuses these whatever else is true. The typed request: bytes count as bytes
         sent, on_moto = context.get("mockkit_params", {}), any(service in m.moto for m in active)
@@ -1124,7 +1132,7 @@ def _answer_one(
         if m.record:
             context["mockkit_record"] = m
             return None
-        hit = m._find(model, request, near, signing_region(service, context.get("client_region") or "us-east-1"))
+        hit = m._find(model, request, near, region)
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
@@ -1166,6 +1174,23 @@ def _answer_one(
     raise MockError(text)
 
 
+def _denied(
+    active: list[AwsMock], denied: dict, model: OperationModel, request: dict, client: BaseClient | None, logged: list
+) -> Any:
+    """The answer to a call that `deny` or `policy` refuses. Which rule it was is in a header and in the test report."""
+    for log, c in logged:
+        log.answered(c, "access")
+    target = f"{model.service_model.service_name}.{model.name}"
+    said = denied["error"]["code"] if "error" in denied else "an error for each entry"
+    for m in active:
+        m.refused.append(f"{target} got {said} from mockkit: {denied['hint']}")
+    refusal = {k: v for k, v in denied.items() if k != "hint"}
+    refusal.update(service=model.service_model.service_name, operation=model.name, _src="access")
+    response, parsed = active[-1]._build(refusal, model, request, _is_async(client))
+    parsed["ResponseMetadata"]["HTTPHeaders"]["x-mockkit-access"] = denied["hint"]
+    return response, parsed
+
+
 def _own_limit(arn: str) -> int | None:
     from . import moto_backend
 
@@ -1194,7 +1219,7 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
                 fn(message)
 
 
-async def _keep_async(http_response: Any, parsed: dict, model: OperationModel, context: dict, name: str) -> None:
+async def _keep_async(http_response: Any, parsed: dict, model: OperationModel, context: dict, name: Any) -> None:
     """Record an answer whose body has to be awaited: it is read here, and the code gets a new body with the same
     bytes."""
     data = await parsed[name].read()
@@ -1245,7 +1270,8 @@ class AwsMock:
         self.clock = Clock()  # replaced by the Kit's own: event times and delays read it
         # refuse requests over the documented AWS limits (mockkit.limits); "warn": say so and answer all the same
         self.limits: bool | str = limits_mode(limits, "AwsMock")
-        self.refused: list[str] = []  # what the limits refused, for the test report
+        self.refused: list[str] = []  # what the limits and permissions refused, for the test report
+        self.access = access.Access()  # `deny` and `policy`
         self.complete_answers = complete_answers  # required output members must be there; `partial` lets a stub out
         self.regions: set[str] = set()  # Regions the recorded calls went to, for the recording header
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
@@ -1350,7 +1376,7 @@ class AwsMock:
                 # it is unsafe, and with no active mock the handlers return at once
 
     def unused(self) -> list[str]:
-        return unused(self.entries)
+        return unused(self.entries) + self.access.unused()
 
     def _find(self, model: OperationModel, params: dict, near: list[str], region: str = "us-east-1") -> dict | None:
         service, op = model.service_model.service_name, model.name

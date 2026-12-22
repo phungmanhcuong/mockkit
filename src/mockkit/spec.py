@@ -74,6 +74,8 @@ TOP_KEYS = {
     "expect",
     "recorded",
     "limits",
+    "deny",
+    "policy",
     "require_sigv4",
     "sigv4_credentials",
     "opensearch",
@@ -160,6 +162,10 @@ def prepare_doc(doc: Any, name: str, base: Path) -> dict:
         from .limits import mode
 
         mode(doc["limits"], name)
+    if doc.keys() & {"deny", "policy"}:
+        from .access import rules
+
+        rules(doc, name, base)
     if "mysql_server" in doc:
         from .mysql import check_server
 

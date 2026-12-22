@@ -1,0 +1,4 @@
+{
+  "deny": [{"action": "s3:PutObject", "resource": "arn:aws:s3:::reports/*"}],
+  "resources": {"tables": {"orders": []}, "buckets": {"reports": {}}}
+}
