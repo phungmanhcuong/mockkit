@@ -19,7 +19,7 @@ import re
 import threading
 import weakref
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -374,7 +374,7 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
         return []
     if t in _NUMBER:
         ok = isinstance(value, _NUMBER[t]) and not isinstance(value, bool)
-        ok = ok or value == "{mysql_port}"  # a placeholder mockkit fills in when the test starts
+        ok = ok or value in ("{mysql_port}", "{mysql_reader_port}")  # filled in when the test starts
         return [] if ok else wrong(", ".join(str(x) for x in _NUMBER[t]))
     if t == "boolean":
         return [] if isinstance(value, bool) else wrong("<class 'bool'>")
@@ -605,6 +605,29 @@ def _async_patchers() -> list[Any]:
         return await original(client, operation_name, api_params)
 
     return [mock.patch.object(AioBaseClient, "_make_api_call", wrapper)]
+
+
+def _token_patcher() -> Any:
+    """A token of `generate_db_auth_token` is dated by the test's clock: botocore signs it without a call, with the real
+    time, so after `clock.advance()` a new token would look as old as one the code kept. The signature is not made
+    again (mockkit checks its form only). aiobotocore has a signer of its own, which is left alone."""
+    from botocore.signers import RequestSigner
+
+    original = RequestSigner.generate_presigned_url
+
+    def presign(self: Any, *args: Any, **kwargs: Any) -> str:
+        url = str(original(self, *args, **kwargs))
+        moved = _ACTIVE[-1].clock.elapsed() if _ACTIVE else 0.0
+        if kwargs.get("signing_name") != "rds-db" or not moved:
+            return url
+
+        def later(m: re.Match) -> str:
+            made = datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ") + timedelta(seconds=moved)
+            return f"X-Amz-Date={made:%Y%m%dT%H%M%SZ}"
+
+        return re.sub(r"X-Amz-Date=(\w+)", later, url)
+
+    return mock.patch.object(RequestSigner, "generate_presigned_url", presign)
 
 
 def _waiter_config(kwargs: dict) -> dict:
@@ -920,6 +943,7 @@ class AwsMock:
                 patchers = [mock.patch.object(BaseClient, "_make_api_call", wrapper)]
                 patchers += _async_patchers()
                 patchers += _waiter_patchers()
+                patchers.append(_token_patcher())
                 for p in patchers:
                     p.start()
                 _STATE["patch"] = patchers

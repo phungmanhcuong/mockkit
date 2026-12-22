@@ -19,6 +19,7 @@ class Clock:
     def __init__(self, start: datetime = EPOCH) -> None:
         self._now = start
         self._sequence = 0
+        self._zero: datetime | None = None if start == EPOCH else start  # where `elapsed` counts from; None: EPOCH
         self._lock = threading.Lock()
         self.listeners: list[
             Callable[[], None]
@@ -52,10 +53,18 @@ class Clock:
                 "clock.set needs a datetime with a timezone, e.g. datetime(2026, 12, 20, tzinfo=timezone.utc)"
             )
         with self._lock:
-            self._now = when.astimezone(timezone.utc)
+            when = when.astimezone(timezone.utc)
+            if self._zero is None:  # the first set() chooses the date; the time that passed before it stays
+                self._zero = when - (self._now - EPOCH)
+            self._now = when
         for fn in list(self.listeners):
             fn()
         return self._now
+
+    def elapsed(self) -> float:
+        """Seconds the test moved the clock: every `advance()`, and `set()` after the first one, which only chooses
+        the date to start from. Added to the real time where that counts (IAM tokens)."""
+        return (self._now - (self._zero or EPOCH)).total_seconds()
 
     def sequence(self) -> int:
         """0, 1, 2, ...: one number per event that needs a rising identifier (S3 sequencers)."""

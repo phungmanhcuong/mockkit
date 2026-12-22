@@ -193,7 +193,8 @@ def secret_stub(name: str, value: dict, **match: Any) -> dict:
 # --- RDS Data API (`rds-data`): Aurora's HTTP endpoint ---------------------------------------------------------
 
 _JDBC = {"TINYINT": -6, "SMALLINT": 5, "INT": 4, "BIGINT": -5, "FLOAT": 7, "DOUBLE": 8, "DECIMAL": 3, "VARCHAR": 12,
-         "TEXT": -1, "DATE": 91, "TIME": 92, "DATETIME": 93, "TIMESTAMP": 93, "JSON": 12}  # fmt: skip
+         "TEXT": -1, "DATE": 91, "TIME": 92, "DATETIME": 93, "TIMESTAMP": 93, "JSON": 12,
+         "BLOB": -4, "BINARY": -2, "VARBINARY": -3}  # fmt: skip
 
 
 def field(value: Any) -> dict:
@@ -317,11 +318,14 @@ IAM_TOKEN_LIFETIME = 900  # seconds; the token's own X-Amz-Expires says the same
 CLOCK_SKEW = 300  # a token dated this far ahead is refused
 
 
-def iam_user(extra: dict | None = None, *, host: str | None = None, port: int | None = None) -> dict:
+def iam_user(
+    extra: dict | None = None, *, host: str | None = None, port: int | None = None, region: str | None = None
+) -> dict:
     """A `mysql_server.users` entry for a user that logs in with an RDS IAM token (needs TLS, as on RDS). The token is
-    read: it must be made for this user, be at most 15 minutes old and have the shape `generate_db_auth_token` gives;
-    with `host` / `port` it must also be made for that endpoint (the name given to `generate_db_auth_token`)."""
-    want = {k: v for k, v in {"host": host, "port": port}.items() if v is not None}
+    read: it must be made for this user and for this server's address, be at most 15 minutes old (`kit.clock.advance`
+    makes it older) and have the shape `generate_db_auth_token` gives. `host` / `port` name another endpoint, when the
+    code makes its token for the RDS name. The Region it is signed for must be `region`, or the one in the RDS name."""
+    want = {k: v for k, v in {"host": host, "port": port, "region": region}.items() if v is not None}
     return {"password": {"$iam_token": want}, "plugin": "mysql_clear_password", **(extra or {})}
 
 
@@ -346,6 +350,11 @@ def iam_token_problem(token: str, user: str, want: dict, now: float | None = Non
         return f"the token is for host {host!r}, not {want['host']!r}"
     if "port" in want and port != str(want["port"]):
         return f"the token is for port {port}, not {want['port']}"
+    scope = q.get("X-Amz-Credential", "").split("/")  # key/date/region/rds-db/aws4_request
+    named = re.search(r"\.([a-z0-9-]+)\.rds\.amazonaws\.com(\.cn)?$", host)
+    region = want.get("region") or (named.group(1) if named and len(scope) == 5 else None)
+    if region and (len(scope) != 5 or scope[2:4] != [region, "rds-db"]):
+        return f"the token is signed for {'/'.join(scope[2:4]) or 'no Region'}, not {region}/rds-db"
     try:
         made = datetime.strptime(q["X-Amz-Date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
         lifetime = int(q.get("X-Amz-Expires", IAM_TOKEN_LIFETIME))
@@ -378,7 +387,7 @@ def data_api_twin(entry: dict) -> dict:
         out["error"] = data_api_error("BadRequestException", e.get("message", "mockkit error"))
     else:
         r = Result(entry)
-        names: list[str | tuple[str, str]] = [(n, _KIND_NAMES.get(c, "VARCHAR")) for n, c in r.columns]
+        names: list[str | tuple[str, str]] = [(c.name, c.kind) for c in r.columns]
         out["response"] = execute_statement(
             names if r.columns else None,
             r.rows,
@@ -389,12 +398,3 @@ def data_api_twin(entry: dict) -> dict:
         if key in entry:
             out[key] = entry[key] if key == "times" else f"{entry[key]}#data_api"
     return out
-
-
-def _kind_names() -> dict[int, str]:
-    from .mysql import TYPES
-
-    return {code: name for name, code in reversed(list(TYPES.items()))}
-
-
-_KIND_NAMES = _kind_names()
