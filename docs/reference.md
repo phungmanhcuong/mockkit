@@ -173,7 +173,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
 | ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
-| `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)` |
+| `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)`, and between them `.subscription(...)`, `.rule(...)`, `.notification(...)` ([routing](flows.md#routing-subscriptions-rules-and-notifications)) |
 | ini `mockkit_complete_answers` | `true`: every AWS stub must hold the members the botocore model calls required (default `false`: a stub needs only the fields your code reads). `"partial": true` lets one stub out |
 | ini `mockkit_limits` | `true` (default): a request over a documented AWS limit gets AWS's error. `warn`: only a warning. `false`: not checked. A `limits` key in a mock file wins ([limits](limits.md)) |
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |

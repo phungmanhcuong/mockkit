@@ -699,9 +699,9 @@ def places(res: dict, name: str) -> tuple[dict, Places]:
         for item in res[kind]:
             if isinstance(item, dict):
                 left = take(kind, item.get("name"), item)
-                if set(left) != {"name"}:
+                if kind == "topics" and set(left) != {"name"}:
                     raise MockError(f"{name}: resources.{kind}: an object has name, region, account; got {item!r}")
-                item = item["name"]
+                item = left["name"] if set(left) == {"name"} else left  # a queue has more options (scene.py reads them)
             out[kind].append(item)
     return out, found
 
