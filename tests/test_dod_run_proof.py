@@ -49,7 +49,8 @@ def project(tmp_path):
 
 def break_it(project):
     app = project / "src/mockkit/app.py"
-    app.write_text(app.read_text().replace("a + b", "a - b"))
+    # another length: Python keeps its compiled copy of a file with the same size and the same second of change
+    app.write_text(app.read_text().replace("a + b", "a - b - 0"))
 
 
 def run(project):
