@@ -34,6 +34,7 @@ from botocore.client import BaseClient
 from botocore.exceptions import BotoCoreError, ClientError, DataNotFoundError, UnknownServiceError
 from botocore.hooks import first_non_none_response
 from botocore.model import OperationModel, ServiceModel, Shape
+from botocore.regions import EndpointResolver
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 
@@ -377,6 +378,16 @@ def service_model(name: str) -> ServiceModel:
 _NUMBER = {"integer": (int,), "long": (int,), "float": (float, Decimal, int), "double": (float, Decimal, int)}
 
 
+@functools.cache
+def signing_region(service: str, region: str) -> str:
+    """The Region a call belongs to: the client's own, but for a global service (IAM, Route 53; the client says
+    `aws-global`) the one botocore's endpoint data signs its requests for, us-east-1 in the `aws` partition."""
+    endpoint = EndpointResolver(_SESSION.get_data("endpoints")).construct_endpoint(service, region) or {}
+    if str(endpoint.get("endpointName", "")).endswith("-global"):
+        return str(endpoint.get("credentialScope", {}).get("region", region))
+    return region
+
+
 ENUM_HINT = ' (a service may add values the model lacks: `"open_enums": true` in the stub lets one through)'
 
 
@@ -687,6 +698,12 @@ def check_entry(e: dict) -> None:
         close = difflib.get_close_matches(e["operation"], sm.operation_names, n=3)
         raise MockError(f"{e['_src']}: {e['service']} has no operation {e['operation']!r}; did you mean {close}?")
     model = sm.operation_model(e["operation"])
+    here = signing_region(e["service"], e["region"]) if "region" in e else None
+    if here != e.get("region"):
+        raise MockError(
+            f"{e['_src']}: `region` {e['region']} can never match: {e['service']} is a global service, all its calls "
+            f"count as {here}; write that, or leave `region` out"
+        )
     if not isinstance(e.get("match", {}), dict):
         raise MockError(f"{e['_src']}: `match` must be an object")
     members = set(model.input_shape.members) if model.input_shape else set()
@@ -999,7 +1016,7 @@ def _answer_one(
         if m.record:
             context["mockkit_record"] = m
             return None
-        hit = m._find(model, request, near, context.get("client_region") or "us-east-1")
+        hit = m._find(model, request, near, signing_region(service, context.get("client_region") or "us-east-1"))
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))

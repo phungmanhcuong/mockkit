@@ -30,6 +30,7 @@ allowed ones.
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
 | `from_document` + `features` | path + list | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`, `GetDocumentTextDetection` built from a .docx or PDF |
 | `remember` | object | Name → path in the request; later stubs use `${name}` ([flows](flows.md#own-stubs)) |
+| `region` | string | Answer only calls from a client in this Region. For a global service (IAM, Route 53, CloudFront) that is the Region its requests are signed for, `us-east-1` outside China and GovCloud; any other fails at load |
 | `strict_pages` | bool | `true`: this stub is one page of a listing; see [pages](#pages) |
 | `open_enums` | bool | `true`: lets a value (or map key) through that the botocore model's list for that field lacks, because the service added it later |
 | `complete` | bool | `true`: the stub does not load while its answer leaves out a member the botocore model calls required; the message lists them |
