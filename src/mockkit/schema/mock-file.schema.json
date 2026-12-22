@@ -317,11 +317,13 @@
     "expect": {
       "description": "Checked when the test body has passed, with the mocks still on. Exact: nothing more and nothing less. Match operators ($regex, $exists, $json, $unordered) work inside messages and items.",
       "type": "object",
+      "minProperties": 1,
       "additionalProperties": false,
       "properties": {
         "queues": {
           "description": "Queue name -> every message it must hold (JSON bodies as JSON), in any order; in order for a .fifo queue.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "array"
           }
@@ -329,6 +331,7 @@
         "tables": {
           "description": "Table name -> every item it must hold, in any order.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "array",
             "items": {
@@ -339,6 +342,7 @@
         "buckets": {
           "description": "Bucket name -> every key it must hold, with its content.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "object",
             "additionalProperties": {
@@ -378,6 +382,7 @@
         "calls": {
           "description": "Call -> how often it must have happened, e.g. {\"sqs.SendMessage\": 1, \"s3.DeleteObject\": 0}.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "integer",
             "minimum": 0

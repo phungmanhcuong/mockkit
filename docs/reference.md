@@ -14,7 +14,7 @@ allowed ones, and a key given twice in one object fails with its place (JSON rea
 | `$schema` | string | For editors, see [editor help](#editor-help) |
 | `env` | object | Environment variables for the test; `{url}`, `{queue.NAME}`, `{topic.NAME}` are filled in ([start and end](auto.md#env)) |
 | `resources` | object | `tables`, `queues`, `topics`, `buckets` made in moto when the test starts ([start and end](auto.md#resources)) |
-| `expect` | object | `queues`, `tables`, `buckets`, `calls` checked when the test body has passed ([start and end](auto.md#expect)) |
+| `expect` | object | `queues`, `tables`, `buckets`, `calls` checked when the test body has passed ([start and end](auto.md#expect)). An empty one is refused: it checks nothing |
 
 ## AWS stubs (`"aws": [...]`)
 
@@ -74,10 +74,10 @@ Keys, the settings of the server and how to point code at it: [MySQL](mysql.md).
 |---|---|
 | `{"a": 1}` | the request has `a` equal to 1; other keys are ignored |
 | `[x, y]` | the list has exactly two items matching `x` and `y` |
-| `{"$regex": "^abc"}` | the string matches the pattern (`re.search`) |
-| `{"$json": {...}}` | the string holds JSON that matches |
+| `{"$regex": "^abc"}` | the pattern is found anywhere in the string (`re.search`); `^` and `$` tie it to the start and the end. `$` also fits before a line break at the very end; `\\Z` does not. An empty pattern is refused |
+| `{"$json": {...}}` | the string holds JSON that matches (other keys are ignored; in the `output` of a [JSON case](cases.md#operators-in-output) it is exact) |
 | `"${name}"` | equal to what an earlier stub remembered |
-| `{"$exists": false}` | the key is absent (`true`: present) |
+| `{"$exists": false}` | the key is absent (`true`: present, whatever its value). Only `true` and `false` are allowed |
 | `{"$unordered": [x, y]}` | the list has the same items in any order, each paired with one request item; with `plain`, it matches a DynamoDB list (`L`) or set (`SS`, `NS`) |
 | `true` | `true` only; `1` does not match |
 

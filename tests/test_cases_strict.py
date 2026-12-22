@@ -89,10 +89,33 @@ BAD_OPERATORS = [
 ]
 
 
+def test_verify_refuses_a_bad_operator_that_would_make_never_pass():
+    with Kit(settle=0) as kit:
+        with pytest.raises(MockError, match=r"`\$exists` takes true or false"):
+            kit.verify("sqs.SendMessage", times=0, match={"MessageBody": {"$exists": "false"}})
+        kit.verify("sqs.SendMessage", times=0, match={"MessageBody": {"$exists": False}})
+
+
+def test_exists_true_works_in_expect():
+    assert scene.same({"id": {"$exists": True}, "n": 1}, {"id": "r-7", "n": 1})
+    assert not scene.same({"id": {"$exists": True}, "n": 1}, {"n": 1})
+    assert not scene.same({"id": {"$exists": True}}, {"id": "r-7", "n": 1})
+
+
 # -- raises --------------------
 
 
 # -- checks that check nothing, and keys given twice --------------------
+
+
+@pytest.mark.parametrize("expect", [{}, {"calls": {}}, {"queues": {}, "calls": {"sqs.SendMessage": 0}}])
+def test_an_empty_expect_is_refused(expect):
+    with pytest.raises(MockError, match="is empty, so it checks nothing"):
+        Kit().load_doc({"expect": expect})
+
+
+def test_an_expect_that_says_nothing_is_there_is_a_check():
+    Kit().load_doc({"resources": {"queues": ["jobs"]}, "expect": {"queues": {"jobs": []}}})
 
 
 TWICE = '{"call": "strict_svc:obj", "cases": [{"name": "a", "output": 1}], "cases": [{"name": "b", "output": 2}]}'

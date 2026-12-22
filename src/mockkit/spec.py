@@ -208,8 +208,9 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
 
 
 def check_operators(v: Any, src: str, unordered: bool = False) -> None:
-    """Match operators that can be checked before any call: `$unordered` takes a list, and a `$regex` inside it
-    cannot remember named groups (which item pairs with which is not fixed, so the value would be a guess)."""
+    """Operators that can be checked before any call: `$exists` takes true or false, `$regex` a pattern that is not
+    empty, `$unordered` a list; and a `$regex` inside `$unordered` cannot remember named groups (which item pairs with
+    which is not fixed, so the value would be a guess)."""
     if isinstance(v, dict):
         if "$either" in v:
             raise MockError(f"{src}: `$either` is not a match operator (mockkit uses it inside); use `$unordered`")
@@ -229,6 +230,8 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
         if set(v) == {"$regex"}:
             if not isinstance(v["$regex"], str):
                 raise MockError(f"{src}: `$regex` takes text, got {v['$regex']!r}")
+            if not v["$regex"]:
+                raise MockError(f'{src}: an empty `$regex` fits any text; use {{"$exists": true}} for "it is there"')
             try:
                 pattern = re.compile(v["$regex"])
             except (re.error, TypeError) as err:
@@ -253,7 +256,9 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
 
 def pairing(expected: list, actual: Any) -> tuple[list[int], list[int]]:
     """`$unordered`: pair stub items with request items one to one (bipartite matching, so a matcher item does not
-    take a value a literal item needs). Returns the stub items and request items left without a partner."""
+    take a value a literal item needs). `fits` compares two items (default: a stub's partial `matches`). Returns the
+    stub items and request items left without a partner."""
+    fits = fits or matches
     if not isinstance(actual, list):
         return list(range(len(expected))), []
     owner: dict[int, int] = {}  # request item -> stub item

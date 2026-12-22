@@ -13,7 +13,7 @@ from .http import HttpMock
 from .mysql import MysqlMock
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
-from .spec import MockError, load, prepare_doc
+from .spec import MockError, check_operators, load, prepare_doc
 from .tlsutil import TlsMaterial
 
 __all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "Call", "load"]
@@ -653,6 +653,7 @@ class Kit:
 
         if match is not None and not isinstance(match, dict):
             raise MockError(f"{label}: match must be an object, e.g. {{'json': {{'amount': 3000}}}}; got {match!r}")
+        check_operators(match, f"{label}: match")  # `"$exists": "false"` would make times=0 pass
         text = json.dumps(match, default=repr) if match is not None else ""
         unknown = sorted(set(REF.findall(text)) - self.memory.names)
         if unknown:  # a misspelt name would be compared as plain text, and times=0 would pass
