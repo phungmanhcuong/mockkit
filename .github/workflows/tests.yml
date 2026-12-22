@@ -30,6 +30,8 @@ jobs:
           uv run coverage run --rcfile=pyproject.toml -m pytest -q -c pyproject.toml
           --junitxml="$RUNNER_TEMP/junit.xml" -o junit_family=xunit1
           && uv run coverage report --rcfile=pyproject.toml
+      - name: The examples once more, in rough weather (docs/weather.md)
+        run: uv run python -I tools/rough_weather.py
       - name: Every test ran and passed, read from outside pytest
         run: python3 -I tools/run_proof.py junit "$RUNNER_TEMP/junit.xml"
       - name: A test that must fail does fail
