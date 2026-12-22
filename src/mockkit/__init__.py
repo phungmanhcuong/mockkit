@@ -86,12 +86,10 @@ class Kit:
     def _load_skipping_todo(p: Path) -> dict:
         """--mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the
         test. Another test that shares the file (pytest-xdist) may have just added it."""
-        import json
-
-        from .spec import unfinished
+        from .spec import read_file, unfinished
 
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            raw = read_file(p)
         except (OSError, ValueError) as e:
             raise MockError(f"mock file {p}: {e}") from None
         if isinstance(raw, dict):

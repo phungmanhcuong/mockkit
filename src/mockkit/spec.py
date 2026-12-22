@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -87,11 +88,42 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return out
 
 
+def read_file(path: Path) -> Any:
+    """The JSON in a file somebody wrote. A key given twice in one object is a ValueError that says where: Python keeps
+    the last one, so a whole `cases` list or a `times` would vanish without a word."""
+    twice: list[tuple[dict, str]] = []
+
+    def pairs(items: list[tuple[str, Any]]) -> dict:
+        out = dict(items)
+        if len(out) != len(items):
+            names = [k for k, _ in items]
+            twice.append((out, next(k for i, k in enumerate(names) if k in names[:i])))
+        return out
+
+    doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=pairs)
+    for where, obj in _objects(doc) if twice else ():
+        for bad, key in twice:
+            if obj is bad:
+                raise ValueError(f'the key "{key}" is given twice {f"in {where}" if where else "at the top level"}')
+    return doc
+
+
+def _objects(v: Any, where: str = "") -> Iterator[tuple[str, dict]]:
+    """Every object in a JSON value with its path (`cases[0].output`), outer ones first."""
+    if isinstance(v, dict):
+        yield where, v
+        for k, x in v.items():
+            yield from _objects(x, f"{where}.{k}" if where else k)
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            yield from _objects(x, f"{where}[{i}]")
+
+
 def load(path: str | Path) -> dict:
     """Read one mock file. Every entry gets `_src` (file#section[i]) and `_dir` (for relative paths)."""
     p = Path(path)
     try:
-        doc = json.loads(p.read_text(encoding="utf-8"))
+        doc = read_file(p)
     except (OSError, ValueError) as e:
         raise MockError(f"mock file {p}: {e}") from None
     return prepare_doc(doc, p.name, p.parent)
@@ -152,7 +184,7 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     if "response_file" in e:
         rf = "response" if section == "aws" else "json"
         try:
-            loaded = json.loads((base / e["response_file"]).read_text(encoding="utf-8"))
+            loaded = read_file(base / e["response_file"])
         except (OSError, ValueError) as err:
             raise MockError(f"{src}: response_file: {err}") from None
         e[rf] = merge_patch(loaded, e["merge"]) if "merge" in e else loaded

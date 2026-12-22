@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from .memory import jsonable
-from .spec import MockError, matches
+from .spec import MockError, check_operators, matches, pairing, read_file
 
 FILE_KEYS = {"$schema", "description", "call", "lambda", "path", "cases"}
 CASE_KEYS = {
@@ -78,7 +78,7 @@ class Case:
 
 def _read(path: Path, what: str) -> Any:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return read_file(path)
     except OSError as e:
         raise MockError(f"{what}: {e}") from None
     except ValueError as e:

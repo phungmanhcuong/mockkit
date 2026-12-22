@@ -1,7 +1,7 @@
 # Reference
 
 A mock file is one JSON object. Every key below is checked when the file loads; an unknown key fails with the list of
-allowed ones.
+allowed ones, and a key given twice in one object fails with its place (JSON readers keep only the last one).
 
 ## Top level
 
