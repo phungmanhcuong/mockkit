@@ -31,7 +31,7 @@
     "ran_on": [
       "mockkit-flow"
     ],
-    "note": "a flow's context has no identity and no client_context: compare the fields"
+    "note": ""
   },
   {
     "rule": "lambda.invoke.async-max-1mb",
@@ -63,7 +63,7 @@
     "ran_on": [
       "mockkit-stub"
     ],
-    "note": "seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot); mockkit's error JSON has errorMessage and errorType only: compare the keys"
+    "note": "seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot); mockkit's error JSON has errorMessage, errorType and stackTrace: compare the keys"
   },
   {
     "rule": "lambda.invoke.sync-max-6mb",
@@ -95,7 +95,7 @@
     "ran_on": [
       "mockkit-flow"
     ],
-    "note": "not observed on AWS so far (docs/flows.md: that run ended first)"
+    "note": "not observed on AWS so far; the rule is from the documentation"
   },
   {
     "rule": "s3.event.copy",
@@ -149,7 +149,7 @@
       "mockkit-moto",
       "mockkit-flow"
     ],
-    "note": "a flow hands over g2 while g1 is still in flight: expect a difference in flow mode"
+    "note": ""
   },
   {
     "rule": "sqs.receipt-handle.of-an-earlier-receive",

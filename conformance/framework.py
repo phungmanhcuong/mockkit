@@ -32,6 +32,7 @@ from typing import Any
 HERE = Path(__file__).parent
 SNAPSHOTS = HERE / "snapshots" / "aws"
 KNOWN = HERE / "known-differences.json"
+OTHER_MESSAGES = HERE / "other-messages.json"
 NOT_APPLICABLE = HERE / "not-applicable.json"
 WAITING = HERE / "waiting-for-aws.json"
 NO_REQUEST_IDS = HERE / "no-request-ids.json"
@@ -505,6 +506,11 @@ def known_differences(rule: str | None = None, target: str | None = None) -> lis
     return [k for k in _rows(KNOWN) if rule in (None, k["rule"]) and target in (None, k["target"])]
 
 
+def other_messages(rule: str | None = None, target: str | None = None) -> list[dict[str, Any]]:
+    """Errors with AWS's code and status and another text. They fail nothing; the page says so next to "equal"."""
+    return [k for k in _rows(OTHER_MESSAGES) if rule in (None, k["rule"]) and target in (None, k["target"])]
+
+
 def not_applicable(rule: str, target: str) -> str | None:
     """Why this mode cannot show the rule, or None."""
     return next((g["reason"] for g in _rows(NOT_APPLICABLE) if g["target"] == target and rule in g["rules"]), None)
@@ -559,6 +565,22 @@ def compare(
             )
         if want != got:
             out[name] = (want, got)
+    return out
+
+
+def message_differences(
+    snapshot: dict[str, Any], seen: dict[str, Any], only: tuple[str, ...] | None = None
+) -> dict[str, tuple[str, str]]:
+    """Errors on both sides whose texts (after the transformers) are not the same: name -> (AWS's, the target's).
+    `compare` leaves texts out, so that a word does not hide whether the behaviour is AWS's. In stub mode the text is
+    mockkit's own only where the whole observation is."""
+    out = {}
+    for name in sorted(set(snapshot) & set(seen)) if only is None else only:
+        want, got = snapshot.get(name), seen.get(name)
+        if not isinstance(want, dict) or not isinstance(got, dict) or want.get("outcome") != "error":
+            continue
+        if got.get("outcome") == "error" and want.get("message") != got.get("message"):
+            out[name] = (want.get("message", ""), got.get("message", ""))
     return out
 
 

@@ -15,6 +15,7 @@ One case body runs on real AWS once (`python -m conformance.record`) and against
 | `resources.py`, `functions/` | set-up and clean-up; the Lambda function the cases deploy |
 | `snapshots/aws/` | what AWS answered. Written by the record workflow, never by hand |
 | `known-differences.json` | where mockkit differs, per mode, with what it answers instead (`sees`), reason and owner |
+| `other-messages.json` | errors with AWS's code and status and other words. They fail nothing; one that is not listed does |
 | `not-applicable.json` | what a mode cannot show, and why |
 | `waiting-for-aws.json` | cases without a snapshot. They count as nothing; recording removes them |
 | `no-request-ids.json` | the first 36 snapshots, pinned by hash. Can only shrink |
@@ -24,7 +25,7 @@ A new case needs: the body, a plan in `stub_mode.py` or a reason in `not-applica
 `waiting-for-aws.json` until it is recorded. A test says what is missing. A line in `known-differences.json` is the
 owner's to add: it is not a way to make a case pass.
 
-When a difference is gone (routing arrives in flows, a limit is added), the compare run fails with "no longer differs":
+When a difference is gone (a limit is added, moto is corrected), the compare run fails with "no longer differs":
 delete the entry and run `python -m conformance.report`.
 
 [AWS-SETUP.md](AWS-SETUP.md): the sandbox account, the permissions, and how to check that a snapshot came from AWS.
