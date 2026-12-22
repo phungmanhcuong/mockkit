@@ -1,8 +1,10 @@
 """Roadmap 4.4 and 4.5 (designs D and F): stream records reach a handler as Lambda's event source mapping delivers
-them, and schedules fire when the test says so. Rules and pages: the docstring of `sources.run_shards`."""
+them, and schedules fire when the test says so. Rules and pages: the docstring of `flow.Shards`."""
 
 import base64
 import json
+import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -10,7 +12,8 @@ import boto3
 import pytest
 
 from mockkit import Kit, MockError, sources
-from mockkit.sources import run_shards
+from mockkit.events import Message
+from mockkit.flow import Shards, StreamConsumer
 from mockkit.story import Story
 
 R = "eu-central-1"
@@ -26,7 +29,7 @@ def fake_aws(monkeypatch):
 
 # -- the delivery rules, without a story -----------------------------------------------------------------------------
 class Lambda:
-    """An `invoke` for `run_shards` that fails while a batch holds one of `poison`, and keeps what it was given."""
+    """An `invoke` for `Shards` that fails while a batch holds one of `poison`, and keeps what it was given."""
 
     def __init__(self, *poison, heals_after=None):
         self.poison, self.heals_after, self.batches = set(poison), heals_after, []
@@ -37,26 +40,31 @@ class Lambda:
         healed = (
             self.heals_after is not None and sum(bool(self.poison & set(b)) for b in self.batches) > self.heals_after
         )
-        return (None, "boom") if bad and not healed else None
+        return None if bad and not healed else len(records)
+
+
+def run_shards(records, invoke, **options):
+    shards = Shards(records)
+    return list(shards.run_all(invoke, StreamConsumer("kinesis:s", "", invoke, **options)))
 
 
 def test_records_arrive_in_order_in_batches_of_one_shard():
     fn = Lambda()
-    assert list(run_shards({"a": [1, 2, 3], "b": [7, 8]}, fn, batch_size=2)) == []
+    assert (run_shards({"a": [1, 2, 3], "b": [7, 8]}, fn, batch_size=2)) == []
     assert fn.batches == [[1, 2], [7, 8], [3]]
 
 
 def test_a_failing_batch_holds_up_its_shard_and_no_other():
     fn = Lambda(1, heals_after=3)
-    assert list(run_shards({"a": [1, 2], "b": [7, 8]}, fn, batch_size=1)) == []
+    assert (run_shards({"a": [1, 2], "b": [7, 8]}, fn, batch_size=1)) == []
     assert fn.batches == [[1], [7], [1], [8], [1], [1], [2]]
 
 
 def test_a_batch_out_of_retries_is_discarded_and_the_shard_goes_on():
     fn = Lambda(1)
-    (gone,) = run_shards({"a": [1, 2, 3]}, fn, batch_size=2, retries=2)
+    (gone,) = run_shards({"a": [1, 2, 3]}, fn, batch_size=2, limit=2)
     assert fn.batches == [[1, 2], [1, 2], [1, 2], [3]]
-    assert (gone.records, gone.tries, gone.blocked, gone.why) == ([1, 2], 3, False, ["boom"] * 3)
+    assert (gone.records, gone.tries, gone.blocked) == ([1, 2], 3, False)
 
 
 def test_without_a_retry_limit_a_batch_that_never_works_blocks_its_shard():
@@ -69,7 +77,7 @@ def test_without_a_retry_limit_a_batch_that_never_works_blocks_its_shard():
 
 def test_bisect_isolates_the_bad_record_and_splitting_costs_no_retry():
     fn = Lambda(3)
-    (gone,) = run_shards({"a": [1, 2, 3, 4, 5]}, fn, retries=1, bisect=True)
+    (gone,) = run_shards({"a": [1, 2, 3, 4, 5]}, fn, limit=1, bisect=True)
     assert fn.batches == [[1, 2, 3, 4, 5], [1, 2, 3], [1, 2], [3], [3], [4, 5]]
     assert (gone.records, gone.tries) == ([3], 2)
 
@@ -79,9 +87,9 @@ def test_bisect_cuts_a_partly_failed_batch_at_the_checkpoint_and_that_costs_no_r
 
     def reports_three(shard, records):
         batches.append(records)
-        return (records.index(3), "three") if 3 in records else None
+        return records.index(3) if 3 in records else len(records)
 
-    (gone,) = run_shards({"a": [1, 2, 3, 4]}, reports_three, retries=1, bisect=True)
+    (gone,) = run_shards({"a": [1, 2, 3, 4]}, reports_three, limit=1, bisect=True)
     assert batches == [[1, 2, 3, 4], [3, 4], [3, 4]]
     assert (gone.records, gone.tries) == ([3, 4], 2)
 
@@ -91,9 +99,9 @@ def test_a_partial_failure_starts_again_at_the_checkpoint():
 
     def fails_at_three(shard, records):
         batches.append(records)
-        return (records.index(3), "three") if 3 in records and len(batches) < 3 else None
+        return records.index(3) if 3 in records and len(batches) < 3 else len(records)
 
-    assert list(run_shards({"a": [1, 2, 3, 4]}, fails_at_three, retries=5)) == []
+    assert (run_shards({"a": [1, 2, 3, 4]}, fails_at_three, limit=5)) == []
     assert batches == [[1, 2, 3, 4], [3, 4], [3, 4]]
 
 
@@ -109,24 +117,38 @@ def items(*ids):
 @pytest.mark.parametrize(
     "value, first",
     [
-        (None, "all went well"),
-        ({}, "all went well"),
-        ({"batchItemFailures": []}, "all went well"),
-        ({"batchItemFailures": None}, "all went well"),
+        (None, 3),
+        ({}, 3),
+        ({"batchItemFailures": []}, 3),
+        ({"batchItemFailures": None}, 3),
         (items(IDS[1]), 1),
         (items(IDS[2], IDS[1]), 1),  # the lowest sequence number is the checkpoint
         (items(IDS[0]), 0),
-        (items(""), None),  # from here on: the whole batch failed
-        (items(None), None),
-        ({"batchItemFailures": [{"itemIdentifer": IDS[2]}]}, None),
-        (items(IDS[2], "unknown"), None),
-        ({"batchItemFailures": "x"}, None),
-        ("done", None),
     ],
 )
 def test_the_checkpoint_of_a_partial_batch_response(value, first):
-    found = sources._checkpoint(value, RECORDS)
-    assert (found[0] if found else "all went well") == first
+    batch = [Message("kinesis:s", {"Records": [r]}, "") for r in RECORDS]
+    c = StreamConsumer("kinesis:s", "", print, report_batch_item_failures=True)
+    failed, _ = c.failed_records(value, batch)
+    assert failed == batch[first:]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        items(""),
+        items(None),
+        {"batchItemFailures": [{"itemIdentifer": IDS[2]}]},
+        items(IDS[2], "unknown"),
+        {"batchItemFailures": "x"},
+        "done",
+    ],
+)
+def test_a_response_lambda_cannot_read_is_a_failure_of_the_whole_batch(value):
+    batch = [Message("kinesis:s", {"Records": [r]}, "") for r in RECORDS]
+    c = StreamConsumer("kinesis:s", "", print, report_batch_item_failures=True)
+    with pytest.raises(ValueError, match="the whole batch failed"):
+        c.failed_records(value, batch)
 
 
 # -- through a story, with moto --------------------------------------------------------------------------------------
@@ -252,7 +274,7 @@ def test_a_blocked_shard_fails_the_test_with_the_history(flow):
 
     with pytest.raises(MockError, match="is blocked: 1 .*failed 10 times, and 1 more wait") as e:
         flow.when("two orders", two)
-    assert "try 10: RuntimeError: boom" in str(e.value)
+    assert "receive 10: RuntimeError: boom" in str(e.value)
     assert isinstance(e.value.__cause__, RuntimeError)
     assert flow.steps[-1].status == "error"
 
@@ -376,6 +398,79 @@ def test_manual_delivery_hands_over_the_one_waiting_record(flow):
     assert flow.calls == []
     flow.deliver("dynamodb:orders", times=2)
     assert seen(flow) == [[("INSERT", "a")]] * 2
+    flow.check_flow()
+
+
+def test_manual_delivery_is_one_batch_and_what_fails_waits_in_front(flow):
+    table = orders(flow)
+    flow.delivery = "manual"
+
+    def bad_twice(event, context):
+        if len(flow.calls) in (1, 2):
+            raise RuntimeError("boom")
+
+    flow.listen("dynamodb:orders", bad_twice, batch_size=2, bisect_on_error=True)
+
+    def three():
+        for pk in "abc":
+            table.put_item(Item={"pk": pk})
+
+    flow.when("three orders", three)
+    assert flow.deliver("dynamodb:orders").raised(RuntimeError, match="boom")
+    with pytest.raises(MockError, match="was never delivered"):
+        flow.check_flow()
+    flow.deliver("dynamodb:orders", times=2)  # the first half fails once more, then works
+    flow.deliver("dynamodb:orders")
+    flow.deliver("dynamodb:orders")
+    assert [[pk for _, pk in b] for b in seen(flow)] == [["a", "b"], ["a"], ["a"], ["b"], ["c"]]
+    flow.check_flow()
+
+
+def test_a_batch_out_of_retries_is_not_handed_over_again(flow):
+    table = orders(flow)
+    flow.delivery = "manual"
+    flow.listen("dynamodb:orders", boom, retries=0, on_failure="lost")
+    flow.when("an order", table.put_item, Item={"pk": "a"})
+    flow.deliver("dynamodb:orders", times=3)
+    assert (len(flow.calls), len(flow.dead_letters("lost"))) == (1, 1)
+
+
+@pytest.mark.parametrize("delivery", ["after", "at_once", "twice"])
+def test_a_failure_note_is_sent_once_whatever_the_delivery(flow, delivery):
+    table = orders(flow)
+    flow.delivery = delivery
+    flow.listen("dynamodb:orders", boom, retries=1, on_failure="lost")
+    flow.when("an order", table.put_item, Item={"pk": "a"})
+    assert (len(flow.calls), len(flow.dead_letters("lost"))) == (2, 1)
+
+
+def test_a_handler_that_really_sleeps_past_its_timeout_failed(flow):
+    table = orders(flow)
+    flow.listen("dynamodb:orders", lambda e, c: time.sleep(0.1) if len(flow.calls) == 1 else None, timeout=0.05)
+    flow.when("an order", table.put_item, Item={"pk": "a"})
+    assert len(flow.calls) == 2
+
+
+def test_many_retries_and_many_records_are_no_endless_loop_but_a_handler_that_feeds_itself_is(flow):
+    table = orders(flow)
+    flow.listen("dynamodb:orders", lambda e, c: boom(e, c) if len(flow.calls) <= 60 else None, retries=70)
+    flow.when("an order", table.put_item, Item={"pk": "a"})
+    assert len(flow.calls) == 61
+    flow.kit.stream("loop")
+    put = boto3.client("kinesis").put_record
+    flow.listen("kinesis:loop", lambda e, c: put(StreamName="loop", Data=b"x", PartitionKey="a") and None)
+    with pytest.raises(MockError, match="more than 50 deliveries .* in one chain of messages"):
+        flow.when("it starts", put, StreamName="loop", Data=b"x", PartitionKey="a")
+
+
+def test_the_function_runs_in_the_region_of_its_stream(flow):
+    seen_env = []
+    kinesis = boto3.client("kinesis", region_name="us-west-2")
+    kinesis.create_stream(StreamName="far", ShardCount=1)
+    flow.listen("kinesis:far", lambda e, c: seen_env.append((os.environ["AWS_REGION"], c.invoked_function_arn)))
+    flow.when("a record", kinesis.put_record, StreamName="far", Data=b"x", PartitionKey="a")
+    ((region, arn),) = seen_env
+    assert (region, arn.split(":")[3]) == ("us-west-2", "us-west-2")
 
 
 def test_a_kinesis_handler_gets_the_records_of_its_stream_per_shard(flow):
@@ -435,8 +530,12 @@ def test_kinesis_works_with_stubs_and_a_refused_record_is_not_delivered():
         ({"batch_size": 0}, ValueError, "batch_size must be 1 to 10000"),
         ({"retries": 10001}, ValueError, "retries must be 0 to 10000 for a stream"),
         ({"timeout": 0}, ValueError, "timeout must be above 0"),
-        ({"dead_letter": "x"}, TypeError, "a stream has retries and on_failure"),
-        ({"max_receive_count": 2}, TypeError, "a stream has retries and on_failure"),
+        ({"timeout": 1801}, ValueError, "at most 1800"),
+        ({"on_failure": "x.fifo"}, ValueError, "on_failure takes a standard queue"),
+        ({"dead_letter": "x"}, TypeError, "a stream has batch_size, retries"),
+        ({"max_receive_count": 2}, TypeError, "a stream has batch_size, retries"),
+        ({"mode": "direct"}, TypeError, "a stream has batch_size, retries"),
+        ({"retry_waits": True}, TypeError, "a stream has batch_size, retries"),
     ],
 )
 def test_stream_options_are_checked(flow, options, error, why):
@@ -445,15 +544,32 @@ def test_stream_options_are_checked(flow, options, error, why):
 
 
 def test_stream_options_on_other_sources_and_streams_without_moto_or_stream_are_refused(flow):
-    with pytest.raises(TypeError, match="bisect_on_error and on_failure are for dynamodb: and kinesis:"):
+    with pytest.raises(TypeError, match="bisect_on_error is for dynamodb: and kinesis: streams"):
         flow.on("sqs:q", "x", boom, bisect_on_error=True)
-    with pytest.raises(TypeError, match="use a queue name, sns:"):
+    with pytest.raises(
+        TypeError, match=r"use a queue name, sns:\.\.\., events:.* kinesis:\.\.\., schedule:\.\.\. or scheduler:"
+    ):
         flow.on("kafka:x", "x", boom)
     flow.kit.table("plain")
     with pytest.raises(MockError, match=r"table 'plain' has no stream: .*stream=True"):
         flow.on("dynamodb:plain", "x", boom)
     with Kit(settle=0) as kit, pytest.raises(MockError, match=r"moto=\['dynamodb'\].*sources\.dynamodb_stream"):
         Story(kit, Path("."), Path(".")).on("dynamodb:orders", "x", boom)
+
+
+def test_an_asynchronous_function_with_a_context_runs_in_the_region_of_its_event(flow):
+    regions = []
+
+    def look(event, context):
+        regions.append((os.environ["AWS_REGION"], boto3.client("sqs").meta.region_name))
+
+    flow.kit.answer("sns.Publish", lambda r: {"MessageId": "m"}, lenient=True)
+    flow.on("sns:orders", "Ann is mailed", look, function_name="mailer")
+    flow.on("schedule:nightly", "old orders are closed", look, timeout=30)
+    sns = boto3.client("sns", region_name="us-west-2")
+    flow.when("a note is sent", sns.publish, TopicArn="arn:aws:sns:us-west-2:123456789012:orders", Message="hi")
+    flow.tick("nightly")
+    assert regions == [("us-west-2", "us-west-2"), (R, R)]
 
 
 # -- schedules --------------------------------------------------------------------------------------------------------

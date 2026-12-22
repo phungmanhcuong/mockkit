@@ -5,8 +5,8 @@ and type by type with a sample AWS publishes.
     r = mockkit.invoke(shop.api, sources.http_api("POST", "/orders", json={"sku": "kettle"}))
     assert (r.status, r.json()["sku"]) == (201, "kettle")
 
-A builder returns a plain dict: change what your test needs. The second half of the module is the delivery of stream
-records: in order per shard, and a batch that fails holds up its shard."""
+A builder returns a plain dict: change what your test needs. The last part connects a story to the
+delivery of stream records, whose rules are in flow.py."""
 
 from __future__ import annotations
 
@@ -15,13 +15,12 @@ import hashlib
 import inspect
 import itertools
 import json as jsonlib
-import os
 import re
 import sys
 import threading
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -30,22 +29,24 @@ from urllib.parse import parse_qsl, quote_plus, urlencode
 from werkzeug.datastructures import Headers
 
 from .clock import Clock
-from .events import ACCOUNT, SEQUENCER_BASE, Message, _b64, _sqs
-from .spec import MockError
-from .story import (
-    _PASS_THROUGH,
-    DEFAULT_MAX_RECEIVES,
-    MAX_DELIVERIES,
+from .events import ACCOUNT, SEQUENCER_BASE, Message, _b64, to_queue
+from .flow import (
+    DEFAULT_TIMEOUT,
+    MAX_TIMEOUT,
     Consumer,
+    Dropped,
     LambdaContext,
-    Result,
-    Step,
-    _lambda_env,
+    StreamConsumer,
+    default_region,
+    event_region,
+    lambda_env,
+    sequence_number,
 )
+from .spec import MockError
 
 if TYPE_CHECKING:
     from . import Kit
-    from .story import Story
+    from .story import Result, Story
 
 Values = Mapping[str, "str | Sequence[str]"]
 """Header or query values by name; a list is the same name sent several times."""
@@ -55,7 +56,7 @@ _REQUESTS = itertools.count(1)
 
 
 def _region(region: str | None) -> str:
-    return region or os.environ.get("AWS_DEFAULT_REGION") or os.environ.get("AWS_REGION") or "us-east-1"
+    return region or default_region()
 
 
 # -- HTTP requests ---------------------------------------------------------------------------------------------------
@@ -502,37 +503,29 @@ def response(event: dict, answer: Any) -> Response:
     return Response(int(answer["statusCode"]), headers, data)
 
 
-def _event_region(event: Any) -> str:
-    records = event.get("Records") if isinstance(event, dict) else None
-    first = records[0] if isinstance(records, list) and records else event
-    found = first.get("awsRegion") or first.get("region") if isinstance(first, dict) else None
-    return _region(found if isinstance(found, str) else None)
-
-
 def _name(handler: Callable[..., Any]) -> str:
     return str(getattr(handler, "__name__", "function"))
 
 
-def _call(kit: Kit, c: Consumer, event: dict, region: str) -> Any:
-    """One invocation: a context, the function's environment variables, and the timeout by the test's clock."""
-    started = kit.clock.now()
-    context = LambdaContext(c, region, next(_REQUESTS), kit.clock, started)
-    with _lambda_env(c.function_name, region):
-        value = c.handler(event, context)
-    if inspect.iscoroutine(value):
-        value.close()
-        raise MockError("the handler returned a coroutine: AWS Lambda calls a plain function")
-    if (kit.clock.now() - started).total_seconds() > c.timeout:
-        raise TimeoutError(f"Task timed out after {c.timeout:.2f} seconds")
-    return value
-
-
 def invoke(
-    kit: Kit, handler: Callable[..., Any], event: dict, *, function_name: str | None = None, timeout: float = 3.0
+    kit: Kit,
+    handler: Callable[..., Any],
+    event: dict,
+    *,
+    function_name: str | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> Any:
     """See `Kit.invoke`."""
     c = Consumer("invoke", "", handler, timeout=timeout, function_name=function_name or _name(handler))
-    value = _call(kit, c, jsonlib.loads(jsonlib.dumps(event)), _event_region(event))
+    region, started = event_region(event), kit.clock.now()
+    context = LambdaContext(c, region, next(_REQUESTS), kit.clock, started)
+    with lambda_env(context, region):
+        value = handler(jsonlib.loads(jsonlib.dumps(event)), context)
+    if inspect.iscoroutine(value):
+        value.close()
+        raise MockError("the handler returned a coroutine: AWS Lambda calls a plain function")
+    if (kit.clock.now() - started).total_seconds() > timeout:
+        raise TimeoutError(f"Task timed out after {timeout:.2f} seconds")
     return response(event, value) if _endpoint(event) else value
 
 
@@ -676,7 +669,7 @@ class Change:
 
 
 VIEWS = ("NEW_AND_OLD_IMAGES", "NEW_IMAGE", "OLD_IMAGE", "KEYS_ONLY")
-SEQUENCE_BASE = 4421584500000000017450439091
+STREAM_SEQUENCE = 4421584500000000017450439091
 MOTO_SHARD = "shardId-00000001541626099285-f35f62ef"  # DynamoDB: moto keeps one shard per table
 
 
@@ -773,7 +766,7 @@ def dynamodb_stream(
         missing = [n for n in names if n not in item]
         if missing:
             raise MockError(f"{c}: no key attribute {missing[0]!r} in the item (say key= and sort=)")
-        sequence = str(SEQUENCE_BASE + clock.sequence())
+        sequence = str(STREAM_SEQUENCE + clock.sequence())
         records.append(_change_record(arn, {n: item[n] for n in names}, old, new, view, sequence, clock))
     return {"Records": records}
 
@@ -813,7 +806,7 @@ def kinesis(
     records = []
     for d in data:
         raw = d if isinstance(d, (bytes, str)) else jsonlib.dumps(d)
-        number = str(SEQUENCE_BASE + clock.sequence())
+        number = str(STREAM_SEQUENCE + clock.sequence())
         name = f"shardId-{shard:012d}"
         records.append(_kinesis_record(stream, raw, partition_key, name, number, _region(region), clock))
     return {"Records": records}
@@ -884,95 +877,6 @@ def stream_messages(service: str, operation: str, p: dict, answer: dict, region:
 
 
 # -- stream delivery -------------------------------------------------------------------------------------------------
-@dataclass(frozen=True)
-class Dropped:
-    """A batch that stream delivery gave up on. `blocked`: only this simulation did; Lambda would go on trying."""
-
-    shard: str
-    records: list[Any]
-    tries: int
-    why: list[str]
-    blocked: bool
-
-
-@dataclass
-class _Batch:
-    records: list[Any]
-    tries: int = 0  # failed tries that count towards `retries`
-    why: list[str] = field(default_factory=list)
-
-
-def run_shards(
-    shards: dict[str, list[Any]],
-    invoke: Callable[[str, list[Any]], tuple[int | None, str] | None],
-    *,
-    batch_size: int = 100,
-    retries: int | None = None,
-    bisect: bool = False,
-) -> Iterator[Dropped]:
-    """Lambda's delivery of stream records, until every shard is empty or blocked. `invoke(shard, records)`
-    returns None when all went well, or the reason with the index of the first record the function reported (None:
-    the function failed as a whole). The rules:
-
-    - "Lambda processes records in each shard in order. It stops processing additional records in a shard if your
-      function returns an error." (with-kinesis.html) Other shards go on.
-    - A failed batch is tried again until it succeeds, "the records expire", or `retries` (MaximumRetryAttempts) is
-      used up; then "Lambda discards the records and continues" (services-dynamodb-errors.html).
-    - `bisect` (BisectBatchOnFunctionError) "splits a failed batch into two smaller batches"; "Splitting batches
-      doesn't consume the retry quota." (same page)
-    - With a partial batch response, "the record with the lowest sequence number" is the checkpoint, and Lambda
-      "retries all records starting from that checkpoint"; with bisect "the batch is bisected at the returned
-      sequence number" (services-ddb-batchfailurereporting.html).
-
-    All pages are under https://docs.aws.amazon.com/lambda/latest/dg/. `retries=None` is AWS's default (no limit); a
-    batch that has failed DEFAULT_MAX_RECEIVES times then counts as blocking its shard."""
-    first: dict[str, list[_Batch]] = {}  # per shard: failed batches, in front of the records not read yet
-    blocked: set[str] = set()
-    while True:
-        ready = [s for s in shards if s not in blocked and (first.get(s) or shards[s])]
-        if not ready:
-            return
-        for shard in ready:
-            waiting = first.setdefault(shard, [])
-            if not waiting:
-                waiting.append(_Batch(shards[shard][:batch_size]))
-                del shards[shard][:batch_size]
-            batch = waiting.pop(0)
-            failure = invoke(shard, batch.records)
-            if failure is None:
-                continue
-            at, why = failure
-            left, reasons = batch.records[at:], [*batch.why, why]
-            if bisect and at:
-                waiting.insert(0, _Batch(left, batch.tries, reasons))
-                continue
-            if bisect and at is None and len(left) > 1:
-                middle = (len(left) + 1) // 2
-                waiting[:0] = [_Batch(p, batch.tries, reasons) for p in (left[:middle], left[middle:])]
-                continue
-            tries = batch.tries + 1
-            if tries <= (DEFAULT_MAX_RECEIVES - 1 if retries is None else retries):
-                waiting.insert(0, _Batch(left, tries, reasons))
-                continue
-            if retries is None:
-                blocked.add(shard)
-            yield Dropped(shard, left, tries, reasons, blocked=retries is None)
-
-
-@dataclass
-class StreamConsumer(Consumer):
-    """An event source mapping on a DynamoDB stream or a Kinesis stream."""
-
-    batch_size: int = 100
-    limit: int | None = None  # MaximumRetryAttempts; None: no limit, as on AWS
-    bisect: bool = False
-    on_failure: str | None = None
-    shards: dict[str, list[Message]] = field(default_factory=dict)
-    running: bool = False
-    last: list[Message] = field(default_factory=list)  # the records of the last delivery, for "twice"
-    error: Exception | None = None  # what the handler raised last
-
-
 def stream_consumer(
     story: Story,
     source: str,
@@ -994,8 +898,10 @@ def stream_consumer(
         raise ValueError(f"batch_size must be 1 to 10000, not {batch_size}")
     if retries is not None and not 0 <= retries <= 10000:
         raise ValueError(f"retries must be 0 to 10000 for a stream (leave it out for no limit), not {retries}")
-    if timeout is not None and timeout <= 0:
-        raise ValueError(f"timeout must be above 0 seconds, not {timeout}")
+    if timeout is not None and not 0 < timeout <= MAX_TIMEOUT:
+        raise ValueError(f"timeout must be above 0 and at most {MAX_TIMEOUT} seconds, not {timeout}")
+    if (on_failure or "").endswith(".fifo"):  # services-ddb-params.html, DestinationConfig: "Standard Amazon SQS queue"
+        raise ValueError(f"story.on({source!r}): on_failure takes a standard queue, not {on_failure!r}")
     kind, _, name = source.partition(":")
     if kind == "dynamodb":
         if "dynamodb" not in story.kit.moto:
@@ -1014,110 +920,92 @@ def stream_consumer(
         source,
         text,
         handler,
+        poller=True,
+        runtime=True,
         batch_size=batch_size or 100,
         report_batch_item_failures=bool(report_batch_item_failures),
-        timeout=timeout or 3.0,
+        timeout=timeout or DEFAULT_TIMEOUT,
+        wall_timeout=timeout is not None,
         function_name=function_name or _name(handler),
+        # not a rule: so many receives of a record are its retries and its splits, no endless loop (Story._count)
+        max_receive_count=(retries or 0) + 40,
         limit=retries,
         bisect=bool(bisect_on_error),
         on_failure=on_failure,
     )
 
 
-def _sequence(record: dict) -> str:
-    return str(record["dynamodb"]["SequenceNumber"] if "dynamodb" in record else record["kinesis"]["sequenceNumber"])
+def deliver(story: Story, c: StreamConsumer, batch: list[Message], times: int = 1) -> Result[Any]:
+    """Hand `batch`, and what else waits for `c`, to its function as Lambda does (`flow.Shards`); every run is its own
+    step. With story.delivery = "manual" only the next batch of the first message's shard, `times` times."""
+    from .story import Result, Step
 
-
-def _checkpoint(value: Any, records: list[dict]) -> tuple[int | None, str] | None:
-    """The first record to deliver again after a handler that returned `value`, by the stream rule."""
-    if value is None or isinstance(value, dict) and not value.get("batchItemFailures"):
-        return None
-    items = value["batchItemFailures"] if isinstance(value, dict) else None
-    if not isinstance(items, list):
-        return None, "an invalid batchItemFailures response: the whole batch failed"
-    numbers = [_sequence(r) for r in records]
-    named = [i.get("itemIdentifier") if isinstance(i, dict) else None for i in items]
-    for ident in named:
-        if ident not in numbers:
-            return None, f"itemIdentifier {ident!r} is not a sequence number of the batch: the whole batch failed"
-    at = min(numbers.index(str(ident)) for ident in named)
-    return at, f"reported in batchItemFailures: {numbers[at]}"
-
-
-def _run_batch(story: Story, c: StreamConsumer, messages: list[Message]) -> tuple[Step, Any]:
-    """One invocation as a step of the story; returns the step and what failed (see `run_shards`)."""
-    story._deliveries += 1
-    if story._deliveries > MAX_DELIVERIES:
-        raise MockError(f"more than {MAX_DELIVERIES} deliveries in one test: does the flow send itself messages?")
-    step = story._start("When", c.text + (" (delivered again)" if messages[0].receives else ""))
-    step.after = messages[0].producer
-    c.delivered += 1
-    records = [r for m in messages for r in m.deliver()["Records"]]
-    try:
-        with story._inside(step):
-            value = _call(story.kit, c, {"Records": records}, records[0]["awsRegion"])
-        return step, _checkpoint(value, records) if c.report_batch_item_failures else None
-    except MockError as e:
-        story._fail(step, e)
-        raise
-    except Exception as e:  # the function failed: the shard waits for this batch
-        c.error = e
-        return step, (None, f"{type(e).__name__}: {e}")
-    except BaseException as e:
-        if not isinstance(e, _PASS_THROUGH):
-            story._fail(step, e)
-        raise
-
-
-def consume(story: Story, message: Message, c: StreamConsumer) -> Result[Any]:
-    """Deliver `message` and the other records waiting for `c`; every invocation is its own step."""
-    if c.last and message is c.last[0]:  # story.delivery = "twice": the same records once more
-        records = c.last
-    else:
-        records = [message, *(m for m, x in story._pending if x is c and m is not message)]
-        story._pending = [x for x in story._pending if x[1] is not c]
-        c.last = records
-    for m in records:
-        shard = m.event["Records"][0]["eventID"].partition(":")[0] if c.source.startswith("kinesis:") else MOTO_SHARD
-        c.shards.setdefault(shard, []).append(m)
+    known = c.shards.left()
+    for m in batch + story._waiting.take(c, sys.maxsize):
+        if m not in known:  # with "manual", a batch that failed waits in both places
+            c.shards.add(_shard(m), m)
     result: Result[Any] = Result(Step("When", c.text), story)
-    if c.running:  # written by the handler itself, under "at_once": its turn comes after the batch that runs now
+    if c.running:  # written by the function itself, under "at_once": its turn comes after the batch that runs now
         return result
-    step = result._step
-    problems = []
-    c.error = None
+    ran: list[tuple[str, list[Message], bool]] = []  # shard, the records it is done with, did all go well
+    lost: list[str] = []
 
-    def invoke(shard: str, batch: list[Message]) -> tuple[int | None, str] | None:
-        nonlocal step
-        step, failure = _run_batch(story, c, batch)
-        return failure
+    def invoke(shard: str, records: list[Message]) -> int | None:
+        nonlocal result
+        result, handled = story._receive(c, records)
+        ran.append((shard, handled, len(handled) == len(records)))
+        return None if result._error is not None else len(handled)
+
+    def gone(d: Dropped | None) -> None:
+        if d is not None and (d.blocked or c.on_failure is None):
+            lost.append(_lost(c, d))
+        elif d is not None:
+            record = _failure_message(c, d, story)
+            story._moto(record, "put")
+            story._dead.setdefault(str(c.on_failure), []).append(record)
+            with story._inside(result._step):
+                story._send(record)
 
     c.running = True
     try:
-        for d in run_shards(c.shards, invoke, batch_size=c.batch_size, retries=c.limit, bisect=c.bisect):
-            if d.blocked or c.on_failure is None:
-                problems.append(_lost(c, d))
-                continue
-            gone = _failure_message(c, d, story.kit.clock)
-            story._dead.setdefault(c.on_failure, []).append(gone)
-            with story._inside(step):
-                story._sent(gone)
+        if story._delivery == "manual":
+            shard = _shard(batch[0])
+            for _ in range(times):
+                if ran and ran[-1][2]:  # it went well: the same records once more
+                    c.shards.first(shard, ran[-1][1])
+                elif ran and not c.shards.failed.get(shard):  # out of retries
+                    break
+                gone(c.shards.run(shard, invoke, c))
+        else:
+            for d in c.shards.run_all(invoke, c):
+                gone(d)
+            if story._delivery == "twice":
+                for shard, handled, _ in list(ran):
+                    for m in handled:
+                        c.shards.add(shard, m)
+                for d in c.shards.run_all(invoke, c):
+                    gone(d)
     finally:
         c.running = False
-        c.shards.clear()
-    if problems:
-        err = MockError("\n".join(problems))
-        story._fail(step, err)
-        raise err from c.error
+        if story._delivery == "manual":
+            story._waiting.visible[:0] = [(m, c) for m in c.shards.left()]
+    if lost:
+        err = MockError("\n".join(lost))
+        story._fail(result._step, err)
+        raise err from result._error
     return result
 
 
+def _shard(m: Message) -> str:
+    return str(m.event["Records"][0]["eventID"]).partition(":")[0] if m.source.startswith("kinesis:") else MOTO_SHARD
+
+
 def _lost(c: StreamConsumer, d: Dropped) -> str:
-    history = "".join(f"\n  try {i}: {why}" for i, why in enumerate(d.why, 1))
+    history = "".join(f"\n  {line}" for line in d.records[0].history)
     if d.blocked:
         return (
             f"shard {d.shard} of {c.source!r} is blocked: {len(d.records)} record(s) failed {d.tries} times, and "
-            f"{len(c.shards[d.shard])} more wait behind them. Lambda tries again until the records expire; "
+            f"{len(c.shards.records[d.shard])} more wait behind them. Lambda tries again until the records expire; "
             f"story.on(..., retries=..., on_failure=...) limits that{history}"
         )
     return (
@@ -1126,21 +1014,22 @@ def _lost(c: StreamConsumer, d: Dropped) -> str:
     )
 
 
-def _failure_message(c: StreamConsumer, d: Dropped, clock: Clock) -> Message:
+def _failure_message(c: StreamConsumer, d: Dropped, story: Story) -> Message:
     """The invocation record Lambda sends to an SQS on-failure destination: where the records are, not the records.
     https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html, kinesis-on-failure-destination.html"""
     records = [m.event["Records"][0] for m in d.records]
     region, arn = records[0]["awsRegion"], records[0]["eventSourceARN"]
-    is_ddb = "dynamodb" in records[0]
+    is_ddb, clock = "dynamodb" in records[0], story.kit.clock
 
     def arrived(r: dict) -> str:
         s = r["dynamodb"]["ApproximateCreationDateTime"] if is_ddb else r["kinesis"]["approximateArrivalTimestamp"]
         return Clock(datetime.fromtimestamp(s, timezone.utc)).iso(millis=not is_ddb)
 
+    context = LambdaContext(c, region, c.request, clock, clock.now())
     note = {
         "requestContext": {
-            "requestId": f"00000000-0000-4000-8000-{clock.sequence():012d}",
-            "functionArn": f"arn:aws:lambda:{region}:{ACCOUNT}:function:{c.function_name}",
+            "requestId": context.aws_request_id,
+            "functionArn": context.invoked_function_arn,
             "condition": "RetryAttemptsExhausted",
             "approximateInvokeCount": d.tries,
         },
@@ -1149,13 +1038,12 @@ def _failure_message(c: StreamConsumer, d: Dropped, clock: Clock) -> Message:
         "timestamp": clock.iso(),
         "DDBStreamBatchInfo" if is_ddb else "KinesisBatchInfo": {
             "shardId": d.shard,
-            "startSequenceNumber": _sequence(records[0]),
-            "endSequenceNumber": _sequence(records[-1]),
+            "startSequenceNumber": sequence_number(records[0]),
+            "endSequenceNumber": sequence_number(records[-1]),
             "approximateArrivalOfFirstRecord": arrived(records[0]),
             "approximateArrivalOfLastRecord": arrived(records[-1]),
             "batchSize": len(records),
             "streamArn": arn,
         },
     }
-    url = f"https://sqs.{region}.amazonaws.com/{ACCOUNT}/{c.on_failure}"
-    return _sqs(url, jsonlib.dumps(note), {}, f"mockkit-{clock.sequence()}", region, {}, clock)
+    return to_queue(str(c.on_failure), jsonlib.dumps(note), {}, next(story._requests), region, clock)

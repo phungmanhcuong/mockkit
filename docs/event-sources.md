@@ -41,8 +41,8 @@ def test_an_order_sent_over_http_is_counted_as_a_sale(story, mockkit, tables):
 The code and the fixtures are in [examples/events](../examples/events/order_events.py).
 
 `mockkit.invoke(handler, event, function_name=None, timeout=3.0)` calls the handler with a copy of the event and a
-context object. `AWS_LAMBDA_FUNCTION_NAME` and `AWS_REGION` are set while it runs. `timeout` is measured on
-`mockkit.clock`. An error of the handler is raised in the test; on AWS the client would get a 5XX status.
+context object, with [Lambda's environment variables](flows.md#the-context-and-the-environment) set. `timeout` is
+measured on `mockkit.clock`. An error of the handler is raised in the test; on AWS the client would get a 5XX status.
 
 For a request, `invoke` returns what the client gets: `.status`, `.headers` (any case; `.getlist("set-cookie")`),
 `.body` (bytes), `.text`, `.json()`. For another event it returns the handler's own value.
@@ -82,19 +82,23 @@ The handler is called as Lambda's event source mapping calls it:
 | Discarded records leave a note, not the records, in a queue | `on_failure="lost"`; read `story.dead_letters("lost")` or handle it with `story.on("lost", ...)` |
 | A failed batch is split in two, which costs no retry | `bisect_on_error=True` |
 | The function names the records that failed; Lambda starts again at the lowest sequence number | `report_batch_item_failures=True` |
-| A run longer than the function's timeout failed | `timeout=3.0`, by `mockkit.clock` |
+| A run longer than the function's timeout failed | `timeout=3`, by `mockkit.clock`; when you give it, real seconds count too |
 
 Sources: [errors and retries](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html),
 [partial batch responses](https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-batchfailurereporting.html),
 [defaults and limits](https://docs.aws.amazon.com/lambda/latest/api/API_CreateEventSourceMapping.html).
 
-With `story.delivery = "twice"` the same records are delivered a second time; Lambda may do that too. With
-`"manual"`, `story.deliver("dynamodb:orders")` hands over one waiting record.
+An error of the function does not fail the test by itself: Lambda tries again. With `story.delivery = "twice"` the
+records the function has handled arrive once more; Lambda may do that too. With `"manual"`,
+`story.deliver("dynamodb:orders")` runs the function once, for the next batch of a shard. A batch that fails is the next
+one again, and the `Result` holds the function's error.
 
 ## Schedules
 
 `story.tick("nightly", at=datetime(2026, 12, 24, 1, 30, tzinfo=timezone.utc))` sets `mockkit.clock` and fires the schedule
-once. Without `at` it fires at the clock's time. mockkit does not read `rate(...)` or `cron(...)`: the test says when.
+once. Without `at` it fires at the clock's time. EventBridge calls the function asynchronously, so
+[`retries`, `on_failure` and the rest](flows.md#functions-called-asynchronously) work here too. mockkit does not read
+`rate(...)` or `cron(...)`: the test says when.
 
 A Scheduler schedule without an input sends an event whose `detail` is the text `"{}"`, not an object. One made in the
 console with an empty payload sends `{}`: use `input={}`. Words such as `<aws.scheduler.scheduled-time>` in the input

@@ -74,6 +74,20 @@
             "type": "string",
             "description": "Answer only calls from a client in this Region; from another Region AWS says the resource does not exist"
           },
+          "idempotent": {
+            "type": "string",
+            "description": "The request parameter that makes a start idempotent (ClientRequestToken): the same value gets the same answer again, not counted for times; with other parameters it is IdempotentParameterMismatchException"
+          },
+          "paged": {
+            "type": "object",
+            "required": ["list", "size"],
+            "additionalProperties": false,
+            "properties": {
+              "list": {"type": "string", "description": "The list in the response, e.g. Blocks"},
+              "size": {"type": "integer", "minimum": 1, "description": "The largest page, and the page without MaxResults"}
+            },
+            "description": "Serve the list of the response in pages of MaxResults, with a NextToken"
+          },
           "open_enums": {
             "type": "boolean",
             "description": "Let a string value through that the botocore model's enum list does not have (a service added it)"
@@ -138,6 +152,36 @@
         "properties": {
           "body_b64": {
             "type": "string"
+          },
+          "bulk_errors": {
+            "type": "array",
+            "description": "For a _bulk stub without items (mockkit computes them): the actions that fail, by document id or by position (at, from 0)",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "status": {
+                  "type": "integer",
+                  "default": 400
+                },
+                "error": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ]
+                }
+              }
+            }
           },
           "delay": {
             "type": "number"
@@ -317,11 +361,13 @@
     "expect": {
       "description": "Checked when the test body has passed, with the mocks still on. Exact: nothing more and nothing less. Match operators ($regex, $exists, $json, $unordered) work inside messages and items.",
       "type": "object",
+      "minProperties": 1,
       "additionalProperties": false,
       "properties": {
         "queues": {
           "description": "Queue name -> every message it must hold (JSON bodies as JSON), in any order; in order for a .fifo queue.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "array"
           }
@@ -329,6 +375,7 @@
         "tables": {
           "description": "Table name -> every item it must hold, in any order.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "array",
             "items": {
@@ -339,6 +386,7 @@
         "buckets": {
           "description": "Bucket name -> every key it must hold, with its content.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "object",
             "additionalProperties": {
@@ -378,6 +426,7 @@
         "calls": {
           "description": "Call -> how often it must have happened, e.g. {\"sqs.SendMessage\": 1, \"s3.DeleteObject\": 0}.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "integer",
             "minimum": 0
@@ -540,6 +589,67 @@
           "enum": [
             "writer",
             "reader"
+          ]
+        }
+      }
+    },
+    "require_sigv4": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Service signing name (es, aoss, s3): every HTTP request must be signed for it with SigV4, or gets a 403 and fails the test"
+    },
+    "sigv4_credentials": {
+      "description": "Test credentials; signatures and presigned URLs are verified with them. Never real ones.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "access_key",
+        "secret_key"
+      ],
+      "properties": {
+        "access_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secret_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_token": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "opensearch": {
+      "description": "serverless: refuse the APIs OpenSearch Serverless does not support. store: keep documents, versions and points in time.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "serverless": {
+          "enum": [
+            true,
+            false,
+            "search",
+            "timeseries",
+            "vectorsearch"
+          ]
+        },
+        "store": {
+          "description": "true, or documents to start with: index -> id -> document",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object"
+                }
+              }
+            }
           ]
         }
       }

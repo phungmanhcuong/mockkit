@@ -446,12 +446,14 @@ def test_the_handler_gets_a_copy_of_the_event_a_context_and_the_function_environ
     event = sources.kinesis("s", b"x", region="eu-west-1")
 
     def worker(e, context):
-        e["Records"].clear()
+        e.pop("Records", None)
         return context.function_name, os.environ["AWS_LAMBDA_FUNCTION_NAME"], os.environ["AWS_REGION"]
 
     assert Kit().invoke(worker, event) == ("worker", "worker", "eu-west-1")
     assert len(event["Records"]) == 1
     assert Kit().invoke(worker, event, function_name="clicks-prod")[0] == "clicks-prod"
+    assert Kit().invoke(worker, sources.scheduled_rule("n", region="ca-central-1"))[2] == "ca-central-1"
+    assert Kit().invoke(worker, {"region": "north"})[2] == "us-west-2"  # the caller's own word, not a Region
 
 
 def test_an_error_a_timeout_and_a_coroutine_are_not_an_answer():
