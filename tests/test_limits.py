@@ -106,7 +106,8 @@ def test_at_the_limit_the_stub_answers_and_one_over_gets_the_aws_error(key):
     row = next(r for r in limits.rows()[(service, op)] if r["max"] == limit)
     assert e.value.response["Error"]["Code"] == row["error"]["code"]
     assert e.value.response["ResponseMetadata"]["HTTPStatusCode"] == row["error"]["status"]
-    assert "mockkit limit" in e.value.response["Error"]["Message"]
+    assert "mockkit" not in e.value.response["Error"]["Message"]  # AWS's own text, which code may compare
+    assert "mockkit limit" in e.value.response["ResponseMetadata"]["HTTPHeaders"]["x-mockkit-limit"]
 
 
 def test_limits_can_be_switched_off():
@@ -150,8 +151,8 @@ def test_check_returns_none_at_the_limit_and_the_error_one_over_with_the_row():
     assert over("sqs", "SendMessageBatch", {"Entries": [{}] * 10}) is None
     got = over("sqs", "SendMessageBatch", {"Entries": [{}] * 11})
     assert (got["code"], got["status"]) == ("AWS.SimpleQueueService.TooManyEntriesInBatchRequest", 400)
-    assert got["message"].startswith("Maximum number of entries per request are 10. You have sent 11. (mockkit limit:")
-    assert "Entries over 10" in got["message"] and "limits=False" in got["message"]
+    assert got["message"] == "Maximum number of entries per request are 10. You have sent 11."
+    assert got["hint"].startswith("mockkit limit: 10 entries; this request has 11 (https://docs.aws.amazon.com/")
     assert got["rule"]["max"] == 10 and got["rule"]["path"] == "Entries"
 
 
@@ -162,9 +163,11 @@ def test_the_map_key_goes_into_the_message_of_a_dynamodb_row():
     assert "RequestItems.orders.member.Keys" in got["message"]
 
 
-def test_each_table_in_a_batch_is_checked_alone():
-    ok = {"RequestItems": {"a": [{}] * 25, "b": [{}] * 25}}
+def test_each_table_in_a_batch_is_checked_alone_and_then_all_tables_together():
+    ok = {"RequestItems": {"a": [{}] * 12, "b": [{}] * 13}}
     assert over("dynamodb", "BatchWriteItem", ok) is None
+    bad = over("dynamodb", "BatchWriteItem", {"RequestItems": {"a": [{}] * 13, "b": [{}] * 13}})
+    assert bad["message"] == "Too many items requested for the BatchWriteItem call"
     bad = over("dynamodb", "BatchWriteItem", {"RequestItems": {"a": [{}] * 25, "b": [{}] * 26}})
     assert "RequestItems.b.member" in bad["message"]
 
@@ -228,11 +231,11 @@ def test_a_range_row_without_a_minimum_has_only_an_upper_bound(monkeypatch):
     monkeypatch.setattr(limits, "rows", lambda: {("x", "Y"): [row]})
     assert limits.check("x", "Y", {"N": -100}) is None
     assert limits.check("x", "Y", {"N": 5}) is None
-    assert limits.check("x", "Y", {"N": 6})["message"].startswith("n 6 (mockkit limit:")
+    assert limits.check("x", "Y", {"N": 6})["message"] == "n 6"
 
 
-def test_the_message_ends_with_how_to_switch_off_and_a_node_without_a_map_key_has_an_empty_key():
-    assert over("sqs", "SendMessageBatch", {"Entries": [{}] * 11})["message"].endswith(
-        "; switch off with limits=False)"
+def test_the_hint_ends_with_how_to_switch_off_and_a_node_without_a_map_key_has_an_empty_key():
+    assert over("sqs", "SendMessageBatch", {"Entries": [{}] * 11})["hint"].endswith(
+        '; switch off with "limits": false in the mock file, Kit(limits=False) or ini mockkit_limits'
     )
     assert list(limits._nodes({"a": 1}, ["a"])) == [("", 1)]
