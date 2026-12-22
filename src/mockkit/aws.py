@@ -677,7 +677,8 @@ def _stash(params: dict, context: dict, **_: Any) -> None:
 def _respond(model: OperationModel, params: dict, context: dict, client: BaseClient | None = None, **_: Any) -> Any:
     """One handler for all active mocks: the innermost mock that has a matching stub answers.
     A stubbed error then goes through botocore's own retry decision (the `needs-retry` event its retry modes
-    listen to), so a throttle followed by a success behaves as it does against AWS; the backoff sleep is skipped."""
+    listen to), so a throttle followed by a success behaves as it does against AWS; the backoff sleep is skipped, and
+    its length is kept in the call log."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
     if not active:
@@ -690,9 +691,9 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
         return None
     # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
     request = _json_blobs_parsed(model.input_shape, to_json(model.input_shape, context.get("mockkit_params", {})))
-    attempts = 1
+    attempts, waited = 1, 0.0
     while True:
-        response = _answer(active, model, request, context, client)
+        response = _answer(active, model, request, context, client, attempts, waited)
         if response is None:  # an outer record-mode mock takes the call, or moto
             return None
         if response[0].status_code < 300 or client is None:
@@ -713,6 +714,7 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
         if retry is None or retry is False:
             return _attempted(response, attempts)
         attempts += 1
+        waited += float(retry)  # what botocore's endpoint would give to time.sleep
 
 
 def _attempted(response: Any, attempts: int) -> Any:
@@ -724,7 +726,13 @@ def _attempted(response: Any, attempts: int) -> Any:
 
 
 def _answer(
-    active: list[AwsMock], model: OperationModel, request: dict, context: dict, client: BaseClient | None = None
+    active: list[AwsMock],
+    model: OperationModel,
+    request: dict,
+    context: dict,
+    client: BaseClient | None = None,
+    attempt: int = 1,
+    waited: float = 0.0,
 ) -> Any:
     service, op = model.service_model.service_name, model.name
     call = {"service": service, "operation": op, "params": request}
@@ -739,7 +747,8 @@ def _answer(
             m.busy += 1
     logged: list = []
     try:
-        logged = [(m.log, m.log.add("aws", f"{service}.{op}", request)) for m in active if m.log is not None]
+        target = f"{service}.{op}"
+        logged = [(m.log, m.log.add("aws", target, request, attempt, waited)) for m in active if m.log is not None]
         if count > active[-1].max_calls:
             text = (
                 f"more than {active[-1].max_calls} AWS calls in one test: a pagination or retry loop "
