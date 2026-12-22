@@ -204,8 +204,9 @@ class Kit:
             return v
 
         for e in self.aws.entries:
-            if "response" in e and _wants_mysql(e["response"]):
-                e["response"] = fill(e["response"])
+            for part in ("response", "_versions"):
+                if part in e and _wants_mysql(e[part]):
+                    e[part] = fill(e[part])
 
     @property
     def tls(self) -> bool:

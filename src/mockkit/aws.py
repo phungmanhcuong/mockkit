@@ -39,6 +39,7 @@ from . import events, limits, paste
 from .calllog import CallLog
 from .clock import Clock
 from .memory import Memory, Unset, jsonable, refers
+from .rds import DataApiTransactions
 from .spec import MockError, available, matches, pairing, prepare, read_json, unused
 
 _SER = TypeSerializer()
@@ -804,6 +805,12 @@ def _answer_one(
                 "error": {k: over[k] for k in ("code", "message", "status")},
             }
             return active[-1]._build(refusal, model, request, _is_async(client))
+        lost = active[0].transactions.refuse(service, op, request, [e for m in active for e in m.entries])
+        if lost:
+            for log, c in logged:
+                log.answered(c, "transactions")
+            refusal = {"service": service, "operation": op, "_src": "transactions", "error": lost}
+            return active[-1]._build(refusal, model, request, _is_async(client))
     for m in reversed(active):
         if m.record:
             context["mockkit_record"] = m
@@ -812,7 +819,9 @@ def _answer_one(
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
-            return m._build(hit, model, request, _is_async(client))
+            built = m._build(hit, model, request, _is_async(client))
+            active[0].transactions.follow(service, op, request, built[0].status_code, built[1])
+            return built
     if any(service in m.moto for m in active):
         from . import moto_backend
 
@@ -900,6 +909,7 @@ class AwsMock:
         self.regions: set[str] = set()  # Regions the recorded calls went to, for the recording header
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
         self.memory = Memory()
+        self.transactions = DataApiTransactions()  # the ids the RDS Data API has given out
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures
@@ -1033,6 +1043,8 @@ class AwsMock:
 
     def _build(self, e: dict, model: OperationModel, params: dict, is_async: bool = False) -> tuple:
         plain = bool(e.get("plain"))
+        if "_choose" in e:  # the answer depends on the request: {"response": ...} or {"error": ...}
+            e = {**{k: v for k, v in e.items() if k not in ("response", "error")}, **e["_choose"](e, params)}
         if "error" in e:
             err = e["error"]
             shape = model.service_model.shape_for_error_code(err["code"])
