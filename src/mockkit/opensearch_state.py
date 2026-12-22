@@ -133,10 +133,18 @@ class Store:
 
     `assume=True` is for one `_bulk` request without a store: a document that an action needs is taken to exist."""
 
-    def __init__(self, docs: dict, now: Callable[[], float], ids: Iterator[int], assume: bool = False) -> None:
+    def __init__(
+        self,
+        docs: dict,
+        now: Callable[[], float],
+        ids: Iterator[int],
+        assume: bool = False,
+        elapsed: Callable[[], float] = lambda: 0.0,
+    ) -> None:
         self.docs: dict[tuple[str, str], dict[str, Any]] = {}
         self.contexts: dict[str, dict[str, Any]] = {}  # point-in-time or scroll id -> kind, keep (seconds), until
         self._now, self._ids, self._assume = now, ids, assume
+        self._elapsed = elapsed  # seconds the test moved its clock: what a keep_alive runs out on
         self._seqs: dict[str, int] = {}
         for index, by_id in docs.items():
             for id, source in by_id.items():
@@ -213,6 +221,10 @@ class Store:
                 got = wanted.get("status", 400), {"error": {"reason": "mockkit: bulk_errors", **wanted["error"]}}
             elif id is not None and op in ("index", "create") and serverless not in (None, "search"):
                 got = _no_custom_id()
+            elif op == "update" and serverless == "timeseries" and ("upsert" in line or line.get("doc_as_upsert")):
+                # serverless-overview.html: "you can't index by custom document ID or update by upsert requests"
+                reason = "mockkit: a time series collection of OpenSearch Serverless takes no update by upsert"
+                got = 400, error("illegal_argument_exception", reason, 400)
             else:
                 got = self.write(op, index, id, line, meta)
             if isinstance(got, str):
@@ -227,12 +239,12 @@ class Store:
     # -- points in time and scrolls
 
     def _open(self, id: str, kind: str, keep: float | None) -> None:
-        self.contexts[id] = {"kind": kind, "keep": keep, "until": None if keep is None else self._now() + keep}
+        self.contexts[id] = {"kind": kind, "keep": keep, "until": None if keep is None else self._elapsed() + keep}
 
     def _used(self, id: Any, kind: str, keep: float | None) -> Answer | None:
         """A search uses a context: refused when it is not open; else its time starts again."""
         ctx = self.contexts.get(id) if isinstance(id, str) else None
-        if ctx is None or ctx["kind"] != kind or (ctx["until"] is not None and self._now() > ctx["until"]):
+        if ctx is None or ctx["kind"] != kind or (ctx["until"] is not None and self._elapsed() > ctx["until"]):
             cause = {"type": "search_context_missing_exception", "reason": f"No search context found for id [{id}]"}
             body = error("search_phase_execution_exception", "all shards failed", 404, phase="query", grouped=True)
             body["error"]["root_cause"] = [cause]

@@ -157,9 +157,13 @@ the mock file (or arguments of `Kit`, `HttpMock` and the marker, where the argum
 [s3]: https://docs.aws.amazon.com/AmazonS3/latest/developerguide/sig-v4-authenticating-requests.html
 [sl]: https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-clients.html#serverless-signing
 
-Dates are compared with the real time until the test moves `kit.clock`. After `kit.clock.advance(...)` it is that much
-later, so a presigned URL expires without a wait; a new request must then be signed at that time too (`freezegun`), or
-the clock put back with `kit.clock.set(datetime.now(timezone.utc))`.
+A URL signed with Signature Version 2 (boto3 can make one for S3) is refused, and the reason names the way out:
+`Config(signature_version="s3v4")`.
+
+`kit.clock.advance(minutes=16)` makes a signature or presigned URL that the code kept too old, while one it makes
+afterwards is fresh, with or without [`clock.frozen()`](flows.md#time): botocore, and `opensearch-py` with it, signs at the
+clock's time. The first `kit.clock.set(...)` only chooses a date and ages nothing. A signer that does not use botocore keeps
+the real time, so after `advance` its requests are too old.
 
 Two things differ from the letter of the documentation, because real clients do them: an unsigned `x-amz-content-sha256` is
 taken for services other than `aoss` and `s3` (`opensearch-py` before 3.2 sends it so), and a space in the query may be
@@ -194,7 +198,7 @@ operation that is not in AWS's list of
 [supported operations](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-genref.html). The
 list is data, with the date it was read: `src/mockkit/data/opensearch-serverless.json`. A search that names a stored script
 is refused too. Name the collection type when it matters: in `"timeseries"` and `"vectorsearch"` a document cannot have your
-own id.
+own id, and `"timeseries"` takes no update by upsert.
 
 ```json
 {
