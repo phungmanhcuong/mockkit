@@ -254,7 +254,7 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
             check_operators(x, src, unordered)
 
 
-def pairing(expected: list, actual: Any) -> tuple[list[int], list[int]]:
+def pairing(expected: list, actual: Any, fits: Callable[[Any, Any], bool] | None = None) -> tuple[list[int], list[int]]:
     """`$unordered`: pair stub items with request items one to one (bipartite matching, so a matcher item does not
     take a value a literal item needs). `fits` compares two items (default: a stub's partial `matches`). Returns the
     stub items and request items left without a partner."""
@@ -265,7 +265,7 @@ def pairing(expected: list, actual: Any) -> tuple[list[int], list[int]]:
 
     def place(i: int, seen: set[int]) -> bool:
         for j, a in enumerate(actual):
-            if j not in seen and matches(expected[i], a):
+            if j not in seen and fits(expected[i], a):
                 seen.add(j)
                 if j not in owner or place(owner[j], seen):
                     owner[j] = i

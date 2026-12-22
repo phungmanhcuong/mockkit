@@ -204,6 +204,13 @@ def _case(raw: dict, doc: dict, path: Path, name: str, here: str, paths: list[Pa
             except (re.error, TypeError):
                 raise MockError(f"{here}: raises.match is not a regular expression: {r['match']!r}") from None
         c.raises = r
+    if c.has_output:
+        check_operators(c.output, f"{here}: output")
+        if c.partial and c.output == {}:
+            raise MockError(
+                f'{here}: with "partial": true an empty output checks nothing: any object passes; name a key '
+                f'(`"id": {{"$exists": true}}`), or drop `partial` to expect an empty object'
+            )
     if "mocks" in raw:
         if not isinstance(raw["mocks"], str):
             raise MockError(f"{here}: `mocks` is the path of a mock file, relative to this file")
@@ -223,9 +230,10 @@ def _operator_only(expected: Any) -> bool:
 def diff(expected: Any, actual: Any, path: str = "output", partial: bool = False) -> str | None:
     """The first place where `actual` is not what `expected` says, or None. Exact by default: no extra keys, same list
     length. `partial`: extra keys in objects are fine. Operators of the mock-file match language work anywhere:
-    {"$regex": ...}, {"$json": ...}, {"$unordered": [...]} for a value, {"$exists": false} for an absent key."""
+    {"$regex": ...}, {"$json": ...}, {"$unordered": [...]} for a value, {"$exists": false} for an absent key. Unlike in
+    a stub's `match`, what stands inside `$json` and `$unordered` is exact too, unless `partial`."""
     if _operator_only(expected):
-        return None if matches(expected, actual) else f"{path}: {_short(actual)} does not satisfy {_short(expected)}"
+        return _diff_operator(expected, actual, path, partial)
     if isinstance(expected, dict):
         if not isinstance(actual, dict):
             return f"{path}: expected an object, got {_short(actual)}"
@@ -257,6 +265,33 @@ def diff(expected: Any, actual: Any, path: str = "output", partial: bool = False
     if isinstance(expected, bool) != isinstance(actual, bool) or expected != actual:
         return f"{path}: expected {_short(expected)}, got {_short(actual)}"
     return None
+
+
+def _diff_operator(expected: dict, actual: Any, path: str, partial: bool) -> str | None:
+    ((op, want),) = expected.items()
+    if op == "$json":
+        if not isinstance(actual, str):
+            return f"{path}: `$json` compares text that holds JSON, got {_short(actual)}"
+        try:
+            value = json.loads(actual, parse_constant=_no_constant)
+        except ValueError:
+            return f"{path}: `$json` got text that is not valid JSON: {_short(actual)}"
+        return diff(want, value, f"{path} (as JSON)", partial)
+    if op == "$unordered":
+        if not isinstance(actual, list):
+            return f"{path}: expected a list, got {_short(actual)}"
+        if len(want) != len(actual):
+            return f"{path}: expected {len(want)} item(s), got {len(actual)}: {_short(actual)}"
+        lone, left = pairing(want, actual, lambda e, a: diff(e, a, partial=partial) is None)
+        if not lone:
+            return None
+        why = diff(want[lone[0]], actual[left[0]], f"{path}[{left[0]}]", partial)
+        return f"{path}: no item is {_short(want[lone[0]])}; the item left over: {why}"
+    return None if matches(expected, actual) else f"{path}: {_short(actual)} does not satisfy {_short(expected)}"
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(name)  # NaN, Infinity: not JSON
 
 
 def _short(v: Any, limit: int = 200) -> str:
@@ -371,6 +406,7 @@ def run(c: Case, settle: float = 0.0) -> None:
         fn = _resolve(c.target)
         raised: BaseException | None = None
         result: Any = None
+        args, kwargs = ((c.event, _context(c, fn)), {}) if c.lambda_handler else (tuple(c.args), c.kwargs)
         try:
             result = fn(c.event, _context(c, fn)) if c.lambda_handler else fn(*c.args, **c.kwargs)
         except MockError:
