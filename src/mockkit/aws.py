@@ -35,7 +35,7 @@ from botocore.model import OperationModel, ServiceModel, Shape
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 
-from . import events, limits, paste
+from . import events, jobs, limits, paste
 from .calllog import CallLog
 from .clock import Clock
 from .memory import Memory, Unset, jsonable, refers
@@ -544,6 +544,7 @@ def check_entry(e: dict) -> None:
             )
     elif "from_document" not in e and not refers(e.get("response")):  # `${name}`: checked when it is answered
         wire_response(e, model, copy.deepcopy(e.get("response", {})))
+    jobs.check(e, model)
 
 
 # Codes that are not in a service's model, with the status AWS documents for them (common errors pages).
@@ -943,6 +944,9 @@ class AwsMock:
     def _find(self, model: OperationModel, params: dict, near: list[str], region: str = "us-east-1") -> dict | None:
         service, op = model.service_model.service_name, model.name
         with self._lock:
+            again = jobs.started_before(self.entries, service, op, params, region)
+            if again is not None:
+                return self._filled(again)
             for e in self.entries:
                 if e["service"] != service or e["operation"] != op:
                     continue
@@ -966,6 +970,7 @@ class AwsMock:
                         self.memory.remember(e, _untyped(model.input_shape, params) if e.get("plain") else params)
                     hit = self._filled(e)  # with this call's values, before another thread's call changes them
                     e["_used"] += 1
+                    jobs.keep_token(e, params, region)
                     return hit
                 else:
                     near.append(f"  {e['_src']}: {mismatch(expected, params)}")
@@ -1024,7 +1029,7 @@ class AwsMock:
         elif "_answer" in e:
             body = self._call_answer(e, model, params)
         else:
-            body = copy.deepcopy(e.get("response", {}))
+            body = copy.deepcopy(jobs.page(e, params) if "paged" in e else e.get("response", {}))
         parsed = wire_response(e, model, body, is_async)
         status = 200
         if (e["service"], e["operation"]) == ("lambda", "Invoke") and params.get("InvocationType") in LAMBDA_NO_REPLY:

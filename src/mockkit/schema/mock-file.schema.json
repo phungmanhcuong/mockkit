@@ -74,6 +74,20 @@
             "type": "string",
             "description": "Answer only calls from a client in this Region; from another Region AWS says the resource does not exist"
           },
+          "idempotent": {
+            "type": "string",
+            "description": "The request parameter that makes a start idempotent (ClientRequestToken): the same value gets the same answer again, not counted for times; with other parameters it is IdempotentParameterMismatchException"
+          },
+          "paged": {
+            "type": "object",
+            "required": ["list", "size"],
+            "additionalProperties": false,
+            "properties": {
+              "list": {"type": "string", "description": "The list in the response, e.g. Blocks"},
+              "size": {"type": "integer", "minimum": 1, "description": "The largest page, and the page without MaxResults"}
+            },
+            "description": "Serve the list of the response in pages of MaxResults, with a NextToken"
+          },
           "open_enums": {
             "type": "boolean",
             "description": "Let a string value through that the botocore model's enum list does not have (a service added it)"

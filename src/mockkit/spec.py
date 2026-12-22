@@ -33,6 +33,8 @@ AWS_KEYS = {
     "name",
     "open_enums",
     "region",
+    "idempotent",
+    "paged",
 }
 FAULTS = {"connection_reset", "empty_response"}
 HTTP_KEYS = {

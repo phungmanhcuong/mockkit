@@ -27,6 +27,8 @@ allowed ones, and a key given twice in one object fails with its place (JSON rea
 | `error` | object | `code`, `message`, `status` (default 400), `extra` (modeled fields such as `Item`), `unmodeled: true` for real codes the model lacks |
 | `plain` | bool | DynamoDB items, keys and values in plain JSON; `null` becomes `{"NULL": true}` |
 | `times` | int ≥ 1 | Serve at most N times; with file order this makes sequences |
+| `idempotent` | string | The request parameter that names a start, `"ClientRequestToken"`: a call with a value seen before gets the same answer again (not counted by `times`), and with other parameters the error `IdempotentParameterMismatchException`. For operations that have this error |
+| `paged` | object | `{"list": "Blocks", "size": 1000}`: serve this list of the response in pages of the request's `MaxResults` (`size` at most, and without it), with a `NextToken`. For operations that take both |
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
 | `from_document` + `features` | path + list | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`, `GetDocumentTextDetection` built from a .docx or PDF |
 | `remember` | object | Name → path in the request; later stubs use `${name}` ([flows](flows.md#own-stubs)) |
@@ -114,6 +116,38 @@ fails with the first difference for each candidate stub.
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `MockError` | Raised for every stub problem (subclass of `AssertionError`) |
+
+## Long jobs: `mockkit.jobs`
+
+Each function returns stubs for `kit.load_doc({"aws": [...]})` (the `mockkit` fixture is a `Kit`), or for a mock file. The
+test says which statuses the job goes through; the last one repeats.
+
+| Function | Answers |
+|---|---|
+| `execution(("RUNNING", "SUCCEEDED"), output=...)` | Step Functions `StartExecution`, then `DescribeExecution`. `output` comes with `SUCCEEDED` only (`null` when you give none), `error=` and `cause=` with `FAILED`. Statuses that end with `ABORTED` also answer `StopExecution` |
+| `sync_execution("SUCCEEDED", output=...)` | `StartSyncExecution` of an Express state machine. A failed execution is [also a 200 answer](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartSyncExecution.html), with `status`, `error` and `cause` |
+| `textract_job(kind, ("IN_PROGRESS", "SUCCEEDED"), blocks=[...])` | Textract `Start...` and `Get...`. `kind` is `"analysis"`, `"detection"`, `"expense"` or `"lending"`; `blocks` is the list the job returns |
+
+- **Two jobs in one test**: call the function twice and give each its own `name=` or `arn=` (Step Functions) or `job_id=`
+  (Textract). Each answers one start, in order; one start more than jobs fails with "used up".
+- **`name=`**: the name your code gives the execution. The start must send it, and the ARN ends with it. The same name
+  started again fails with "used up"; AWS answers [the same execution or `ExecutionAlreadyExists`](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html),
+  so write a stub for the one you mean.
+- **Token**: a Textract start with a `ClientRequestToken` seen before returns
+  [the same `JobId`](https://docs.aws.amazon.com/textract/latest/dg/API_StartDocumentAnalysis.html); with other parameters
+  it is `IdempotentParameterMismatchException`.
+- **Pages**: a `Get...` without `NextToken` always starts at the first page. A page holds `MaxResults` items, at most
+  [1,000 blocks](https://docs.aws.amazon.com/textract/latest/dg/API_GetDocumentAnalysis.html),
+  [20 expense documents](https://docs.aws.amazon.com/textract/latest/dg/API_GetExpenseAnalysis.html) or
+  [30 lending results](https://docs.aws.amazon.com/textract/latest/dg/API_GetLendingAnalysis.html).
+
+> [!NOTE]
+> These stubs test the code that starts a job and waits for it. They do not run a state machine. To test the state machine
+> itself (choices, retries, catches, input and output paths), use the TestState API of AWS: it
+> [runs one state without creating a state machine](https://docs.aws.amazon.com/step-functions/latest/dg/test-state-isolation.html),
+> can mock the service the state calls, and is what AWS names
+> [instead of Step Functions Local](https://docs.aws.amazon.com/step-functions/latest/dg/sfn-local.html). It is a call to
+> real AWS, so it belongs with the [conformance suite](conformance.md), not in a unit test.
 
 ## Stubs to paste
 
