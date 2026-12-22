@@ -24,7 +24,7 @@ allowed ones.
 | `operation` | string | API operation: `GetItem`, `Invoke`, … (did-you-mean on a typo) |
 | `match` | object | Partial match on the request parameters (see [matching](#matching)) |
 | `response` | object | The parsed response as JSON. Only the fields your code reads are needed; a wrong type or an unknown field is refused. Timestamps as ISO strings, blobs as base64 or inline JSON, streams (Lambda `Payload`, S3 `Body`) as JSON, text, or `{"$b64": …}`; `{"$b64": …}` gives bytes in every other blob field too. An event stream (Bedrock `stream`, S3 Select `Payload`) is a list of events, each an object with one key; an event that is an error is raised when the code reaches it |
-| `error` | object | `code`, `message`, `status` (default 400), `extra` (modeled fields such as `Item`), `unmodeled: true` for real codes the model lacks |
+| `error` | object | `code`, `message`, `status` (default: the one AWS documents, [below](#the-status-of-an-error)), `extra` (modeled fields such as `Item`), `unmodeled: true` for real codes the model lacks |
 | `plain` | bool | DynamoDB items, keys and values in plain JSON; `null` becomes `{"NULL": true}` |
 | `times` | int ≥ 1 | Serve at most N times; with file order this makes sequences |
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
@@ -47,6 +47,26 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 > A stubbed error goes through botocore's own retry decision (all three retry modes). Throttle-then-success ends in
 > success after two calls, as against AWS; the backoff sleep is skipped. On async clients (aiobotocore, aioboto3) stubbed
 > errors are raised without the retry step.
+
+### The status of an error
+
+The SDK retries by code and status, so an `error` with no `status` gets the one AWS gives it. The first row that fits
+decides:
+
+| The code | Status |
+|---|---|
+| is a number (`"404"`, what boto3 shows for an S3 `HeadObject` answer) | that number |
+| is an exception of the service with a status in the botocore model | the model's |
+| is an exception the model marks as the service's own fault (`KMSInternalException`) | 500 |
+| is in a table from the AWS documentation: S3, EC2, services that speak AWS JSON, common errors | the table's: S3 `InternalError` 500, `SlowDown` 503, `PreconditionFailed` 412; `AccessDeniedException` 400 for AWS JSON, else 403 |
+| is anything else | 400 |
+
+A code the botocore model does not have (S3 `InternalError`) needs `"unmodeled": true`. The tables, with the page of each, are in
+[`error-status.json`](../src/mockkit/data/error-status.json).
+
+A code that belongs to the service but that the called operation does not declare (`ConditionalCheckFailedException` for
+`GetItem`) still loads. `mockkit check FILE` and the end of the pytest run list it under "mockkit notes"; no warning is
+raised, so `filterwarnings = error` is not affected. `"unmodeled": true` in the error silences the note.
 
 ## HTTP stubs (`"http": [...]`)
 
@@ -134,7 +154,7 @@ holds `$todo` does not load. A failed test shows the stub for an HTTP call nothi
 
 | Command | Does |
 |---|---|
-| `mockkit check FILE [--spec SPEC]` | AWS stubs against botocore models; HTTP stubs against the contract |
+| `mockkit check FILE [--spec SPEC]` | AWS stubs against botocore models, with a note for an error code the operation does not declare; HTTP stubs against the contract |
 | `mockkit openapi SPEC -o FILE [--seed N]` | One HTTP stub per operation: the spec's example, else seeded values |
 | `mockkit fake SCHEMA [--pointer P] --count N --cache FILE [--hint H] [--model M] [--refresh]` | Records from OpenAI, cached ([fake data](fake-data.md)) |
 | `mockkit schema` | Print the JSON Schema of mock files |

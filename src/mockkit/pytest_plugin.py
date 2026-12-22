@@ -330,6 +330,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
             kit.__exit__(AssertionError if failed else None, None, None)
         finally:
             del request.node.stash[_KIT]  # a rerun of the test must not see this kit
+            request.node.user_properties += [(_NOTE, n) for n in kit.notes()]
             if fill:  # after the end-of-test wait, so a late call from another thread is included
                 _fill(request, kit)
 
@@ -531,18 +532,27 @@ def _todo_in(path: Path) -> int:
 
 
 _FILL = "mockkit-fill"
+_NOTE = "mockkit-note"  # with the report, like _FILL: pytest-xdist workers send it, and no warning is raised
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if report.when == "teardown":
+        _SEEN.update(dict.fromkeys(str(v) for k, v in report.user_properties if k == _NOTE))
     notes = [str(v) for k, v in report.user_properties if k == _FILL]
     if notes and report.when == "teardown":
         _NOTES.extend(notes)
 
 
 _NOTES: list[str] = []
+_SEEN: dict[str, None] = {}  # each note once, in the order of the tests
 
 
 def pytest_terminal_summary(terminalreporter: Any) -> None:
+    if _SEEN:
+        terminalreporter.write_sep("-", "mockkit notes")
+        for note in _SEEN:
+            terminalreporter.write_line(note)
+        _SEEN.clear()
     if not _NOTES:
         return
     terminalreporter.write_sep("-", "mockkit fill")

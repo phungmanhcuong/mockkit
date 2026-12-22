@@ -325,6 +325,45 @@ GENERIC_ERRORS = {
 
 
 @functools.cache
+def _error_groups() -> list[dict]:
+    """The status of codes the botocore models give none for, by page of the AWS documentation."""
+    return list(json.loads((Path(__file__).parent / "data" / "error-status.json").read_text(encoding="utf-8")))
+
+
+@functools.cache
+def _statuses(group: str) -> dict[str, int]:
+    """Code -> status for one `for` of the table: "any", "protocol:json", "service:s3"."""
+    return {
+        code: int(s) for g in _error_groups() if g["for"] == group for s, codes in g["status"].items() for code in codes
+    }
+
+
+def _common_codes(sm: ServiceModel) -> set[str]:
+    """Codes any operation of the service may answer: AWS's common errors, and the service's own table."""
+    own = (f"protocol:{sm.metadata.get('protocol')}", f"service:{sm.service_name}")
+    return {*GENERIC_ERRORS, *COMMON_STATUS, *(code for group in own for code in _statuses(group))}
+
+
+def _codes(shapes: Any) -> set[str]:
+    return {s.name for s in shapes} | {s.error_code for s in shapes if getattr(s, "error_code", None)}
+
+
+def undeclared_code(e: dict) -> str | None:
+    """A note for an error stub whose code belongs to the service but not to the operation: AWS would not answer it
+    there. A note and no error, because the models are not complete."""
+    if "error" not in e or e["error"].get("unmodeled"):
+        return None
+    sm = service_model(e["service"])
+    code, declared = str(e["error"].get("code")), _codes(sm.operation_model(e["operation"]).error_shapes)
+    if code in declared or code in _common_codes(sm) or re.fullmatch(r"[3-5][0-9][0-9]", code):
+        return None
+    return (
+        f"{e['_src']}: {e['service']}.{e['operation']} does not declare {code} in the botocore model "
+        f'(it declares: {", ".join(sorted(declared)) or "none"}); `"unmodeled": true` in the error says it is real'
+    )
+
+
+@functools.cache
 def service_model(name: str) -> ServiceModel:
     try:
         return _SESSION.get_service_model(name)
@@ -576,14 +615,15 @@ def check_entry(e: dict) -> None:
             raise MockError(f"{e['_src']}: `error` takes code, message, status, extra, unmodeled")
         if int(e["error"].get("status", 400)) < 300:
             raise MockError(f"{e['_src']}: error status must be >= 300 (botocore raises only for those)")
-        known = (
-            {s.name for s in sm.error_shapes}
-            | {s.error_code for s in sm.error_shapes if getattr(s, "error_code", None)}
-            | GENERIC_ERRORS
-        )
+        known = _codes(sm.error_shapes) | GENERIC_ERRORS | set(COMMON_STATUS)
         code = str(e["error"].get("code"))
         # S3 HEAD errors carry the status as the code ("404"); recordings mark codes the model lacks as unmodeled
         if code not in known and not re.fullmatch(r"[3-5][0-9][0-9]", code) and not e["error"].get("unmodeled"):
+            if code in _statuses(f"service:{sm.service_name}"):
+                raise MockError(
+                    f"{e['_src']}: error code {code!r} is not an error of {e['service']} in the botocore model, but "
+                    f'AWS documents it: add `"unmodeled": true` to the error'
+                )
             close = difflib.get_close_matches(str(e["error"].get("code")), sorted(known), n=3)
             raise MockError(
                 f"{e['_src']}: error code {e['error'].get('code')!r} is not an error of {e['service']}; "
@@ -594,18 +634,25 @@ def check_entry(e: dict) -> None:
         wire_response(e, model, copy.deepcopy(e.get("response", {})))
 
 
-# Codes that are not in a service's model, with the status AWS documents for them (common errors pages).
 LAMBDA_NO_REPLY = {"Event": 202, "DryRun": 204}
-COMMON_STATUS = {"InternalFailure": 500, "InternalServerError": 500, "ServiceUnavailable": 503}
+COMMON_STATUS = _statuses("any")
 
 
-def _default_status(shape: Any, code: str) -> int:
-    """The status of an error stub that names none: the modeled exception's own, else the documented one for a
-    common code, else 400. The SDK decides on retries from this number."""
+def _default_status(sm: ServiceModel, shape: Any, code: str) -> int:
+    """The status of an error stub that names none. The SDK decides on retries from this number. In this order: a code
+    that is a status (S3 HEAD answers), the modeled exception's own, 500 for one the model marks as the service's fault
+    (https://smithy.io/2.0/spec/http-bindings.html#default-http-status-codes), the documented tables, else 400."""
+    if re.fullmatch(r"[3-5][0-9][0-9]", code):
+        return int(code)
     if shape is not None:
         status = shape.metadata.get("error", {}).get("httpStatusCode")
         if status:
             return int(status)
+        if _SESSION.get_service_data(sm.service_name)["shapes"][shape.name].get("fault"):
+            return 500
+    for group in (f"service:{sm.service_name}", f"protocol:{sm.metadata.get('protocol')}"):
+        if code in _statuses(group):
+            return _statuses(group)[code]
     return COMMON_STATUS.get(code, 400)
 
 
@@ -931,6 +978,7 @@ class AwsMock:
         self.complete_answers = complete_answers  # required output members must be there; `partial` lets a stub out
         self.regions: set[str] = set()  # Regions the recorded calls went to, for the recording header
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
+        self.notes: list[str] = []  # doubts about stubs that load all the same, for the end report and `mockkit check`
         self.memory = Memory()
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
@@ -953,6 +1001,9 @@ class AwsMock:
             if "match" in e:  # normalise once to the JSON form requests are compared in (plain -> typed too)
                 e["_match"] = self._normal(e, e["match"])
             self.memory.declare(e)
+            note = undeclared_code(e)
+            if note:
+                self.notes.append(note)
             with self._lock:
                 self.entries.append(e)
 
@@ -1069,7 +1120,9 @@ class AwsMock:
         if "error" in e:
             err = e["error"]
             shape = model.service_model.shape_for_error_code(err["code"])
-            status = int(err["status"]) if "status" in err else _default_status(shape, str(err["code"]))
+            status = (
+                int(err["status"]) if "status" in err else _default_status(model.service_model, shape, str(err["code"]))
+            )
             parsed = to_wire(shape, dict(err.get("extra", {})), plain) if shape else dict(err.get("extra", {}))
             parsed["Error"] = {"Code": err["code"], "Message": err.get("message", "")}
             parsed["ResponseMetadata"] = _meta(status)
@@ -1117,7 +1170,7 @@ class AwsMock:
                 "message": err.get("Message", ""),
                 "status": http_response.status_code,
             }
-            known = {s.name for s in model.service_model.error_shapes} | GENERIC_ERRORS
+            known = {s.name for s in model.service_model.error_shapes} | GENERIC_ERRORS | set(COMMON_STATUS)
             if err.get("Code") not in known and not re.fullmatch(r"[3-5][0-9][0-9]", str(err.get("Code"))):
                 entry["error"]["unmodeled"] = True  # real, but not in the botocore model: keep it loadable
             if body:

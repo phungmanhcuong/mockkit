@@ -53,10 +53,10 @@ def main(argv: list[str] | None = None) -> int:
             from .aws import AwsMock
 
             doc: dict = load(a.file)
-            AwsMock(doc.get("aws", []))  # AWS stubs: botocore model checks (raises MockError -> exit 2)
+            notes = AwsMock(doc.get("aws", [])).notes  # botocore model checks (raises MockError -> exit 2)
             spec_path = a.spec or (doc.get("openapi") and str(Path(a.file).parent / str(doc["openapi"])))
             problems = openapi.check(openapi.load_spec(spec_path), doc.get("http", [])) if spec_path else []
-            print("\n".join(problems) or f"{a.file}: ok")
+            print("\n".join([*(f"note: {n}" for n in notes), *(problems or [f"{a.file}: ok"])]))
             return 1 if problems else 0
         else:
             from .llm import fake

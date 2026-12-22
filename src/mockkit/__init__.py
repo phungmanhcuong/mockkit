@@ -852,6 +852,11 @@ class Kit:
         the error; here it is expected, and the block fails if no such call happens."""
         return _ExpectNoStub(self)
 
+    def notes(self) -> list[str]:
+        """What looks wrong in the loaded files but is no error. The pytest plugin prints it at the end of the run: a
+        Python warning would fail the test under `filterwarnings = error`."""
+        return list(self.aws.notes)
+
     def _end_checks(self) -> None:
         problems = self._thread_errors()
         problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused() + self._mysql_unused()]
