@@ -3,14 +3,22 @@ Stubs still come first (a throttle, an error), and every other service stays str
 
 from __future__ import annotations
 
+import json
+import re
 import threading
 import weakref
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from unittest import mock
 
+from .events import ACCOUNT
+from .flow import MAX_DELAY, MAX_VISIBILITY, check_seconds
 from .spec import MockError
+
+if TYPE_CHECKING:
+    from .aws import AwsMock
 
 
 def start(services: tuple[str, ...]) -> Any:
@@ -53,6 +61,14 @@ def setup() -> Iterator[None]:
         SETUP.on = before
 
 
+def cap_list(active: list[AwsMock], service: str, request: dict[str, Any]) -> None:
+    """S3 lists at most 1,000 keys whatever MaxKeys asks for; moto gives all. "The response might contain fewer keys but
+    will never contain more" (https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html)."""
+    if service == "s3" and all(m.limits for m in active):
+        url = str(request.get("url", ""))
+        request["url"] = re.sub(r"(?<=[?&]max-keys=)\d+", lambda m: str(min(int(m.group()), 1000)), url)
+
+
 def _kind(value: Any) -> str:
     if isinstance(value, (bytes, bytearray)):
         return "B"
@@ -60,24 +76,52 @@ def _kind(value: Any) -> str:
 
 
 def table(
-    name: str, items: tuple[dict, ...], key: str, sort: str | None, region: str | None, stream: bool | str = False
+    name: str,
+    items: tuple[dict, ...],
+    key: str,
+    sort: str | None,
+    region: str | None,
+    stream: bool | str = False,
+    gsi: dict[str, dict[str, str]] | None = None,
+    lsi: dict[str, dict[str, str]] | None = None,
+    ttl: str | None = None,
 ) -> Any:
     import boto3
 
     from .aws import _decimals
 
-    keys = [(key, "HASH")] + ([(sort, "RANGE")] if sort else [])
-    first = items[0] if items else {}
+    def schema(key: str, sort: str | None) -> list[dict[str, str]]:
+        keys = [(key, "HASH")] + ([(sort, "RANGE")] if sort else [])
+        return [{"AttributeName": k, "KeyType": kind} for k, kind in keys]
+
+    def indexes(given: dict[str, dict[str, str]]) -> list[dict[str, Any]]:
+        all_attributes = {"ProjectionType": "ALL"}
+        keys = {n: schema(i.get("key", key), i.get("sort")) for n, i in given.items()}
+        return [{"IndexName": n, "KeySchema": k, "Projection": all_attributes} for n, k in keys.items()]
+
+    for what, given, needed in (("gsi", gsi or {}, "key"), ("lsi", lsi or {}, "sort")):
+        for n, i in given.items():
+            if needed not in i or set(i) - {needed, "sort"}:
+                example = '{"key": "status", "sort": "created"}' if what == "gsi" else '{"sort": "created"}'
+                raise MockError(f"table {name!r}: {what} {n!r} must be like {example}; got {i!r}")
+    more = {"GlobalSecondaryIndexes": indexes(gsi or {}), "LocalSecondaryIndexes": indexes(lsi or {})}
+    used = schema(key, sort) + [k for given in more.values() for i in given for k in i["KeySchema"]]
+    names = list(dict.fromkeys(k["AttributeName"] for k in used))
+    first = {k: next((i[k] for i in items if k in i), "") for k in names}
     t = boto3.resource("dynamodb", region_name=region).Table(name)
     with setup():
         t.meta.client.create_table(
             TableName=name,
-            KeySchema=[{"AttributeName": k, "KeyType": kind} for k, kind in keys],
-            AttributeDefinitions=[{"AttributeName": k, "AttributeType": _kind(first.get(k, ""))} for k, _ in keys],
+            KeySchema=schema(key, sort),
+            AttributeDefinitions=[{"AttributeName": k, "AttributeType": _kind(first[k])} for k in names],
             BillingMode="PAY_PER_REQUEST",
+            **{k: v for k, v in more.items() if v},
         )
         for item in items:
             t.put_item(Item=_decimals(item))
+        if ttl:
+            how = {"Enabled": True, "AttributeName": ttl}
+            t.meta.client.update_time_to_live(TableName=name, TimeToLiveSpecification=how)
         if stream:  # after the first items: they were there before the test, so the stream does not have them
             view = stream if isinstance(stream, str) else "NEW_AND_OLD_IMAGES"
             t.update(StreamSpecification={"StreamEnabled": True, "StreamViewType": view})
@@ -92,13 +136,173 @@ def stream(name: str, shards: int, region: str | None) -> str:
     return name
 
 
-def queue(name: str, region: str | None) -> str:
+def queue(
+    name: str,
+    region: str | None,
+    visibility_timeout: int | None = None,
+    delay_seconds: int | None = None,
+    dead_letter: str | None = None,
+    max_receive_count: int | None = None,
+    content_based_deduplication: bool = False,
+) -> str:
     import boto3
 
-    extra = {"Attributes": {"FifoQueue": "true"}} if name.endswith(".fifo") else {}
+    fifo = name.endswith(".fifo")
+    check_seconds("visibility_timeout", visibility_timeout, MAX_VISIBILITY)
+    check_seconds("delay_seconds", delay_seconds, MAX_DELAY)
+    if (dead_letter is None) != (max_receive_count is None):
+        raise ValueError(f"queue {name!r}: dead_letter and max_receive_count go together (they are its redrive policy)")
+    if dead_letter is not None and dead_letter.endswith(".fifo") != fifo:  # API_CreateQueue, the note on RedrivePolicy
+        raise ValueError(f"queue {name!r}: a FIFO queue has a FIFO dead-letter queue, a standard queue a standard one")
+    if content_based_deduplication and not fifo:
+        raise ValueError(f"queue {name!r}: content_based_deduplication is for a FIFO queue, whose name ends in .fifo")
+    attributes = {
+        "FifoQueue": "true" if fifo else None,
+        "ContentBasedDeduplication": "true" if content_based_deduplication else None,
+        "VisibilityTimeout": None if visibility_timeout is None else str(visibility_timeout),
+        "DelaySeconds": None if delay_seconds is None else str(delay_seconds),
+    }
+    given = {k: v for k, v in attributes.items() if v is not None}
+    sqs = boto3.client("sqs", region_name=region)
     with setup():
-        url: str = boto3.client("sqs", region_name=region).create_queue(QueueName=name, **extra)["QueueUrl"]
+        url: str = sqs.create_queue(QueueName=name, **({"Attributes": given} if given else {}))["QueueUrl"]
+    if visibility_timeout is not None:
+        from moto.sqs.models import sqs_backends
+
+        # moto's queue has 30 seconds also when nobody said so: the poller needs to know (moto_queue.py)
+        account = url.rstrip("/").split("/")[-2]
+        made: Any = sqs_backends[account][sqs.meta.region_name].queues[name]
+        made.mockkit_visibility = visibility_timeout
+    if dead_letter is not None and max_receive_count is not None:
+        if not _has_queue(sqs, dead_letter):
+            queue(dead_letter, region)
+        redrive(name, dead_letter, max_receive_count, region)
     return url
+
+
+def _has_queue(sqs: Any, name: str) -> bool:
+    try:
+        with setup():
+            sqs.get_queue_url(QueueName=name)
+    except sqs.exceptions.QueueDoesNotExist:
+        return False
+    return True
+
+
+def _queue_arn(sqs: Any, name: str) -> str:
+    if not _has_queue(sqs, name):
+        raise MockError(f"no queue {name!r} in {sqs.meta.region_name}: make it first, with mockkit.queue({name!r})")
+    with setup():
+        url = sqs.get_queue_url(QueueName=name)["QueueUrl"]
+        arn: str = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=["QueueArn"])["Attributes"]["QueueArn"]
+    return arn
+
+
+def redrive(name: str, dead_letter: str, max_receive_count: int, region: str | None) -> None:
+    """The queue's redrive policy."""
+    import boto3
+
+    if max_receive_count < 1:
+        raise ValueError(f"queue {name!r}: max_receive_count must be at least 1, not {max_receive_count}")
+    sqs = boto3.client("sqs", region_name=region)
+    policy = {"deadLetterTargetArn": _queue_arn(sqs, dead_letter), "maxReceiveCount": max_receive_count}
+    with setup():
+        url = sqs.get_queue_url(QueueName=name)["QueueUrl"]
+        sqs.set_queue_attributes(QueueUrl=url, Attributes={"RedrivePolicy": json.dumps(policy)})
+
+
+def _target_arn(to: str, region: str, kinds: tuple[str, ...]) -> tuple[str, str]:
+    """Where a subscription, rule or notification sends, written as a source of `story.on`: "pack" or "sqs:pack",
+    "lambda:mailer", "sns:orders". Returns the service and the ARN. A function need not exist."""
+    import boto3
+
+    kind, _, name = to.rpartition(":")
+    kind = kind or "sqs"
+    if kind not in kinds or not name:
+        raise MockError(f"{to!r}: use a queue name, or one of {', '.join(f'{k}:name' for k in kinds)}")
+    if kind == "sqs":
+        return kind, _queue_arn(boto3.client("sqs", region_name=region), name)
+    return kind, f"arn:aws:{kind}:{region}:{ACCOUNT}:{'function:' if kind == 'lambda' else ''}{name}"
+
+
+def subscription(
+    topic: str, to: str, filter_policy: dict | None, filter_scope: str, raw: bool, region: str | None
+) -> str:
+    import boto3
+
+    scopes = {"attributes": "MessageAttributes", "body": "MessageBody"}
+    if filter_scope not in scopes:
+        raise ValueError(f"filter_scope is one of {', '.join(scopes)}, not {filter_scope!r}")
+    sns = boto3.client("sns", region_name=region)
+    place = sns.meta.region_name
+    kind, arn = _target_arn(to, place, ("sqs", "lambda"))
+    # https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html names no function
+    if raw and kind == "lambda":
+        raise ValueError(f"subscription of {to!r}: raw delivery is for a queue; a function always gets the SNS event")
+    attributes = {} if filter_policy is None else {"FilterPolicyScope": scopes[filter_scope]}
+    attributes |= {} if filter_policy is None else {"FilterPolicy": json.dumps(filter_policy)}
+    attributes |= {"RawMessageDelivery": "true"} if raw else {}
+    topic_arn = topic if topic.startswith("arn:") else f"arn:aws:sns:{place}:{ACCOUNT}:{topic}"
+    with setup():
+        try:
+            made: str = sns.subscribe(TopicArn=topic_arn, Protocol=kind, Endpoint=arn, Attributes=attributes)[
+                "SubscriptionArn"
+            ]
+        except sns.exceptions.NotFoundException:
+            raise MockError(f"no topic {topic!r} in {place}: make it first, with mockkit.topic({topic!r})") from None
+    return made
+
+
+def rule(name: str, pattern: dict, to: Iterable[str], bus: str, enabled: bool, region: str | None) -> str:
+    import boto3
+
+    if not pattern:
+        raise ValueError(f"rule {name!r}: the pattern is empty, so it matches nothing; say e.g. {{'source': ['shop']}}")
+    events = boto3.client("events", region_name=region)
+    arns = [_target_arn(t, events.meta.region_name, ("sqs", "lambda"))[1] for t in to]
+    if not arns:
+        raise ValueError(f"rule {name!r}: to= names no target, e.g. to=['pack', 'lambda:audit']")
+    fifo = [a for a in arns if a.endswith(".fifo")]
+    if fifo:
+        raise ValueError(f"rule {name!r}: a FIFO queue as target needs a MessageGroupId; make this rule with boto3")
+    with setup():
+        if bus not in [b["Name"] for b in events.list_event_buses()["EventBuses"]]:
+            events.create_event_bus(Name=bus)
+        state = "ENABLED" if enabled else "DISABLED"
+        events.put_rule(Name=name, EventBusName=bus, EventPattern=json.dumps(pattern), State=state)
+        targets = [{"Id": str(i + 1), "Arn": a} for i, a in enumerate(arns)]
+        events.put_targets(Rule=name, EventBusName=bus, Targets=targets)
+    return name
+
+
+CONFIGURATIONS = {
+    "sqs": ("QueueConfigurations", "QueueArn"),
+    "sns": ("TopicConfigurations", "TopicArn"),
+    "lambda": ("LambdaFunctionConfigurations", "LambdaFunctionArn"),
+}
+
+
+def notification(bucket: str, to: str, events: Iterable[str], prefix: str, suffix: str, region: str | None) -> None:
+    """Adds one notification; those the bucket has stay."""
+    import boto3
+    from moto.s3 import notifications
+
+    s3 = boto3.client("s3", region_name=region)
+    kind, arn = _target_arn(to, s3.meta.region_name, tuple(CONFIGURATIONS))
+    if arn.endswith(".fifo"):
+        # https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html
+        raise ValueError(f"notification to {to!r}: S3 does not send to a FIFO queue or topic")
+    part, arn_name = CONFIGURATIONS[kind]
+    one: dict[str, Any] = {arn_name: arn, "Events": [e if e.startswith("s3:") else f"s3:{e}" for e in events]}
+    rules = [{"Name": n, "Value": v} for n, v in (("prefix", prefix), ("suffix", suffix)) if v]
+    if rules:
+        one["Filter"] = {"Key": {"FilterRules": rules}}
+    # S3 sends an s3:TestEvent when a notification is set up; this one was there before the test
+    with setup(), mock.patch.object(notifications, "send_test_event", lambda **_: None):
+        config = s3.get_bucket_notification_configuration(Bucket=bucket)
+        config.pop("ResponseMetadata", None)
+        config.setdefault(part, []).append(one)
+        s3.put_bucket_notification_configuration(Bucket=bucket, NotificationConfiguration=config)
 
 
 def bucket(name: str, region: str | None) -> str:

@@ -8,7 +8,6 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote_plus
 
 from .clock import Clock
 
@@ -37,6 +36,8 @@ class Message:
     tries: int = 0  # an asynchronous invocation: the tries that failed already
     request: int = 0  # its request number, the same for every try
     backoff: bool = False  # the handler called ChangeMessageVisibility: `visible_at` is its choice
+    queued: bool = False  # moto's queue holds it (router.py)
+    moto: bool = False  # moto answered the call that sent it, so what moto delivered counts and not this message
 
     @property
     def record(self) -> dict:
@@ -112,6 +113,26 @@ def _sqs(queue_url: str, body: str, attrs: dict, message_id: str, region: str, e
     return Message(f"sqs:{name}", {"Records": [record]}, body, visible_at=at, delay=delay)
 
 
+def from_queue(queue: Any, held: Any, clock: Clock) -> Message:
+    """A message moto's queue holds, as the queue hands it over: its own id, attributes, group and delay."""
+    _, _, _, region, account, name = queue.queue_arn.split(":", 5)
+    attrs = {
+        k: {**a, "BinaryValue": base64.b64decode(a["BinaryValue"])} if isinstance(a.get("BinaryValue"), str) else a
+        for k, a in held.message_attributes.items()
+    }
+    ids = {"MessageGroupId": held.group_id, "MessageDeduplicationId": held.deduplication_id}
+    extra: dict[str, Any] = {k: v for k, v in ids.items() if v is not None}
+    delay = round((held.delayed_until - held.sent_timestamp) / 1000) if held.delayed_until else 0
+    if delay != queue.delay_seconds:  # its own; the queue's applies to the others (Story._send)
+        extra["DelaySeconds"] = delay
+    m = _sqs(f"https://sqs/{account}/{name}", held.body, attrs, held.id, region, extra, clock)
+    m.record["attributes"]["SenderId"] = held.sender_id
+    for k, a in (held.system_attributes or {}).items():  # AWSTraceHeader
+        m.record["attributes"][k] = a["StringValue"]
+    m.queued = True
+    return m
+
+
 def to_queue(
     name: str, body: str, attributes: dict[str, tuple[str, str]], n: int, region: str, clock: Clock
 ) -> Message:
@@ -133,7 +154,29 @@ def _function(p: dict) -> Message | None:
         return None
 
 
-def _sns(p: dict, message_id: str, region: str, clock: Clock) -> Message | None:
+def sns_event(
+    topic: str, text: str, subject: str | None, attributes: dict, message_id: str, subscription: str, clock: Clock
+) -> dict:
+    """What a function subscribed to a topic gets; `attributes` are name: {"Type", "Value"}."""
+    sns = {
+        "Type": "Notification",
+        "MessageId": message_id,
+        "TopicArn": topic,
+        "Subject": subject,
+        "Message": text,
+        "Timestamp": clock.iso(),
+        "SignatureVersion": "1",
+        "Signature": "EXAMPLE",
+        "SigningCertUrl": "EXAMPLE",
+        "UnsubscribeUrl": "EXAMPLE",
+        "MessageAttributes": attributes,
+    }
+    record = {"EventSource": "aws:sns", "EventVersion": "1.0", "EventSubscriptionArn": subscription, "Sns": sns}
+    return {"Records": [record]}
+
+
+def _sns(p: dict, message_id: str, clock: Clock) -> Message | None:
+    """`p` is a Publish request, or an entry of PublishBatch with its TopicArn."""
     topic = p.get("TopicArn") or p.get("TargetArn")
     if not topic:  # an SMS, not a topic
         return None
@@ -145,68 +188,82 @@ def _sns(p: dict, message_id: str, region: str, clock: Clock) -> Message | None:
         k: {"Type": a["DataType"], "Value": _b64(a["BinaryValue"]) if "BinaryValue" in a else a.get("StringValue", "")}
         for k, a in p.get("MessageAttributes", {}).items()
     }
-    sns = {
-        "Type": "Notification",
-        "MessageId": message_id,
-        "TopicArn": topic,
-        "Subject": p.get("Subject"),
-        "Message": text,
-        "Timestamp": clock.iso(),
-        "SignatureVersion": "1",
-        "Signature": "EXAMPLE",
-        "SigningCertUrl": "EXAMPLE",
-        "UnsubscribeUrl": "EXAMPLE",
-        "MessageAttributes": attrs,
-    }
-    record = {"EventSource": "aws:sns", "EventVersion": "1.0", "EventSubscriptionArn": f"{topic}:mockkit", "Sns": sns}
-    return Message(f"sns:{topic.rsplit(':', 1)[-1]}", {"Records": [record]}, text)
+    event = sns_event(topic, text, p.get("Subject"), attrs, message_id, f"{topic}:mockkit", clock)
+    return Message(f"sns:{topic.rsplit(':', 1)[-1]}", event, text)
 
 
-def _bus(entry: dict, event_id: str, region: str, clock: Clock) -> Message:
-    bus = entry.get("EventBusName", "default").rsplit("/", 1)[-1]
-    event = {
+def iso_seconds(time: Any) -> str:
+    """A time as botocore takes it (datetime, seconds or text) -> "2026-01-02T03:04:05Z"."""
+    from botocore.utils import parse_to_aware_datetime
+
+    return Clock(parse_to_aware_datetime(time)).iso(millis=False)
+
+
+def bus_event(entry: dict, event_id: str, region: str, clock: Clock) -> dict:
+    """An entry of PutEvents as a rule's target gets it. "If no time stamp is provided, the time stamp of the PutEvents
+    call is used" (https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEventsRequestEntry.html)."""
+    return {
         "version": "0",
         "id": event_id,
         "detail-type": entry["DetailType"],
         "source": entry["Source"],
         "account": ACCOUNT,
-        "time": clock.iso(millis=False),
+        "time": iso_seconds(entry["Time"]) if entry.get("Time") is not None else clock.iso(millis=False),
         "region": region,
         "resources": list(entry.get("Resources", [])),
         "detail": json.loads(entry["Detail"]),  # sent as text, delivered as an object
     }
-    return Message(f"events:{bus}/{entry['DetailType']}", event, entry["Detail"])
+
+
+def _bus(entry: dict, event_id: str, region: str, clock: Clock) -> Message:
+    bus = entry.get("EventBusName", "default").rsplit("/", 1)[-1]
+    return Message(f"events:{bus}/{entry['DetailType']}", bus_event(entry, event_id, region, clock), entry["Detail"])
 
 
 SEQUENCER_BASE = int("0A1B2C3D4E5F678901", 16)
 
 
-def _s3(p: dict, etag: str, region: str, clock: Clock) -> Message:
+def _s3(operation: str, p: dict, answer: dict, region: str, clock: Clock) -> list[Message]:
+    """The events of one S3 call. Which call sends which event:
+    https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html
+    The size is known for PutObject only: the other requests and answers do not say it, so it is 0."""
+    from . import sources
+
+    def one(name: str, key: str, version: str | None = None, **values: Any) -> Message:
+        place = f"{p['Bucket']}/{key}"
+        event = sources.s3(name, p["Bucket"], key, version_id=version, region=region, clock=clock, **values)
+        return Message(f"s3:{place}", event, place)
+
+    def removed(key: str, asked: str | None, marker: str | None) -> Message:
+        """`asked`: the version the request named; `marker`: the id of the delete marker S3 made instead."""
+        if asked is None and marker is not None:
+            return one("ObjectRemoved:DeleteMarkerCreated", key, marker)
+        return one("ObjectRemoved:Delete", key, asked)
+
+    if operation == "DeleteObject":
+        marker = answer.get("VersionId", "mockkit") if answer.get("DeleteMarker") else None
+        return [removed(p["Key"], p.get("VersionId"), marker)]
+    if operation == "DeleteObjects":  # one call can succeed for some keys and fail for others
+        failed = {(e.get("Key"), e.get("VersionId")) for e in answer.get("Errors", [])}
+        markers = {d["Key"]: d.get("DeleteMarkerVersionId") for d in answer.get("Deleted", []) if d.get("DeleteMarker")}
+        return [
+            removed(o["Key"], o.get("VersionId"), markers.get(o["Key"]))
+            for o in p["Delete"]["Objects"]
+            if (o["Key"], o.get("VersionId")) not in failed and (o["Key"], None) not in failed
+        ]
+    version = answer.get("VersionId")
+    if operation == "CopyObject":
+        return [one("ObjectCreated:Copy", p["Key"], version, etag=answer.get("CopyObjectResult", {}).get("ETag", ""))]
+    if operation == "CompleteMultipartUpload":  # "includes objects that are created using UploadPartCopy"
+        etag, upload = answer.get("ETag", ""), p["UploadId"]
+        return [one("ObjectCreated:CompleteMultipartUpload", p["Key"], version, etag=etag, upload_id=upload)]
     body = p.get("Body", b"")
     data = bytes(body) if isinstance(body, (bytes, bytearray, memoryview)) else str(body).encode()
-    obj = {
-        "key": quote_plus(p["Key"], safe="/"),  # S3 sends the key URL-encoded, a space as "+"
-        "size": len(data),
-        "eTag": etag or hashlib.md5(data, usedforsecurity=False).hexdigest(),
-        "sequencer": f"{SEQUENCER_BASE + clock.sequence():018X}",  # rises with every event of the test
-    }
-    bucket = {
-        "name": p["Bucket"],
-        "ownerIdentity": {"principalId": "EXAMPLE"},
-        "arn": f"arn:aws:s3:::{p['Bucket']}",
-    }
-    record = {
-        "eventVersion": "2.0",
-        "eventSource": "aws:s3",
-        "awsRegion": region,
-        "eventTime": clock.iso(),
-        "eventName": "ObjectCreated:Put",
-        "userIdentity": {"principalId": "EXAMPLE"},
-        "requestParameters": {"sourceIPAddress": "127.0.0.1"},
-        "responseElements": {"x-amz-request-id": "EXAMPLE", "x-amz-id-2": "EXAMPLE"},
-        "s3": {"s3SchemaVersion": "1.0", "configurationId": "mockkit", "bucket": bucket, "object": obj},
-    }
-    return Message(f"s3:{p['Bucket']}/{p['Key']}", {"Records": [record]}, f"{p['Bucket']}/{p['Key']}")
+    etag = answer.get("ETag") or hashlib.md5(data, usedforsecurity=False).hexdigest()
+    return [one("ObjectCreated:Put", p["Key"], version, size=len(data), etag=etag)]
+
+
+S3_CALLS = ("PutObject", "CopyObject", "CompleteMultipartUpload", "DeleteObject", "DeleteObjects")
 
 
 def sent(service: str, operation: str, p: dict, answer: dict, region: str, clock: Clock | None = None) -> list[Message]:
@@ -233,8 +290,14 @@ def sent(service: str, operation: str, p: dict, answer: dict, region: str, clock
             if e["Id"] not in failed
         ]
     if call == ("sns", "Publish"):
-        one = _sns(p, answer.get("MessageId", "mockkit"), region, clock)
+        one = _sns(p, answer.get("MessageId", "mockkit"), clock)
         return [one] if one else []
+    if call == ("sns", "PublishBatch"):
+        failed = {f["Id"] for f in answer.get("Failed", [])}
+        ids = {s["Id"]: s.get("MessageId") for s in answer.get("Successful", [])}
+        entries = [e for e in p["PublishBatchRequestEntries"] if e["Id"] not in failed]
+        batch = [_sns({**e, "TopicArn": p["TopicArn"]}, ids.get(e["Id"]) or e["Id"], clock) for e in entries]
+        return [m for m in batch if m]
     if call == ("events", "PutEvents"):
         results = answer.get("Entries", [])
         failed_at = {i for i, r in enumerate(results) if r.get("ErrorCode")}
@@ -247,8 +310,8 @@ def sent(service: str, operation: str, p: dict, answer: dict, region: str, clock
     if call == ("lambda", "Invoke"):
         started = _function(p) if p.get("InvocationType") == "Event" else None
         return [started] if started else []
-    if call == ("s3", "PutObject"):
-        return [_s3(p, str(answer.get("ETag", "")).strip('"'), region, clock)]
+    if service == "s3" and operation in S3_CALLS:
+        return _s3(operation, p, answer, region, clock)
     if service in ("dynamodb", "kinesis"):  # stream records
         from . import sources
 

@@ -17,10 +17,11 @@ import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from types import SimpleNamespace
 from typing import Any
 
-from .events import Message
+from .events import Message, listens
 
 DEFAULT_MAX_RECEIVES = 10  # a poller with no dead-letter queue gives a failing message this many receives
 DEFAULT_TIMEOUT = 3.0  # API_CreateFunction, Timeout: "The default is 3 seconds, and the maximum allowed value is 1,800"
@@ -46,6 +47,8 @@ class Consumer:
     timeout: float = DEFAULT_TIMEOUT
     wall_timeout: bool = False  # the test gave `timeout`: real seconds count too, not only those of the clock
     function_name: str = ""
+    named: bool = False  # the test gave `function_name`; else it is the handler's own name
+    events: tuple[str, ...] = ()  # S3: the event types it is for, "ObjectCreated:*"; empty: all
     runtime: bool = False  # the handler gets a context object and Lambda's environment
     retries: int = 0  # asynchronous sources: extra tries for a failing function (AWS makes up to 2)
     retry_waits: bool = False  # the tries wait on the clock as long as AWS does (ASYNC_WAITS)
@@ -54,6 +57,12 @@ class Consumer:
     visibility_timeout: int | None = None  # None: a returned message is visible again at once
     in_flight: list[Message] = field(default_factory=list)
     request: int = 0  # the number of its last run
+
+    def wants(self, m: Message) -> bool:
+        """By its source, and for S3 by the type of the event."""
+        if not listens(self.source, m.source):
+            return False
+        return not self.events or any(fnmatchcase(m.event["Records"][0]["eventName"], e) for e in self.events)
 
 
 def check_seconds(name: str, value: float | None, most: int) -> None:

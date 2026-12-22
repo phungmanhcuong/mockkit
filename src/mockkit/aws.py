@@ -721,6 +721,10 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
     while True:
         response = _answer(active, model, request, context, client, attempts, waited)
         if response is None:  # an outer record-mode mock takes the call, or moto
+            if "mockkit_moto" in context:
+                from . import moto_backend
+
+                moto_backend.cap_list(active, model.service_model.service_name, params)
             return None
         if response[0].status_code < 300 or client is None:
             return _attempted(response, attempts)
@@ -839,6 +843,7 @@ def _answer_one(
         for log, c in logged:
             log.answered(c, "moto")
         moto_backend.attach(client)
+        context["mockkit_moto"] = True
         return None
     stub = paste.aws_stub(
         service,
@@ -881,6 +886,7 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
         for message in events.sent(
             model.service_model.service_name, model.name, params, parsed, region, _ACTIVE[-1].clock if _ACTIVE else None
         ):
+            message.moto = "mockkit_moto" in context
             for fn in listeners:
                 fn(message)
 
