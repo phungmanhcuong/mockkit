@@ -427,13 +427,38 @@ class Kit:
             self._moto = None
 
     def table(
-        self, name: str, *items: dict, key: str = "pk", sort: str | None = None, region: str | None = None
+        self,
+        name: str,
+        *items: dict,
+        key: str = "pk",
+        sort: str | None = None,
+        region: str | None = None,
+        stream: bool | str = False,
     ) -> Any:
-        """With moto: create a DynamoDB table holding these items; returns the boto3 Table."""
+        """With moto: create a DynamoDB table holding these items; returns the boto3 Table. `stream=True` turns its
+        stream on for later writes (NEW_AND_OLD_IMAGES; or name another StreamViewType)."""
         self._needs_moto("dynamodb")
         from . import moto_backend
 
-        return moto_backend.table(name, items, key, sort, region)
+        return moto_backend.table(name, items, key, sort, region, stream)
+
+    def stream(self, name: str, *, shards: int = 1, region: str | None = None) -> str:
+        """With moto: create a Kinesis data stream and return its name."""
+        self._needs_moto("kinesis")
+        from . import moto_backend
+
+        return moto_backend.stream(name, shards, region)
+
+    def invoke(
+        self, handler: Callable[..., Any], event: dict, *, function_name: str | None = None, timeout: float = 3.0
+    ) -> Any:
+        """Call a Lambda handler as AWS does: a copy of the event, a context object, AWS_LAMBDA_FUNCTION_NAME and
+        AWS_REGION set. For an HTTP request (`sources.rest_api`, `http_api`, `function_url`, `alb`) the answer is
+        checked against the format AWS documents and returned as a `sources.Response` (`.status`, `.headers`,
+        `.json()`); for any other event the handler's own value is returned. An error of the handler is raised."""
+        from . import sources
+
+        return sources.invoke(self, handler, event, function_name=function_name, timeout=timeout)
 
     def queue(self, name: str, region: str | None = None) -> str:
         """With moto: create an SQS queue and return its URL."""

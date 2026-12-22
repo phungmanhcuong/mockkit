@@ -53,6 +53,7 @@ class Consumer:
     delay_seconds: int | None = None  # the queue's DelaySeconds
     visibility_timeout: int | None = None  # None: a returned message is visible again at once
     in_flight: list[Message] = field(default_factory=list)
+    request: int = 0  # the number of its last run
 
 
 def check_seconds(name: str, value: float | None, most: int) -> None:
@@ -111,6 +112,142 @@ class Waiting:
 
 def _same_group(a: tuple[Message, Consumer], b: tuple[Message, Consumer]) -> bool:
     return a[1] is b[1] and a[0].fifo_group is not None and a[0].fifo_group == b[0].fifo_group
+
+
+@dataclass(frozen=True)
+class Dropped:
+    """A batch that stream delivery gave up on. `blocked`: only this simulation did; Lambda would go on trying."""
+
+    shard: str
+    records: list[Any]
+    tries: int
+    blocked: bool
+
+
+@dataclass
+class _Batch:
+    records: list[Any]
+    tries: int = 0  # failed tries that count towards the limit
+
+
+class Shards:
+    """The records of a stream on their way to one function, by Lambda's rules:
+
+    - "Lambda processes records in each shard in order. It stops processing additional records in a shard if your
+      function returns an error." (with-kinesis.html) Other shards go on.
+    - A failed batch is tried again "until the records expire", or until MaximumRetryAttempts (`limit`) is used up; then
+      "Lambda discards the records and continues" (services-dynamodb-errors.html).
+    - BisectBatchOnFunctionError (`bisect`) "splits a failed batch into two smaller batches"; "Splitting batches doesn't
+      consume the retry quota." (same page)
+    - With a partial batch response, "the record with the lowest sequence number" is the checkpoint, and Lambda
+      "retries all records starting from that checkpoint"; with bisect "the batch is bisected at the returned
+      sequence number" (services-ddb-batchfailurereporting.html).
+
+    All pages are under https://docs.aws.amazon.com/lambda/latest/dg/. `limit=None` is AWS's default; a batch that has
+    failed DEFAULT_MAX_RECEIVES times then counts as blocking its shard.
+
+    `invoke(shard, records)` runs the function: how many records, from the first, are done, or None when it failed."""
+
+    def __init__(self, records: dict[str, list[Any]] | None = None) -> None:
+        self.records: dict[str, list[Any]] = records or {}
+        self.failed: dict[str, list[_Batch]] = {}  # in front of the records of the shard
+        self.blocked: set[str] = set()
+
+    def add(self, shard: str, record: Any) -> None:
+        self.records.setdefault(shard, []).append(record)
+
+    def first(self, shard: str, records: list[Any]) -> None:
+        """These are the next batch of the shard."""
+        self.failed.setdefault(shard, []).insert(0, _Batch(records))
+
+    def left(self) -> list[Any]:
+        """What the function is not done with, shard by shard."""
+        return [r for s in self.records for b in [*self.failed.get(s, []), _Batch(self.records[s])] for r in b.records]
+
+    def run_all(self, invoke: Callable[[str, list[Any]], int | None], c: StreamConsumer) -> Iterator[Dropped]:
+        """One batch of every shard in turn, until each shard is empty or blocked."""
+        while ready := [s for s in self.records if s not in self.blocked and (self.failed.get(s) or self.records[s])]:
+            for shard in ready:
+                dropped = self.run(shard, invoke, c)
+                if dropped is not None:
+                    yield dropped
+
+    def run(self, shard: str, invoke: Callable[[str, list[Any]], int | None], c: StreamConsumer) -> Dropped | None:
+        """One batch, once. Returns it when it is given up."""
+        waiting = self.failed.setdefault(shard, [])
+        if not waiting:
+            waiting.append(_Batch(self.records[shard][: c.batch_size]))
+            del self.records[shard][: c.batch_size]
+        batch = waiting.pop(0)
+        done = invoke(shard, batch.records)
+        left = batch.records[done or 0 :]
+        if not left:
+            return None
+        if c.bisect and done:
+            waiting.insert(0, _Batch(left, batch.tries))
+            return None
+        if c.bisect and done is None and len(left) > 1:
+            middle = (len(left) + 1) // 2
+            waiting[:0] = [_Batch(left[:middle], batch.tries), _Batch(left[middle:], batch.tries)]
+            return None
+        tries = batch.tries + 1
+        if tries <= (DEFAULT_MAX_RECEIVES - 1 if c.limit is None else c.limit):
+            waiting.insert(0, _Batch(left, tries))
+            return None
+        if c.limit is None:
+            self.blocked.add(shard)
+        return Dropped(shard, left, tries, blocked=c.limit is None)
+
+
+def sequence_number(record: dict) -> str:
+    """Of a DynamoDB or Kinesis stream record."""
+    return str(record["dynamodb"]["SequenceNumber"] if "dynamodb" in record else record["kinesis"]["sequenceNumber"])
+
+
+@dataclass(eq=False)
+class StreamConsumer(Consumer):
+    """An event source mapping on a DynamoDB stream or a Kinesis stream."""
+
+    limit: int | None = None  # MaximumRetryAttempts; None: no limit, as on AWS
+    bisect: bool = False
+    shards: Shards = field(default_factory=Shards)
+    running: bool = False
+
+    def failed_records(self, value: Any, batch: list[Message]) -> tuple[list[Message], str | None]:
+        """The records to deliver again after a function that returned `value`, and why. A response AWS cannot read is
+        an error of the function: the whole batch failed."""
+        if not self.report_batch_item_failures or value is None:
+            return [], None
+        bad = "an invalid batchItemFailures response: the whole batch failed"
+        items = value.get("batchItemFailures") if isinstance(value, dict) else value
+        if isinstance(value, dict) and not items:
+            return [], None
+        if not isinstance(items, list) or not isinstance(value, dict):
+            raise ValueError(bad)
+        numbers = [sequence_number(m.event["Records"][0]) for m in batch]
+        named = [i.get("itemIdentifier") if isinstance(i, dict) else None for i in items]
+        for ident in named:
+            if ident not in numbers:
+                raise ValueError(f"{bad} (itemIdentifier {ident!r} is not a sequence number of the batch)")
+        at = min(numbers.index(str(ident)) for ident in named)
+        return batch[at:], f"reported in batchItemFailures: {numbers[at]}"
+
+
+def default_region() -> str:
+    return os.environ.get("AWS_DEFAULT_REGION") or os.environ.get("AWS_REGION") or "us-east-1"
+
+
+def event_region(event: Any) -> str:
+    """The Region a function runs in, from its event: the records of a queue, topic, bucket or stream, or an
+    EventBridge event. Another event says nothing about it: the Region of the test."""
+    records = event.get("Records") if isinstance(event, dict) else None
+    first = records[0] if isinstance(records, list) and records else event
+    if not isinstance(first, dict):
+        return default_region()
+    arn = str(first.get("EventSubscriptionArn", "")).split(":")  # SNS has no other field for it
+    bus = first.get("region") if "detail-type" in first else None  # in another event `region` is the caller's word
+    found = first.get("awsRegion") or bus or (arn[3] if len(arn) > 3 else "")
+    return found if found and isinstance(found, str) else default_region()
 
 
 class LambdaContext:

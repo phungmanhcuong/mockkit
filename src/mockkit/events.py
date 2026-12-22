@@ -249,6 +249,10 @@ def sent(service: str, operation: str, p: dict, answer: dict, region: str, clock
         return [started] if started else []
     if call == ("s3", "PutObject"):
         return [_s3(p, str(answer.get("ETag", "")).strip('"'), region, clock)]
+    if service in ("dynamodb", "kinesis"):  # stream records
+        from . import sources
+
+        return sources.stream_messages(service, operation, p, answer, region, clock)
     return []
 
 

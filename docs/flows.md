@@ -51,6 +51,10 @@ You call only the first step. mockkit takes the messages it sends and runs the n
 | `"events:default/OrderPlaced"` | EventBridge `PutEvents` | one detail type; `"events:default"` takes all |
 | `"s3:invoices/in/"` | S3 `PutObject` | keys that start with `in/`; `"s3:invoices"` takes all |
 | `"lambda:tax"` | Lambda `Invoke` with `InvocationType="Event"` | function named `tax`; the payload is the event |
+| `"dynamodb:orders"`, `"kinesis:clicks"` | A DynamoDB write (moto), Kinesis `PutRecord(s)` | [streams](event-sources.md#streams) |
+| `"schedule:nightly"` | nothing: the test calls `story.tick("nightly")` | [schedules](event-sources.md#schedules) |
+
+HTTP requests, and the options of streams, are in [Requests, streams and schedules](event-sources.md).
 
 The handler is called with one message, `handler(event, None)`, unless you ask for
 [a poller](#an-sqs-poller-batches-retries-dead-letter-queue) or, with `timeout=` or `function_name=`, for the
@@ -162,7 +166,7 @@ stop the handler; it runs to its end and then counts as timed out.
 
 ## Functions called asynchronously
 
-SNS, EventBridge, S3 and `Invoke` with `Event` do not wait for the function, and Lambda itself tries again.
+SNS, EventBridge, S3, schedules and `Invoke` with `Event` do not wait for the function, and Lambda itself tries again.
 
 | Option | Default here | On AWS |
 |---|---|---|
@@ -263,10 +267,11 @@ stub fails. Stubs still come first, so a stub with `"times": 1` can throttle one
 
 | Helper | Creates | Returns |
 |---|---|---|
-| `mockkit.table(name, *items, key="pk", sort=None)` | DynamoDB table with these items | boto3 `Table` |
+| `mockkit.table(name, *items, key="pk", sort=None, stream=False)` | DynamoDB table with these items | boto3 `Table` |
 | `mockkit.queue(name)` | SQS queue | its URL |
 | `mockkit.bucket(name)` | S3 bucket | its name |
 | `mockkit.topic(name)` | SNS topic | its ARN |
+| `mockkit.stream(name, shards=1)` | Kinesis stream | its name |
 
 Name the service in `moto=[...]` first. Set `AWS_DEFAULT_REGION` to the region your code uses, or pass `region=`.
 

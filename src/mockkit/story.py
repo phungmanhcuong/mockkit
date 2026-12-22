@@ -42,8 +42,10 @@ from .flow import (
     MAX_DELAY,
     MAX_TIMEOUT,
     MAX_VISIBILITY,
+    StreamConsumer,
     Waiting,
     check_seconds,
+    event_region,
     failed_invocation,
     lambda_env,
 )
@@ -143,6 +145,7 @@ class Result(Generic[T]):
 
 DELIVERIES = ("after", "at_once", "twice", "manual")
 MODES = ("direct", "poller")
+KINDS = ("sqs", "sns", "events", "s3", "lambda", "dynamodb", "kinesis", "schedule", "scheduler")  # of a source
 MAX_DELIVERIES = 50  # to one consumer, of one message or in one chain of messages: a flow that never ends
 
 
@@ -280,16 +283,20 @@ class Story:
         retries: int | None = None,
         retry_waits: bool = False,
         on_failure: str | None = None,
+        bisect_on_error: bool | None = None,
     ) -> None:
         """`handler(event, context)` is run for each message from `source`, as its own step: "pack" (an SQS queue),
         "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/", "lambda:tax" (`Invoke` with InvocationType
-        "Event"). See docs/flows.md.
+        "Event"), "schedule:nightly" (see `tick`), "dynamodb:table" or "kinesis:stream". See docs/flows.md.
 
-        All but the queue are asynchronous invocations. `retries=2` calls a failing function up to three times in all,
-        as AWS does by default (here the default is no retry); with `retry_waits=True` the tries are one and two minutes
-        of `kit.clock` apart, else they follow at once. When the last try failed, the event goes to the `dead_letter`
-        queue and the invocation record to the `on_failure` queue; with neither, the error fails the test. `timeout` or
-        `function_name` give such a handler a context and Lambda's environment too.
+        A stream has the options `batch_size` (default 100), `retries` (default: no limit), `on_failure`,
+        `bisect_on_error`, `report_batch_item_failures`, `timeout` and `function_name`; see docs/event-sources.md.
+
+        The others, but for the queue, are asynchronous invocations. `retries=2` calls a failing function up to three
+        times in all, as AWS does by default (here the default is no retry); with `retry_waits=True` the tries are one
+        and two minutes of `kit.clock` apart, else they follow at once. When the last try failed, the event goes to the
+        `dead_letter` queue and the invocation record to the `on_failure` queue; with neither, the error fails the test.
+        `timeout` or `function_name` give such a handler a context and Lambda's environment too.
 
         `mode="poller"`, or any of the options from `batch_size` to `function_name`, makes an SQS consumer a poller, as
         AWS's event source mapping: up to `batch_size` (default 10) waiting messages go to the handler in one event; a
@@ -304,8 +311,36 @@ class Story:
 
         `delay_seconds` is the DelaySeconds attribute of the queue; a queue in moto brings its own."""
         wanted = source if ":" in source else f"sqs:{source}"
-        if wanted.partition(":")[0] not in ("sqs", "sns", "events", "s3", "lambda"):
-            raise TypeError(f"story.on({source!r}): use a queue name, sns:..., events:..., s3:... or lambda:...")
+        if wanted.partition(":")[0] not in KINDS:
+            others = ", ".join(f"{k}:..." for k in KINDS[1:-1])
+            raise TypeError(f"story.on({source!r}): use a queue name, {others} or {KINDS[-1]}:...")
+        if wanted.startswith(("dynamodb:", "kinesis:")):
+            queue_only = (mode, max_receive_count, dead_letter, visibility_timeout, delay_seconds)
+            if retry_waits or any(o is not None for o in queue_only):
+                raise TypeError(
+                    f"story.on({source!r}): a stream has batch_size, retries, on_failure, bisect_on_error, "
+                    "report_batch_item_failures, timeout and function_name; the other options are not for it"
+                )
+            from . import sources
+
+            self._consumers.append(
+                sources.stream_consumer(
+                    self,
+                    wanted,
+                    text,
+                    handler,
+                    batch_size=batch_size,
+                    report_batch_item_failures=report_batch_item_failures,
+                    timeout=timeout,
+                    function_name=function_name,
+                    retries=retries,
+                    on_failure=on_failure,
+                    bisect_on_error=bisect_on_error,
+                )
+            )
+            return
+        if bisect_on_error is not None:
+            raise TypeError(f"story.on({source!r}): bisect_on_error is for dynamodb: and kinesis: streams")
         sqs = wanted.startswith("sqs:")
         if sqs and any(c.source == wanted for c in self._consumers):
             raise TypeError(f"story.on({source!r}): a queue gives each message to one consumer; it already has one")
@@ -313,8 +348,8 @@ class Story:
             raise ValueError(f"story.on({source!r}): mode is one of {', '.join(MODES)}, not {mode!r}")
         if sqs and (retries is not None or retry_waits or on_failure is not None):
             raise TypeError(
-                f"story.on({source!r}): retries, retry_waits and on_failure are for SNS, EventBridge, S3 and lambda: "
-                "sources; a poller retries by receive count"
+                f"story.on({source!r}): retries, retry_waits and on_failure are for SNS, EventBridge, S3, lambda:, "
+                "schedule: and stream sources; a poller retries by receive count"
             )
         if retries is not None and not 0 <= retries <= 2:
             raise ValueError(
@@ -381,6 +416,16 @@ class Story:
                 visibility_timeout=visibility_timeout,
             )
         )
+
+    def tick(self, name: str, *, at: datetime | None = None, input: Any = None) -> None:
+        """The schedule `name` fires once, now by `kit.clock` or at the time `at` (the clock is set to it), and runs
+        the consumers registered with `story.on("schedule:name", ...)` (an EventBridge rule) or `"scheduler:name"`
+        (EventBridge Scheduler). `input` is the constant input of the target."""
+        __tracebackhide__ = True
+        from . import sources
+
+        self.check_results()
+        sources.tick(self, name, at, input)
 
     def dead_letters(self, queue: str) -> list[str]:
         """The bodies of the messages that reached the dead-letter queue or on-failure queue `queue`, in order."""
@@ -602,6 +647,10 @@ class Story:
     def _poll(self, c: Consumer, batch: list[Message], times: int = 1) -> Result[Any]:
         """A batch goes to the handler in one event. The handler gets what it handled a second time with "twice": the
         copy of a message is not always deleted, and a poller delivers at least once."""
+        if isinstance(c, StreamConsumer):
+            from . import sources
+
+            return sources.deliver(self, c, batch, times)
         result, handled = self._receive(c, batch)
         again = handled if self._delivery == "twice" else []
         for _ in range(times - 1):
@@ -635,8 +684,12 @@ class Story:
         problem: str | None = None
         try:
             region = records[0].get("awsRegion", "us-east-1")
-            result.value = value = self._invoke(c, {"Records": records}, step, region, next(self._requests))
-            failed, problem = self._failed_items(value, batch, c)
+            c.request = next(self._requests)
+            result.value = value = self._invoke(c, {"Records": records}, step, region, c.request)
+            if isinstance(c, StreamConsumer):
+                failed, problem = c.failed_records(value, batch)
+            else:
+                failed, problem = self._failed_items(value, batch, c)
         except MockError as e:
             self._fail(step, e)
             raise
@@ -657,6 +710,8 @@ class Story:
             step.detail = f"{problem}; {len(failed)} of {len(batch)} messages go back"
         for m in failed:
             m.history.append(f"receive {m.receives}: {problem}")
+            if isinstance(c, StreamConsumer):  # they stay in their shard (sources.py)
+                continue
             if not m.backoff:
                 m.visible_at = received + (c.visibility_timeout or 0)
             self._back_or_dead(m, c, step)
@@ -751,7 +806,7 @@ class Story:
         step.trail = (*message.trail, c)
         result: Result[Any] = Result(step, self)
         c.delivered += 1
-        region = message.record.get("awsRegion", "us-east-1")
+        region = event_region(message.event)
         message.request = message.request or next(self._requests)
         try:
             for attempt in range(message.tries, c.retries + 1):
