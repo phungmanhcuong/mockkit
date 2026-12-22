@@ -46,6 +46,15 @@ def put():
     import boto3
     boto3.client("dynamodb").put_item(TableName="t", Item={"pk": {"S": "a"}})
 
+def next_page(token):
+    import boto3
+    return boto3.client("textract").get_document_analysis(JobId="j", NextToken=token)["Blocks"]
+
+def context(event, ctx):
+    return [ctx.function_name, ctx.get_remaining_time_in_millis(), ctx.tenant]
+
+not_a_function = 7
+
 def send_three():
     import boto3
     for _ in range(3):
@@ -326,3 +335,73 @@ def test_a_stub_answers_every_call_until_times_or_expect_calls_says_how_often(lo
         cases.run(load(case, "send_three", {"m.json": {"aws": [send], "expect": {"calls": {"sqs.SendMessage": 1}}}}))
     with pytest.raises(MockError, match="used up"):
         cases.run(load(case, "send_three", {"m.json": {"aws": [{**send, "times": 1}]}}))
+
+
+# -- found by planting one bug at a time in cases.py: none of these had a test --------------------
+
+
+def test_the_shape_of_a_cases_file_is_checked(load):
+    for case, top, text in (
+        ({"output": 1}, {"path": "src"}, "`path` must be a list of folders"),
+        ({"output": 1}, {"path": [1]}, "`path` must be a list of folders"),
+        ({"output": 1, "input": {"args": "ab"}}, {}, "`args` must be a list and `kwargs` an object"),
+        ({"output": 1, "input": {"kwargs": [1]}}, {}, "`args` must be a list and `kwargs` an object"),
+        ({"output": 1, "lambda": "strict_svc:context", "context": [1]}, {}, "`context` must be an object"),
+        ({"raises": {"type": "KeyError", "code": "x"}}, {}, "`raises` is"),
+        ({"raises": {"match": "x"}}, {}, "`raises` is"),
+    ):
+        with pytest.raises(MockError, match=text):
+            load(case, **top)
+    with pytest.raises(MockError, match="is not a function"):
+        cases.run(load({"output": 7}, "not_a_function"))
+
+
+def test_a_missing_key_or_a_shorter_list_fails_also_with_partial():
+    for partial in (False, True):
+        assert "output.b: missing" in diff({"a": 1, "b": 2}, {"a": 1}, partial=partial)
+        assert "expected 1 item(s), got 2" in diff([1], [1, 2], partial=partial)
+        assert "expected 2 item(s), got 1" in diff([1, 2], [1], partial=partial)
+
+
+def test_partial_reaches_nested_objects_and_lists():
+    want, got = {"a": {"b": [{"c": 1}]}}, {"a": {"b": [{"c": 1, "x": 0}], "y": 0}, "z": 0}
+    assert diff(want, got, partial=True) is None
+    assert "unexpected key(s)" in diff(want, got)
+
+
+def test_a_stub_problem_is_never_the_error_a_case_expects(load):
+    stub = {"service": "textract", "operation": "GetDocumentAnalysis", "response": {"Blocks": []}}
+    mock = {"m.json": {"aws": [{**stub, "paged": {"list": "Blocks", "size": 5}}]}}
+    c = load({"input": ["other"], "mocks": "m.json", "raises": {"type": "MockError"}}, "next_page", mock)
+    with pytest.raises(MockError, match="was not issued by this stub"):
+        cases.run(c)
+
+
+def test_the_context_fields_of_a_lambda_case_reach_the_handler(load):
+    context = {"function_name": "worker", "timeout": 9, "tenant": "t-1"}
+    cases.run(load({"lambda": "strict_svc:context", "context": context, "output": ["worker", 9000, "t-1"]}))
+
+
+def test_a_case_may_name_its_own_target(load):
+    cases.run(load({"call": "strict_svc:items", "output": [{"a": 1, "b": 2}]}, "obj"))
+
+
+def test_a_built_in_function_may_raise_type_error(load):
+    cases.run(load({"call": "operator:add", "input": [1, "x"], "raises": {"type": "TypeError"}}))
+
+
+def test_a_run_leaves_the_process_as_it_was(load, tmp_path, monkeypatch):
+    """Two folders may hold a module of the same name; the next file must import its own."""
+    import os
+
+    for k in ("AWS_DEFAULT_REGION", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    for folder in ("one", "two"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "same_name.py").write_text(
+            f"import os\ndef where(): return ['{folder}', os.environ['AWS_ACCESS_KEY_ID']]\n"
+        )
+    before = (list(sys.path), dict(os.environ))
+    for folder in ("one", "two"):
+        cases.run(load({"call": "same_name:where", "output": [folder, "testing"]}, path=[folder]))
+    assert (sys.path, dict(os.environ)) == before and "same_name" not in sys.modules

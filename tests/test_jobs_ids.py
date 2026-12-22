@@ -160,6 +160,7 @@ def test_the_first_page_can_be_read_again_and_max_results_sets_the_page_size(tx)
 def test_a_token_of_another_job_is_refused(tx):
     a, b = (jobs.textract_job("detection", ("SUCCEEDED",), job_id=i, blocks=lines(3)) for i in "AB")
     with kit_with(a, b, strict=False):
+        assert "NextToken" not in tx.get_document_text_detection(JobId="A", MaxResults=3)  # the last page is full
         token = tx.get_document_text_detection(JobId="A", MaxResults=1)["NextToken"]
         with pytest.raises(MockError, match="NextToken .* was not issued"):
             tx.get_document_text_detection(JobId="B", MaxResults=1, NextToken=token)
