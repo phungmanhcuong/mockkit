@@ -45,7 +45,8 @@ def test_a_lambda_payload_is_recorded_as_json():
 
     stub = {"method": "POST", "path": "/2015-03-31/functions/f/invocations", "json": {"total": 1}}
     answer, recorded = record("lambda", stub, call)
-    assert answer == {"total": 1} and recorded[0]["response"]["Payload"] in ({"total": 1}, '{"total": 1}', '{"total":1}')
+    kept = recorded[0]["response"]["Payload"]
+    assert answer == {"total": 1} and (kept if isinstance(kept, dict) else json.loads(kept)) == answer
 
 
 def test_an_answer_without_a_body_is_recorded_as_before():
