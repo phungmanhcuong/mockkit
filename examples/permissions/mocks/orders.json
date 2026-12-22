@@ -1,0 +1,5 @@
+{
+  "env": {"AWS_DEFAULT_REGION": "us-east-1"},
+  "policy": "../role.json",
+  "resources": {"tables": {"orders": [{"pk": "o-1"}, {"pk": "o-2"}]}, "buckets": {"reports": {}}}
+}

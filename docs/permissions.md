@@ -1,0 +1,155 @@
+# Permissions
+
+A mock answers whatever your code asks, also what its role may not do. With `deny` or `policy`, a call that is not
+permitted gets the service's own access-denied error, before any stub or moto.
+
+| You want to test | Write | Refused |
+|---|---|---|
+| One missing permission | [`deny`](#deny): a list of actions | What the list names |
+| The role's own policy | [`policy`](#policy): an IAM policy document, or the path of one | What no statement allows, and what a `Deny` names |
+
+> [!IMPORTANT]
+> Neither replaces a deployed test. This is not IAM, and [some things are not checked](#what-is-not-checked). To see
+> what AWS itself answers, use the [conformance suite](conformance.md).
+
+| Where | `deny` | `policy` |
+|---|---|---|
+| Mock file, top level | `"deny": [{"action": ...}]` | `"policy": {...}` or `"policy": "../role.json"` (next to the mock file) |
+| Marker (the closest one that has it wins) | `@pytest.mark.mockkit(deny=[...])` | `@pytest.mark.mockkit(policy="role.json")` |
+| Python | `Kit(deny=[...])`, `mockkit.deny("s3:PutObject", "arn:aws:s3:::reports/*")` | `Kit(policy=...)` |
+
+The rules of all files, the marker and `mockkit.deny` count together. `--mockkit-record` asks AWS, so nothing is refused
+here.
+
+## `deny`
+
+<!-- file: examples/permissions/mocks/no_reports.json -->
+```json
+{
+  "env": {"AWS_DEFAULT_REGION": "us-east-1"},
+  "deny": [{"action": "s3:PutObject", "resource": "arn:aws:s3:::reports/*"}],
+  "resources": {"tables": {"orders": []}, "buckets": {"reports": {}}}
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `action` | An IAM action. `*` and `?` work as in IAM, and case does not count |
+| `resource` | An ARN with `*` and `?`, or `"*"` (the default). For [some services](#which-resource-a-call-uses) only `"*"` |
+| `lenient` | `true`: no call has to hit the rule |
+
+- **It is the IAM action, not the operation.** `list_objects_v2` needs `s3:ListBucket`, `invoke` needs
+  `lambda:InvokeFunction`. The file does not load with a wrong name, and the message says the right one.
+- **A rule that can never match does not load**, such as `arn:aws:dynamodb:*:*:orders` without `table/`.
+- **A rule that no call hit fails the test**, like an unused stub.
+
+## `policy`
+
+Give the test the policy of the role. All statements are read as IAM reads them: nothing is allowed unless a statement
+allows it, and a `Deny` wins.
+
+<!-- file: examples/permissions/role.json -->
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": ["dynamodb:GetItem", "dynamodb:Scan"], "Resource": "arn:aws:dynamodb:*:*:table/orders"},
+    {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "arn:aws:s3:::reports/*"}
+  ]
+}
+```
+
+<!-- function: examples/permissions/test_report.py::test_the_role_does_not_let_the_job_delete_orders -->
+```python
+@pytest.mark.mockkit("mocks/orders.json")
+def test_the_role_does_not_let_the_job_delete_orders():
+    with pytest.raises(ClientError, match="not authorized to perform: dynamodb:DeleteItem"):
+        close_order("o-1")
+```
+
+A policy with `Condition`, `Principal` or a variable such as `${aws:username}` does not load: mockkit cannot evaluate
+them, and a guess would let a call through that AWS refuses. Give the test a copy without that part.
+
+## What the code sees
+
+| Service | `Error.Code` | Status |
+|---|---|---|
+| DynamoDB, EventBridge, Kinesis, Secrets Manager, SSM, Step Functions, Textract and others that speak AWS JSON | `AccessDeniedException` | 400 |
+| Lambda and other REST services with JSON | `AccessDeniedException` | 403 |
+| S3, IAM and other services with XML, CloudWatch | `AccessDenied` | 403 |
+| S3 `HeadObject`, `HeadBucket` (an answer without a body) | `403` | 403 |
+| SQS | `AccessDenied` | 403 |
+| SNS | `AuthorizationError` | 403 |
+| EC2 | `UnauthorizedOperation` | 403 |
+
+`Error.Message` has [the form AWS documents](https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_access-denied.html):
+
+```text
+User: arn:aws:sts::123456789012:assumed-role/mockkit-role/mockkit is not authorized to perform: dynamodb:PutItem
+on resource: arn:aws:dynamodb:eu-west-1:123456789012:table/orders because no identity-based policy allows the
+dynamodb:PutItem action
+```
+
+Which rule it was is in `e.response["ResponseMetadata"]["HTTPHeaders"]["x-mockkit-access"]`, under the traceback of a
+failed test, and after `unused stub ...` when your code caught the error and went on.
+
+Three batches answer each entry alone, so the call succeeds and the errors are in the answer: S3 `DeleteObjects`,
+DynamoDB `BatchExecuteStatement`, Secrets Manager `BatchGetSecretValue`. mockkit does this when all entries are refused.
+When only some are, the test fails with a message, because the answer to the others is not known.
+
+The status 403 of SQS and EC2, the code `AccessDenied` of services with XML other than S3, and the spelling of the action
+in the messages of SQS (`sqs:sendmessage`) and SNS (`SNS:Publish`) come from users' reports, not from an AWS page.
+
+## Which resource a call uses
+
+| Service | Read from the request |
+|---|---|
+| DynamoDB | Table and index, each table of a batch or transaction, the table of a PartiQL statement; `PartiQLSelect` and the other three actions |
+| S3 | Bucket or object. A copy also needs `s3:GetObject` on its source; with a version id the action is `s3:GetObjectVersion` |
+| SQS, SNS, Kinesis | Queue, topic, stream, consumer |
+| Lambda | Function, with its version or alias when the call names one: `function:name:PROD` is not `function:name` |
+| EventBridge | Bus of each entry, rule |
+| Secrets Manager | Secret. A name fits `secret:name-??????`, as AWS adds six characters to it |
+| SSM | Parameters, and the path of `GetParametersByPath` |
+| Step Functions | State machine, execution, activity |
+| Every other service, and other resources of these | Not read: a `deny` rule takes `"*"` only; in a `policy`, a statement that names a resource counts for its action, with a note at the end of the run |
+
+Which action an operation needs comes from AWS's
+[service reference](https://docs.aws.amazon.com/service-authorization/latest/reference/service-reference.html), kept in
+`src/mockkit/data/iam-actions.json` and made by `tools/iam_actions.py`.
+
+## What is not checked
+
+| Not checked | Example |
+|---|---|
+| What a call needs in addition | `iam:PassRole` for a role in the request, `s3:PutObjectAcl` for an ACL, `kms:Decrypt` behind an encrypted object |
+| Policies of a resource, boundaries, organisation policies | A queue policy that lets another account send |
+| Conditions | `dynamodb:LeadingKeys`, `aws:SourceIp` |
+| An operation for which AWS's reference names no single action | `s3.CreateSession`, `kms.ReEncrypt` |
+| That a new permission takes a moment to work | |
+
+What a `policy` says and mockkit did not check is listed under "mockkit notes" at the end of the run.
+
+## Another Region or account
+
+A table, queue or topic in [`resources`](auto.md#resources) may name where it lives:
+
+```json
+{"resources": {
+  "tables": {"orders": {"items": [{"pk": "o-1"}], "region": "eu-west-1"}},
+  "queues": ["near", {"name": "jobs", "region": "eu-west-1", "account": "111122223333"}],
+  "topics": [{"name": "news", "account": "111122223333"}]
+}}
+```
+
+| The client | Gets |
+|---|---|
+| in another Region | The service's not-found error: `ResourceNotFoundException`, `AWS.SimpleQueueService.NonExistentQueue`, `NotFound` |
+| in another account, by name | The same not-found error |
+| in another account, by ARN or queue URL | Access denied, "because no resource-based policy allows ...": the owner has to permit it, and mockkit does not read such a policy |
+
+- Without these keys nothing changes: the resource is in the test's own Region and account.
+- A client is in the account of its keys. That is `123456789012`, unless moto's `sts.assume_role` gave it keys for a role
+  of another account (`moto=["sts"]`).
+- A bucket has no `region` here: boto3 follows S3 to the right Region, so the call works.
+- For a stub, `region` is [a key of the stub](reference.md#aws-stubs-aws-).
