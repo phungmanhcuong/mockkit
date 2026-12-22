@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import access
 from .spec import MockError, check_operators, matches
 
 if TYPE_CHECKING:
@@ -150,6 +151,7 @@ class Scene:
         self.checked = False  # the end checks ran (once, also when the plugin ran them before the mocks stop)
         self._read: dict[str, list] = {}  # only when moto cannot be looked into: messages taken out so far
         self._region: str | None = None  # where the resources were made; the end checks look there
+        self.places: access.Places = {}  # those that name a Region or an account of their own
 
     def reset(self) -> None:
         """Before each start: nothing is left of an earlier run of the same Kit."""
@@ -166,6 +168,7 @@ class Scene:
                 raise MockError(f"{name}: env.{k} must be text (and a name has no '=' or null character); got {v!r}")
         res = _only(doc.get("resources", {}), dict, f"{name}: `resources`", "an object")
         _keys(res, SERVICES, f"{name}: resources")
+        res, own_places = access.places(res, name)
         exp = _only(doc.get("expect", {}), dict, f"{name}: `expect`", "an object")
         _keys(exp, EXPECT, f"{name}: expect")
         for what, part in [("expect", doc.get("expect")), *((f"expect.{k}", v) for k, v in exp.items())]:
@@ -222,6 +225,7 @@ class Scene:
         self.queues += queues
         self.topics += topics
         self.buckets.update(buckets)
+        self.places.update(own_places)
         for k in EXPECT:
             self.expect[k].update(checks[k])
 
@@ -273,11 +277,15 @@ class Scene:
 
             self._region = boto3.session.Session().region_name  # the test's code may switch region later
         for n, t in self.tables.items():
-            kit.table(n, *t["items"], key=t["key"], sort=t["sort"])
+            with access.at(self.places, f"tables.{n}") as region:
+                kit.table(n, *t["items"], key=t["key"], sort=t["sort"], region=region)
         for n in self.queues:
-            self.names[f"queue.{n}"] = kit.queue(n)
+            with access.at(self.places, f"queues.{n}") as region:
+                self.names[f"queue.{n}"] = kit.queue(n, region)
         for n in self.topics:
-            self.names[f"topic.{n}"] = kit.topic(n)
+            with access.at(self.places, f"topics.{n}") as region:
+                self.names[f"topic.{n}"] = kit.topic(n, region)
+        kit.aws.access.homes = access.homes(self.places, self._region)
         if self.buckets:
             import boto3
 
@@ -313,7 +321,8 @@ class Scene:
             r = self._region
             with moto_backend.setup():
                 for q, want in self.expect["queues"].items():
-                    got = self._messages(boto3.client("sqs", region_name=r), q, self.names[f"queue.{q}"])
+                    with access.at(self.places, f"queues.{q}") as own:
+                        got = self._messages(boto3.client("sqs", region_name=own or r), q, self.names[f"queue.{q}"])
                     ok = same(want, got) if q.endswith(".fifo") else same_items(want, got)
                     if not ok:
                         order = "in this order" if q.endswith(".fifo") else "in any order"
@@ -321,7 +330,8 @@ class Scene:
                             f"expect.queues.{q}: the queue holds {_show(got)}\n  the file says ({order}) {_show(want)}"
                         )
                 for t, want in self.expect["tables"].items():
-                    got = self._items(boto3.resource("dynamodb", region_name=r).Table(t))
+                    with access.at(self.places, f"tables.{t}") as own:
+                        got = self._items(boto3.resource("dynamodb", region_name=own or r).Table(t))
                     if not same_items(want, got):
                         out.append(f"expect.tables.{t}: the table holds {_show(got)}\n  the file says {_show(want)}")
                 for b, want_objects in self.expect["buckets"].items():
@@ -346,7 +356,8 @@ class Scene:
             from moto.core.models import DEFAULT_ACCOUNT_ID
             from moto.sqs.models import sqs_backends
 
-            held = sqs_backends[DEFAULT_ACCOUNT_ID][sqs.meta.region_name].queues[name]._messages
+            account = url.split("/")[-2] or DEFAULT_ACCOUNT_ID
+            held = sqs_backends[account][sqs.meta.region_name].queues[name]._messages
             return [_message(m.body) for m in list(held)]
         except (ImportError, KeyError, AttributeError):  # another moto: read the queue as a client would
             got = self._read.setdefault(name, [])
