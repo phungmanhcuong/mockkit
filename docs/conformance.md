@@ -4,11 +4,11 @@
 Each rule is one case. It is recorded on real AWS (`conformance/snapshots/aws/`) and runs against mockkit in
 three modes on every change.
 
-| Mode | equal | differs | n.a. | waiting | rules |
-|---|---|---|---|---|---|
-| moto | 31 | 5 | 9 | 10 | 55 |
-| stub | 18 | 2 | 30 | 5 | 55 |
-| flow | 7 | 0 | 36 | 12 | 55 |
+| Mode | equal | equal, other text | differs | n.a. | waiting | rules |
+|---|---|---|---|---|---|---|
+| moto | 29 | 2 | 5 | 9 | 10 | 55 |
+| stub | 16 | 2 | 2 | 30 | 5 | 55 |
+| flow | 7 | 0 | 0 | 36 | 12 | 55 |
 
 55 rules: 36 recorded on AWS, 0 of these with the request ids AWS gave, 19 waiting for AWS.
 
@@ -17,11 +17,12 @@ three modes on every change.
 | moto | mockkit with moto answering |
 | stub | mockkit with stubs, no moto: only what mockkit does itself is compared, not what the stub says |
 | flow | what a `story.on` consumer is handed |
-| equal | the same observations as in the AWS snapshot |
+| equal | the same observations as in the AWS snapshot, error texts included, in what the mode compares |
+| equal, other text | the same but for the words of an error: see [Error texts](#error-texts) |
 | **differs** | not the same: see [Differences](#differences) |
 | n.a. | this mode cannot show the rule: see [Not applicable](#not-applicable) |
 | waiting | written, never recorded on AWS, so nothing is claimed: see [Waiting for AWS](#waiting-for-aws) |
-| no request id | recorded before request ids were kept: nothing in the file lets a reader check with AWS that it came from there |
+| no request id | recorded before request ids were kept: nothing in the file lets a reader check with AWS that it came from there. [What stops a false one](#what-stops-a-false-snapshot) |
 
 ## Rules
 
@@ -41,7 +42,7 @@ three modes on every change.
 | [`dynamodb.transact-write.cancel-reasons`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
 | [`dynamodb.transact-write.max-100`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html) | 2026-12-20, 1.43.74 | no request id | **differs**: `write_100` | equal | n.a. |
 | [`events.put-events.malformed-detail`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`events.put-events.max-10`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
+| [`events.put-events.max-10`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html) | 2026-12-20, 1.43.74 | no request id | equal, other text: `put_11` | equal, other text: `put_11` | n.a. |
 | [`events.rule.disabled-does-not-deliver`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_DisableRule.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`events.rule.pattern-selects`](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`lambda.context.fields`](https://docs.aws.amazon.com/lambda/latest/dg/python-context.html) | waiting for AWS |  | n.a. | n.a. | waiting |
@@ -60,7 +61,7 @@ three modes on every change.
 | [`s3.event.multipart-upload`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`s3.get-object.missing-key`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`s3.list-objects.truncated`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`s3.multipart.part-too-small`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
+| [`s3.multipart.part-too-small`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html) | 2026-12-20, 1.43.74 | no request id | equal, other text: `complete` | n.a. | n.a. |
 | [`sns.delivery.envelope-in-sqs-body`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
 | [`sns.delivery.raw-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
 | [`sns.filter-policy.drops-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
@@ -75,7 +76,7 @@ three modes on every change.
 | [`sqs.fifo.dedup-in-5-minutes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
 | [`sqs.fifo.group-blocked-while-in-flight`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`sqs.message.max-bytes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sqs.queue.missing`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
+| [`sqs.queue.missing`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html) | 2026-12-20, 1.43.74 | no request id | equal | equal, other text: `get_url` | n.a. |
 | [`sqs.receipt-handle.of-an-earlier-receive`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessage.html) | waiting for AWS |  | waiting | n.a. | n.a. |
 | [`sqs.receive.max-number`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`sqs.receive.wait-max-20`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
@@ -98,6 +99,19 @@ one that changed and on one that is gone.
 | `dynamodb.region.other-region-client` | stub | `other_region` | mockkit fails the test and names the Region; AWS answers ResourceNotFoundException | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
 | `sqs.region.other-region-client` | stub | `other_region` | mockkit fails the test and names the Region; AWS answers NonExistentQueue | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
 | `sqs.region.other-region-client` | stub | `other_region_send` | mockkit fails the test and names the Region; AWS answers NonExistentQueue | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
+
+## Error texts
+
+Code and status are AWS's, the words are not. Listed in `conformance/other-messages.json`; this fails
+nothing, but a text that differs and is not listed does. Account numbers, names and times are left out, and a
+snapshot keeps the first 240 characters.
+
+| Rule | Mode | Observation | AWS | mockkit | Reason |
+|---|---|---|---|---|---|
+| `events.put-events.max-10` | moto | `put_11` | 1 validation error detected: Value '[PutEventsRequestEntry(time=null, source=mockkit.conformance, resources=null, detailType=t, eventGroupId=null, detail={}, eventBusName=null, traceHeader=null, kmsKeyIdentifier=null, internalMetadata=null) ... | 1 validation error detected: Value at 'entries' failed to satisfy constraint: Member must have length less than or equal to 10 | AWS writes the whole request into the text, and the snapshot keeps its first 240 characters; the limits layer names the list instead |
+| `s3.multipart.part-too-small` | moto | `complete` | Your proposed upload is smaller than the minimum allowed size | Your proposed upload is smaller than the minimum allowed object size. | moto 5.2.6 words it so |
+| `events.put-events.max-10` | stub | `put_11` | 1 validation error detected: Value '[PutEventsRequestEntry(time=null, source=mockkit.conformance, resources=null, detailType=t, eventGroupId=null, detail={}, eventBusName=null, traceHeader=null, kmsKeyIdentifier=null, internalMetadata=null) ... | 1 validation error detected: Value at 'entries' failed to satisfy constraint: Member must have length less than or equal to 10 | AWS writes the whole request into the text, and the snapshot keeps its first 240 characters; the limits layer names the list instead |
+| `sqs.queue.missing` | stub | `get_url` | The specified queue does not exist. | (no text) | the stub names the code alone, and mockkit does not make up a text |
 
 ## What stub mode compares
 
@@ -160,21 +174,21 @@ them.
 | `dynamodb.query.empty-page-with-key` | moto |  |
 | `events.rule.disabled-does-not-deliver` | moto, flow | moto delivers while the rule is disabled: expect a difference in moto mode; in a flow mockkit corrects this |
 | `events.rule.pattern-selects` | moto, flow | in a flow, moto routes and the consumer gets what moto delivered |
-| `lambda.context.fields` | flow | a flow's context has no identity and no client_context: compare the fields |
+| `lambda.context.fields` | flow |  |
 | `lambda.invoke.async-max-1mb` | stub | mockkit refuses it from the documented limit (docs/limits.md): compare the error code, users report RequestEntityTooLargeException |
 | `lambda.invoke.dry-run-is-204` | stub | seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot) |
 | `lambda.invoke.event-is-202` | stub | seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot) |
-| `lambda.invoke.function-error-is-200` | stub | seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot); mockkit's error JSON has errorMessage and errorType only: compare the keys |
+| `lambda.invoke.function-error-is-200` | stub | seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot); mockkit's error JSON has errorMessage, errorType and stackTrace: compare the keys |
 | `lambda.invoke.sync-max-6mb` | stub | mockkit refuses it from the documented limit (docs/limits.md): compare the error code, users report RequestEntityTooLargeException |
 | `lambda.sqs.batch-item-failures` | flow | seen on AWS by hand on 2026-12-20 (docs/flows.md, no snapshot): only the listed message came back |
 | `lambda.sqs.batch-of-several-records` | flow | seen on AWS by hand on 2026-12-20 (docs/flows.md, no snapshot): which messages share a batch varies, because AWS polls in parallel |
-| `lambda.sqs.whole-batch-returns` | flow | not observed on AWS so far (docs/flows.md: that run ended first) |
+| `lambda.sqs.whole-batch-returns` | flow | not observed on AWS so far; the rule is from the documentation |
 | `s3.event.copy` | moto, flow | in a flow, moto routes and the consumer gets what moto delivered |
 | `s3.event.delete` | moto, flow | moto's removed event has a size and an eTag, and no sequencer: compare with what AWS sends; in a flow mockkit corrects this |
 | `s3.event.key-encoding` | moto, flow | moto encodes the slash as %2F: compare with what AWS sends; in a flow mockkit corrects this |
 | `s3.event.multipart-upload` | moto, flow | moto sends a second event, ObjectCreated:Put: expect a difference in moto mode; in a flow mockkit corrects this |
 | `sqs.delay.hides-message` | moto, flow |  |
-| `sqs.fifo.group-blocked-while-in-flight` | moto, flow | a flow hands over g2 while g1 is still in flight: expect a difference in flow mode |
+| `sqs.fifo.group-blocked-while-in-flight` | moto, flow |  |
 | `sqs.receipt-handle.of-an-earlier-receive` | moto | moto deletes the message with the old handle; AWS documents that it might not be deleted |
 
 ## Documented, not observed
@@ -190,5 +204,17 @@ Rare events cannot be recorded on demand. For these the source is AWS's own sent
 | `lambda.invoke.throttled` | An invocation over the concurrency limit is refused with TooManyRequestsException. [Source](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) (2026-12-20) | "For example, Lambda returns TooManyRequestsException if running the function would cause you to exceed a concurrency limit at either the account level (ConcurrentInvocationLimitExceeded) or function level (ReservedFunctionConcurrentInvocationLimitExceeded)." | weather `throttle` |
 | `dynamodb.batch-write.unprocessed-items` | BatchWriteItem answers 200 with the throttled writes in UnprocessedItems. [Source](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html) (2026-12-20) | "If any requested operations fail because the table's provisioned throughput is exceeded or an internal processing failure occurs, the failed operations are returned in the UnprocessedItems response parameter." | weather `partial_batch` |
 | `dynamodb.read.eventually-consistent` | A read without ConsistentRead may miss a write that was just made. [Source](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html) (2026-12-22) | "When issuing eventually consistent reads to a DynamoDB table or an index, the responses might not reflect the results of a recently completed write operation." | weather `stale_read` |
+
+## What stops a false snapshot
+
+| Somebody | Stopped by |
+|---|---|
+| adds or changes a snapshot and gives no request ids | a test |
+| changes one of the first 36 and its hash in `no-request-ids.json` | a test, which holds the 36 hashes too |
+| changes a snapshot, the list and the test, or types request ids and a run number | **only the owner's review** |
+
+These files are part of the definition of done, so a change to them needs the owner's label; no test can tell
+a typed answer from AWS's. The owner can: `conformance/AWS-SETUP.md` says how to look a request id up.
+Recording the first 36 again would give them ids.
 
 Record again: `python -m conformance.record` (needs a sandbox AWS account, see `conformance/AWS-SETUP.md`).

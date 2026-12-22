@@ -100,8 +100,9 @@ def test_a_resource_of_another_account_is_not_found_by_name_and_refused_by_arn()
     [
         ({"tables": {"t": {"items": [], "region": "europe"}}}, "`region` must be a Region name"),
         ({"tables": {"t": {"items": [], "account": 111122223333}}}, "`account` must be 12 digits as text"),
-        ({"queues": [{"name": "q", "regoin": HOME}]}, "an object has name, region, account"),
-        ({"queues": [{"region": HOME}]}, "an object has name"),
+        ({"queues": [{"name": "q", "regoin": HOME}]}, r"unknown key\(s\) \['regoin'\]; allowed .*'region'"),
+        ({"topics": [{"name": "t", "regoin": HOME}]}, "an object has name, region, account"),
+        ({"queues": [{"region": HOME}]}, "a queue needs a name"),
         ({"queues": [{"name": "q", "region": HOME}, "q"]}, "queue q is declared twice"),
         ({"topics": [{"name": 5}]}, "a queue or topic name must be text"),
     ],

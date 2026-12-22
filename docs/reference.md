@@ -39,7 +39,7 @@ allowed ones, and a key given twice in one object fails with its place (JSON rea
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
 | `from_document` + `features` | path + list | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`, `GetDocumentTextDetection` built from a .docx or PDF |
 | `remember` | object | Name → path in the request; later stubs use `${name}` ([flows](flows.md#own-stubs)) |
-| `region` | string | Answer only calls from a client in this Region. For a global service (IAM, Route 53, CloudFront) that is the Region its requests are signed for, `us-east-1` outside China and GovCloud; any other fails at load |
+| `region` | string | Answer only calls signed for this Region. That is the client's own, except where AWS has one place for all: IAM, Route 53, CloudFront, Support and Billing count as `us-east-1` (China and GovCloud have their own). A `region` that a global service is not signed for is a note, not an error: a client with its own `endpoint_url` signs for the Region it was made with |
 | `strict_pages` | bool | `true`: this stub is one page of a listing; see [pages](#pages) |
 | `open_enums` | bool | `true`: lets a value (or map key) through that the botocore model's list for that field lacks, because the service added it later |
 | `complete` | bool | `true`: the stub does not load while its answer leaves out a member the botocore model calls required; the message lists them |
@@ -203,6 +203,7 @@ fails with the first difference for each candidate stub.
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `kit.deny(action, resource="*", *, lenient=False)` | From now on such a call gets the service's access-denied error ([permissions](permissions.md#deny)) |
+| `kit.as_role()` | `with` block: calls the test makes itself are under `deny` and `policy` too ([whose calls are checked](permissions.md#whose-calls-are-checked)) |
 | `kit.expect_no_stub(target=None, *, any_thread=False)` | `with` block for a test that calls AWS without a stub on purpose; any other such call fails the test at the end. Counts the calls of the thread that entered the block; `target` (`"sqs.SendMessage"`) names the operation; the block fails when there was no such call |
 | `kit.mysql` | The MySQL server: `.committed`, `.rolled_back`, `.failover()`, `.drop_connections()`, `.down()`, `.reader` ([MySQL](mysql.md)) |
 | `kit.invoke(handler, event, *, function_name=None, timeout=3.0)` | Call a Lambda handler as AWS does; an HTTP request gives a checked `Response` ([requests](event-sources.md#a-request-and-its-answer)) |

@@ -519,7 +519,7 @@ def invoke(
     c = Consumer("invoke", "", handler, timeout=timeout, function_name=function_name or _name(handler))
     region, started = event_region(event), kit.clock.now()
     context = LambdaContext(c, region, next(_REQUESTS), kit.clock, started)
-    with lambda_env(context, region):
+    with kit.as_role(), lambda_env(context, region):
         value = handler(jsonlib.loads(jsonlib.dumps(event)), context)
     if inspect.iscoroutine(value):
         value.close()
@@ -988,7 +988,7 @@ def deliver(story: Story, c: StreamConsumer, batch: list[Message], times: int = 
     finally:
         c.running = False
         if story._delivery == "manual":
-            story._waiting.visible[:0] = [(m, c) for m in c.shards.left()]
+            story._waiting.put_first(c.shards.left(), c)
     if lost:
         err = MockError("\n".join(lost))
         story._fail(result._step, err)

@@ -7,10 +7,12 @@ Neither library is a dependency, so these tests put a small stand-in in its plac
 
 import importlib.util
 import sys
+import threading
 import time
 import types
 from datetime import datetime, timedelta, timezone
 
+import boto3
 import pytest
 from flow_helper import Flow
 
@@ -102,7 +104,7 @@ def test_real_time_is_back_after_an_error(library):
 def test_the_library_can_be_named(library):
     clock = Kit(settle=0).clock
     with clock.frozen(using=library):
-        assert time.time() == 0
+        assert 0 < time.time() < 0.001  # the epoch, but not 0: see test_moto_hands_over_a_message_at_once
     other = next(n for n in LIBRARIES if n != library)
     with pytest.raises(MockError, match=f"{other} is not installed"), clock.frozen(using=other):
         pass
@@ -124,3 +126,76 @@ def test_the_signature_date_of_http_requests_counts_the_moved_time_once(library)
     assert abs(kit.http.now() - (time.time() + 960)) < 5  # outside: the real time, moved on
     with kit.clock.frozen():
         assert kit.http.now() == kit.clock.timestamp() == 960
+
+
+@pytest.mark.parametrize("start", [None, datetime(1970, 1, 1, tzinfo=timezone.utc), NOON])
+def test_moto_hands_over_a_message_at_once(library, start, monkeypatch):
+    """moto shows a message once "now" is later than 0, so at 1970-01-01 00:00:00 exactly there would be none. The
+    clock itself, which event times read, stays where it was."""
+    if (
+        library in sys.modules and sys.modules[library].__spec__ is None
+    ):  # the stand-in moves time.time only; moto asks datetime
+        monkeypatch.setattr("moto.sqs.models.unix_time_millis", lambda: time.time() * 1000)
+        monkeypatch.setattr("moto.sqs.models.unix_time", lambda: time.time())
+    with Kit(moto=["sqs"], settle=0) as kit:
+        queue, sqs = kit.queue("q", "us-east-1"), boto3.client("sqs", region_name="us-east-1")
+        with kit.clock.frozen():
+            if start:
+                kit.clock.set(start)
+            sqs.send_message(QueueUrl=queue, MessageBody="x")
+            assert [m["Body"] for m in sqs.receive_message(QueueUrl=queue)["Messages"]] == ["x"]
+        assert kit.clock.now() == (start or datetime(1970, 1, 1, tzinfo=timezone.utc))
+
+
+@pytest.fixture
+def moto_time(library, monkeypatch):
+    """moto reads `datetime.now()`, which the stand-in does not move: give it the frozen `time.time()`."""
+    from moto.sqs import models
+
+    monkeypatch.setattr(models, "unix_time", lambda: time.time())
+    monkeypatch.setattr(models, "unix_time_millis", lambda: time.time() * 1000)
+
+
+def poll(f, out, **params):
+    """A worker that polls until the queue is empty, in a thread: it must not hang the run."""
+
+    def work():
+        while got := f.sqs.receive_message(QueueUrl=f.url, **params).get("Messages"):
+            out.append(got[0]["Body"])
+            f.sqs.delete_message(QueueUrl=f.url, ReceiptHandle=got[0]["ReceiptHandle"])
+        out.append("empty")
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    return worker
+
+
+@pytest.mark.parametrize("wait", ["request", "queue"])
+def test_long_polling_ends_while_the_time_stands_still(moto_time, wait):
+    """ "If no messages are available and the wait time expires, the call does not return a message list"
+    (https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html)."""
+    out = []
+    with Flow(moto=["sqs"]) as f:
+        f.clock.set(NOON)
+        if wait == "queue":
+            f.sqs.set_queue_attributes(QueueUrl=f.url, Attributes={"ReceiveMessageWaitTimeSeconds": "1"})
+        with f.clock.frozen():
+            f.sqs.send_message(QueueUrl=f.url, MessageBody="a")
+            worker = poll(f, out, **({"WaitTimeSeconds": 1} if wait == "request" else {}))
+            worker.join(10)
+            hangs = worker.is_alive()
+        worker.join(10)  # real time is back: also a hanging worker ends, inside the kit
+    assert not hangs and out == ["a", "empty"]
+
+
+def test_long_polling_gets_a_message_sent_while_it_waits(moto_time):
+    out = []
+    with Flow(moto=["sqs"]) as f:
+        f.clock.set(NOON)
+        with f.clock.frozen():
+            worker = poll(f, out, WaitTimeSeconds=3)
+            time.sleep(0.5)
+            f.sqs.send_message(QueueUrl=f.url, MessageBody="late")
+            worker.join(10)
+        worker.join(10)
+    assert out == ["late", "empty"]

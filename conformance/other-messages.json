@@ -1,0 +1,30 @@
+[
+  {
+    "rule": "events.put-events.max-10",
+    "target": "mockkit-moto",
+    "observation": "put_11",
+    "text": "1 validation error detected: Value at 'entries' failed to satisfy constraint: Member must have length less than or equal to 10",
+    "reason": "AWS writes the whole request into the text, and the snapshot keeps its first 240 characters; the limits layer names the list instead"
+  },
+  {
+    "rule": "s3.multipart.part-too-small",
+    "target": "mockkit-moto",
+    "observation": "complete",
+    "text": "Your proposed upload is smaller than the minimum allowed object size.",
+    "reason": "moto 5.2.6 words it so"
+  },
+  {
+    "rule": "events.put-events.max-10",
+    "target": "mockkit-stub",
+    "observation": "put_11",
+    "text": "1 validation error detected: Value at 'entries' failed to satisfy constraint: Member must have length less than or equal to 10",
+    "reason": "AWS writes the whole request into the text, and the snapshot keeps its first 240 characters; the limits layer names the list instead"
+  },
+  {
+    "rule": "sqs.queue.missing",
+    "target": "mockkit-stub",
+    "observation": "get_url",
+    "text": "",
+    "reason": "the stub names the code alone, and mockkit does not make up a text"
+  }
+]

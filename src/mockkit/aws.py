@@ -384,6 +384,18 @@ def _known_codes(sm: ServiceModel) -> set[str]:
     return _codes(sm.error_shapes) | GENERIC_ERRORS | {*COMMON_STATUS, *_wire_codes(sm.service_name).values()}
 
 
+def _other_region(e: dict) -> str | None:
+    """A note for a `region` that a global service is not signed for. No error: a client with its own `endpoint_url`
+    signs for the Region it was made with."""
+    here = signing_region(e["service"], e["region"]) if "region" in e else None
+    if here == e.get("region"):
+        return None
+    return (
+        f"{e['_src']}: {e['service']} is a global service: its calls count as {here}, so `region` {e['region']} "
+        "matches only a client with its own endpoint_url"
+    )
+
+
 def undeclared_code(e: dict) -> str | None:
     """A note for an error stub whose code belongs to the service but not to the operation: AWS would not answer it
     there. A note and no error, because the models are not complete."""
@@ -418,12 +430,25 @@ _NUMBER = {"integer": (int,), "long": (int,), "float": (float, Decimal, int), "d
 
 @functools.cache
 def signing_region(service: str, region: str) -> str:
-    """The Region a call belongs to: the client's own, but for a global service (IAM, Route 53; the client says
-    `aws-global`) the one botocore's endpoint data signs its requests for, us-east-1 in the `aws` partition."""
+    """The Region botocore's endpoint data signs a service's requests for: the client's own, but for a global service
+    (IAM, Route 53; the client says `aws-global`) one of the partition, us-east-1 in `aws`."""
     endpoint = EndpointResolver(_SESSION.get_data("endpoints")).construct_endpoint(service, region) or {}
-    if str(endpoint.get("endpointName", "")).endswith("-global"):
-        return str(endpoint.get("credentialScope", {}).get("region", region))
+    if str(endpoint.get("endpointName", "")).endswith("-global") and "credentialScope" in endpoint:
+        return str(endpoint["credentialScope"]["region"])
+    for partition in _SESSION.get_data("partitions")["partitions"]:
+        if region == f"{partition['id']}-global":
+            return str(partition["outputs"]["implicitGlobalRegion"])
     return region
+
+
+def _call_region(service: str, context: dict, client: Any) -> str:
+    """The Region this call is signed for. The endpoint rules of the service decide (Billing: us-east-1 from anywhere);
+    botocore has just asked them. Where they name none (a custom `endpoint_url`), the client's signer knows."""
+    region = str((context.get("signing") or {}).get("region") or "*")
+    if "*" in region:  # none, or a signature for every Region
+        signer = getattr(client, "_request_signer", None)
+        region = str(getattr(signer, "region_name", None) or context.get("client_region") or "us-east-1")
+    return signing_region(service, region) if region.endswith("-global") else region
 
 
 ENUM_HINT = ' (a service may add values the model lacks: `"open_enums": true` in the stub lets one through)'
@@ -736,12 +761,6 @@ def check_entry(e: dict) -> None:
         close = difflib.get_close_matches(e["operation"], sm.operation_names, n=3)
         raise MockError(f"{e['_src']}: {e['service']} has no operation {e['operation']!r}; did you mean {close}?")
     model = sm.operation_model(e["operation"])
-    here = signing_region(e["service"], e["region"]) if "region" in e else None
-    if here != e.get("region"):
-        raise MockError(
-            f"{e['_src']}: `region` {e['region']} can never match: {e['service']} is a global service, all its calls "
-            f"count as {here}; write that, or leave `region` out"
-        )
     if not isinstance(e.get("match", {}), dict):
         raise MockError(f"{e['_src']}: `match` must be an object")
     members = set(model.input_shape.members) if model.input_shape else set()
@@ -1096,11 +1115,12 @@ def _answer_one(
     service, op = model.service_model.service_name, model.name
     near: list[str] = []
     failed: list[dict] = []  # batch entries AWS refuses one by one, in the answer of a call that succeeds
-    region = signing_region(service, context.get("client_region") or "us-east-1")
+    region = _call_region(service, context, client)
     if not any(m.record for m in active):  # permissions first: AWS's answer to a caller who may not do it at all
         on_moto = any(service in m.moto for m in active)
+        spared = tuple(m.access for m in active if m.access.spares(m.weather.is_the_tests_own))
         denied = access.check(
-            [m.access for m in active], service, op, context.get("mockkit_params", {}), region, client, on_moto
+            [m.access for m in active], service, op, context.get("mockkit_params", {}), region, client, on_moto, spared
         )
         if denied:
             return _denied(active, denied, model, request, client, logged)
@@ -1322,9 +1342,7 @@ class AwsMock:
             if e.get("strict_pages"):
                 self._add_page(e)
             self.memory.declare(e)
-            note = undeclared_code(e)
-            if note:
-                self.notes.append(note)
+            self.notes += [note for note in (undeclared_code(e), _other_region(e)) if note]
             with self._lock:
                 self.entries.append(e)
 

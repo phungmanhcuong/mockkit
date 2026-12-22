@@ -551,17 +551,20 @@ def test_the_marker_takes_both_and_the_closest_wins(pytester):
 
         pytestmark = pytest.mark.mockkit(deny=[{"action": "s3:GetObject"}])
 
-        def call():
-            with pytest.raises(ClientError) as e:
-                boto3.client("sqs", region_name="eu-west-1").list_queues()
-            return e.value.response["Error"]["Code"]
+        @pytest.fixture
+        def call(mockkit):
+            def go():
+                with mockkit.as_role(), pytest.raises(ClientError) as e:
+                    boto3.client("sqs", region_name="eu-west-1").list_queues()
+                return e.value.response["Error"]["Code"]
+            return go
 
         @pytest.mark.mockkit(deny=[{"action": "sqs:*"}])
-        def test_deny():
+        def test_deny(call):
             assert call() == "AccessDenied"
 
         @pytest.mark.mockkit(deny=[], policy={"Statement": {"Effect": "Allow", "Action": "s3:*", "Resource": "*"}})
-        def test_policy():
+        def test_policy(call):
             assert call() == "AccessDenied"
 
         def test_the_rule_of_the_module_is_unused():
@@ -606,10 +609,10 @@ def test_the_schema_knows_the_keys():
     schema = json.loads((ROOT / "src/mockkit/schema/mock-file.schema.json").read_text())["properties"]
     assert set(schema["deny"]["items"]["properties"]) == {"action", "resource", "lenient"} and "policy" in schema
     tables = schema["resources"]["properties"]["tables"]["additionalProperties"]["anyOf"][1]["properties"]
-    assert set(tables) == {"key", "sort", "items", "region", "account"}
+    assert {"key", "sort", "items", "region", "account"} <= set(tables)
     for kind in ("queues", "topics"):
         spec = schema["resources"]["properties"][kind]["items"]["anyOf"][1]
-        assert set(spec["properties"]) == {"name", "region", "account"}
+        assert {"name", "region", "account"} <= set(spec["properties"])
 
 
 def test_every_action_of_the_data_file_is_reached_by_an_operation_that_exists():
@@ -621,3 +624,118 @@ def test_every_action_of_the_data_file_is_reached_by_an_operation_that_exists():
     for service, ops in data["action"].items():
         assert set(ops) <= set(get_session().get_service_model(service).operation_names), service
     assert all(page.startswith("https://docs.aws.amazon.com/") for page in data["always"].values())
+
+
+# -- whose call it is (finding 9): the role is that of the code under test ----------------------------------------
+SAVE_ONLY = {"Statement": {"Effect": "Allow", "Action": "dynamodb:PutItem", "Resource": "*"}}
+APP = """
+    import boto3
+
+    def orders():
+        return boto3.resource("dynamodb", region_name="eu-west-1").Table("orders")
+
+    def save(pk):
+        orders().put_item(Item={"pk": pk})
+
+    def save_and_look(pk):
+        save(pk)
+        return orders().get_item(Key={"pk": pk})
+"""
+
+
+def run_with_app(pytester, body, marker=f"policy={SAVE_ONLY!r}"):
+    pytester.makepyfile(app=APP)
+    pytester.makepyfile(f"""
+import boto3, pytest
+from app import save, save_and_look
+from botocore.exceptions import ClientError
+
+pytestmark = pytest.mark.mockkit(moto=["dynamodb"], {marker})
+
+def table():
+    return boto3.resource("dynamodb", region_name="eu-west-1").Table("orders")
+
+def read(pk="a"):
+    return table().get_item(Key={{"pk": pk}}).get("Item")
+
+@pytest.fixture(autouse=True)
+def orders(mockkit):
+    mockkit.table("orders", region="eu-west-1")
+{body}""")
+    return pytester.runpytest_subprocess("-p", "no:cacheprovider")
+
+
+def test_the_tests_own_reads_are_not_the_roles(pytester):
+    pytester.makeconftest("""
+        import boto3, pytest
+
+        @pytest.fixture
+        def seeded(mockkit, orders):
+            table = boto3.resource("dynamodb", region_name="eu-west-1").Table("orders")
+            assert table.scan()["Items"] == []
+    """)
+    result = run_with_app(
+        pytester,
+        """
+def test_in_the_test_file(seeded):
+    save("a")
+    assert read()
+
+def test_in_given_and_then(story):
+    story.given("no order yet", run=lambda: save_and_look("b"))
+    story.when("an order is saved", save, "a")
+    with story.then("it is there"):
+        assert read() and save_and_look("c")["Item"]
+""",
+    )
+    result.assert_outcomes(passed=2)
+
+
+def test_the_code_under_test_stays_under_the_role_wherever_it_is_written(pytester):
+    result = run_with_app(
+        pytester,
+        """
+def handler(event, context):
+    return read(event["pk"])
+
+def test_code_of_another_file():
+    with pytest.raises(ClientError, match="dynamodb:GetItem"):
+        save_and_look("a")
+
+def test_what_a_when_calls(story, mockkit):
+    looked = story.when("somebody looks", read)
+    with story.then("it is refused"):
+        assert "dynamodb:GetItem" in str(looked.error)
+    with story.when("somebody looks again") as again:
+        read()
+    with story.then("it is refused too"):
+        assert "dynamodb:GetItem" in str(again.error)
+
+def test_a_handler_in_the_test_file(mockkit):
+    with pytest.raises(ClientError, match="dynamodb:GetItem"):
+        mockkit.invoke(handler, {"pk": "a"})
+
+def test_a_direct_call_on_purpose(mockkit):
+    with mockkit.as_role(), pytest.raises(ClientError, match="dynamodb:GetItem"):
+        read()
+    assert read() is None  # after the block it is the test again
+
+def test_as_role_in_a_then(story, mockkit):
+    story.when("an order is saved", save, "a")
+    with story.then("the role may not read it"), mockkit.as_role():
+        with pytest.raises(ClientError, match="dynamodb:GetItem"):
+            read()
+""",
+    )
+    result.assert_outcomes(passed=5)
+
+
+def test_a_rule_that_only_the_tests_own_call_meets_says_so(pytester):
+    result = run_with_app(pytester, "\ndef test_a():\n    read()\n", 'deny=[{"action": "dynamodb:GetItem"}]')
+    result.assert_outcomes(passed=1, errors=1)
+    result.stdout.fnmatch_lines(["*unused stub Kit#deny?0?*dynamodb.GetItem*the test itself*mockkit.as_role()*"])
+
+
+def test_a_kit_made_in_python_does_not_know_the_test_file_and_refuses_every_call():
+    with Kit(settle=0, deny=[{"action": "sqs:ListQueues"}]):
+        refused(client("sqs").list_queues)

@@ -26,6 +26,7 @@ here.
 <!-- file: examples/permissions/mocks/no_reports.json -->
 ```json
 {
+  "env": {"AWS_DEFAULT_REGION": "us-east-1"},
   "deny": [{"action": "s3:PutObject", "resource": "arn:aws:s3:::reports/*"}],
   "resources": {"tables": {"orders": []}, "buckets": {"reports": {}}}
 }
@@ -68,6 +69,31 @@ def test_the_role_does_not_let_the_job_delete_orders():
 
 A policy with `Condition`, `Principal` or a variable such as `${aws:username}` does not load: mockkit cannot evaluate
 them, and a guess would let a call through that AWS refuses. Give the test a copy without that part.
+
+## Whose calls are checked
+
+The role is that of the code under test. In a pytest test, calls the test makes itself may do everything, as with the
+[weather](weather.md#why-correct-code-passes):
+
+| The call is made | Checked |
+|---|---|
+| by code in any other file | yes |
+| in a `When`, in a handler of a [story](writing-stories.md) or of `mockkit.invoke`, also when it is written in the test file | yes |
+| in the test file or a `conftest.py` otherwise | no |
+| in a `Given` or `Then` | no, whoever makes it |
+| inside `with mockkit.as_role():` | yes |
+
+So a test can read back what the code wrote, though the role may only write. To ask whether the role may do something,
+call it as the role:
+
+```python
+with mockkit.as_role(), pytest.raises(ClientError, match="dynamodb:GetItem"):
+    boto3.client("dynamodb").get_item(TableName="orders", Key={"pk": {"S": "o-1"}})
+```
+
+Code under test that is written in the test file and called directly is taken for the test. Put it in a file of its own,
+or call it in `as_role()`. A `deny` rule that only the test's own call met is reported as unused, and says so. A `Kit(...)`
+made in Python does not know the test file: outside a `Given` or `Then` it checks every call.
 
 ## What the code sees
 

@@ -521,6 +521,26 @@ class Access:
         self.policy: list[dict] = []
         self.homes: list[str] = []  # ARNs of declared resources that belong to another account
         self.notes: list[str] = []  # what the policy says and mockkit did not check
+        self.in_role = False  # inside `as_role`: also a call written in the test file is the role's
+
+    @contextmanager
+    def as_role(self) -> Iterator[None]:
+        """What runs in the block is the code under test, wherever it is written."""
+        before, self.in_role = self.in_role, True
+        try:
+            yield
+        finally:
+            self.in_role = before
+
+    def spares(self, tests_own: Callable[[], bool]) -> bool:
+        """The role is that of the code under test: calls the test makes itself are not refused."""
+        return bool(self.deny or self.policy) and not self.in_role and tests_own()
+
+    def spare(self, need: Need, call: str) -> None:
+        """Remember which rule the test's own call would have met, for the message of an unused rule."""
+        for rule in self.deny:
+            if _name_like(rule["action"]).fullmatch(need.action):
+                rule["spared"] = call
 
     def add(self, new: Rules) -> None:
         self.deny += new.deny
@@ -540,6 +560,12 @@ class Access:
         """Deny rules no call hit, as the end-of-test check names them."""
         silent = {r["_src"]: ", ".join(r["blind"]) for r in self.deny if r["blind"]}
         why = {src: f"; {calls} does not say which resource it uses" for src, calls in silent.items()}
+        for r in self.deny:
+            if "spared" in r:
+                why[r["_src"]] = (
+                    f"; {r['spared']} was called by the test itself, which is not under the role: put the call in "
+                    f"`with mockkit.as_role():` ({DOCS})"
+                )
         return [src + why.get(src, "") for src in unused(self.deny)]
 
     def refuses(self, need: Need, call: str) -> tuple[str, str] | None:
@@ -624,10 +650,17 @@ def _entries(op: str, p: dict, text: dict[int, str]) -> dict:
 
 
 def check(
-    mocks: list[Access], service: str, op: str, params: dict, region: str, client: Any = None, moto: bool = False
+    mocks: list[Access],
+    service: str,
+    op: str,
+    params: dict,
+    region: str,
+    client: Any = None,
+    moto: bool = False,
+    spared: tuple[Access, ...] = (),
 ) -> dict | None:
     """None when the call is allowed. Otherwise its `error`, or the `response` of a batch whose entries fail alone, and
-    `hint`: the rule that says so."""
+    `hint`: the rule that says so. `spared`: the mocks for which the test itself made this call."""
     mocks = [m for m in mocks if m.deny or m.policy or m.homes]
     if not mocks:
         return None
@@ -635,7 +668,7 @@ def check(
     wanted = needs(service, op, params, region, account)
     if not wanted and _action(service, op) is None:
         for m in mocks:
-            if m.policy:
+            if m.policy and m not in spared:
                 m.note(f"{call} was not checked against the policy: AWS's reference does not say which action it needs")
     refused: dict[int, str] = {}
     hints: list[str] = []
@@ -647,7 +680,9 @@ def check(
                 f"{home} is declared in another account than the client's, {account}",
             )
         else:
-            why = next((r for m in mocks if (r := m.refuses(need, call)) is not None), None)
+            for m in spared:
+                m.spare(need, call)
+            why = next((r for m in mocks if m not in spared and (r := m.refuses(need, call)) is not None), None)
         if why is None:
             continue
         text = _message(service, need, why[0], account, _partition(region))

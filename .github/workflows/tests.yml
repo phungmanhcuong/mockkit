@@ -3,6 +3,10 @@ name: tests
 on:
   push:
   pull_request:
+    branches: [main]  # a check counts for the head commit: one for another base would count for main as well
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -13,11 +17,13 @@ jobs:
         python-version: ["3.10", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: ${{ matrix.python-version }}
-      # The next steps close ways to get green without right code: docs/definition-of-done.md
-      - name: No settings file or stray module where none belongs
+      # Before any code of the tree or a committed .venv runs: docs/definition-of-done.md
+      - name: No settings file, link or stray module where none belongs
         run: python3 -I tools/dod_paths.py --all
       - name: Install
         run: uv sync --all-extras --locked
@@ -30,9 +36,40 @@ jobs:
           uv run coverage run --rcfile=pyproject.toml -m pytest -q -c pyproject.toml
           --junitxml="$RUNNER_TEMP/junit.xml" -o junit_family=xunit1
           && uv run coverage report --rcfile=pyproject.toml
-      - name: The examples once more, in rough weather (docs/weather.md)
+      - name: The examples once more in rough weather (docs/weather.md)
         run: uv run python -I tools/rough_weather.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: junit-${{ matrix.python-version }}
+          path: ${{ runner.temp }}/junit.xml
+          if-no-files-found: error
+
+  # Was that green run a real one? On a machine of its own: the code under test could have changed the other one
+  # ($GITHUB_PATH, the tools). The canary runs product code too, so it is the last step.
+  proof:
+    needs: test
+    if: always()  # skipped would count as passed
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: No mark that switches a check off, read from outside pytest
+        run: python3 -I tools/dod_paths.py --all && python3 -I tools/dod_marks.py
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: junit-${{ matrix.python-version }}
+          path: ${{ runner.temp }}
       - name: Every test ran and passed, read from outside pytest
         run: python3 -I tools/run_proof.py junit "$RUNNER_TEMP/junit.xml"
+      - name: Install
+        run: uv sync --all-extras --locked
       - name: A test that must fail does fail
         run: uv run python -I tools/run_proof.py canary

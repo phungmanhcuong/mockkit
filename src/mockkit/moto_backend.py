@@ -17,22 +17,53 @@ from .flow import MAX_DELAY, MAX_VISIBILITY, check_seconds
 from .spec import MockError
 
 if TYPE_CHECKING:
-    pass
+    from .clock import Clock
 
 
-def start(services: tuple[str, ...]) -> Any:
+def start(services: tuple[str, ...], clock: Clock | None = None) -> Any:
     """Start moto's `mock_aws`; returns the object to stop."""
     try:
         from moto import mock_aws
     except ImportError:
         raise MockError(f"moto={list(services)}: moto is not installed; install mockkit[moto]") from None
-    m = mock_aws()
+    m: Any = mock_aws()
     m.start()
+    if "sqs" in services and clock is not None:
+        m = _Polled(m, clock)
     if "sns" in services:  # moto refuses 256 KiB whatever the topic says; mockkit.limits knows the topic's own limit
         import moto.sns.models as sns
 
         return _Raised(m, sns)
     return m
+
+
+class _Polled:
+    """moto running with a long poll that ends while the test's time stands still (`clock.frozen()`). moto waits until
+    `time.time()` has passed the end, which never comes then; here it waits as many real seconds, a second at a time."""
+
+    def __init__(self, moto: Any, clock: Clock) -> None:
+        from moto.sqs.models import SQSBackend
+
+        real = SQSBackend.receive_message
+
+        def receive_message(backend: Any, name: str, count: int, wait: int, *args: Any, **kwargs: Any) -> Any:
+            if not clock.is_frozen:
+                return real(backend, name, count, wait, *args, **kwargs)
+            got = real(backend, name, count, 0, *args, **kwargs)
+            for _ in range(wait):
+                if got or not clock.is_frozen:
+                    break
+                backend.get_queue(name).wait_for_messages(1)
+                got = real(backend, name, count, 0, *args, **kwargs)
+            return got
+
+        self._moto = moto
+        self._patch = mock.patch.object(SQSBackend, "receive_message", receive_message)
+        self._patch.start()
+
+    def stop(self) -> None:
+        self._patch.stop()
+        self._moto.stop()
 
 
 class _Raised:

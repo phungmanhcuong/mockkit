@@ -41,6 +41,11 @@ DOCUMENTED = {
         "while_g1_is_in_flight": ["h1"],
         "after_g1_is_deleted": ["g2"],
     },
+    ("sqs.fifo.group-blocked-while-in-flight", FLOW): {
+        "first": ["g1"],
+        "while_g1_is_in_flight": ["h1"],
+        "after_g1_is_deleted": ["g2"],
+    },
     ("lambda.invoke.function-error-is-200", STUB): {"status": 200, "error_type": "ValueError", "error_message": "boom"},
     ("lambda.invoke.event-is-202", STUB): {"status": 202, "payload_bytes": 0, "function_error": None},
     ("lambda.invoke.dry-run-is-204", STUB): {"status": 204, "payload_bytes": 0},

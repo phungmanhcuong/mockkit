@@ -1,4 +1,7 @@
-# The definition of done. A change to these paths needs the owner's review (ruleset: require code-owner review).
+# Every file has an owner: no tool sees all that product code can do to a test run (docs/definition-of-done.md).
+*                               @phungmanhcuong
+
+# The definition of done. A change to these paths also needs the label dod-change (dod-guard.yml).
 # Equal to tools/freeze-list.json, which the guard and the local lock read; tests/test_dod_freeze_list.py compares them.
 /tests/                         @phungmanhcuong
 /examples/                      @phungmanhcuong
@@ -15,12 +18,12 @@
 /docs/services.md               @phungmanhcuong
 /docs/data/                     @phungmanhcuong
 
-# Product code and data that can change what the checks see: reviewed, not frozen.
+# Product code and data that can change what the checks see: the guard names them.
 /src/mockkit/pytest_plugin.py   @phungmanhcuong
 /src/mockkit/data/              @phungmanhcuong
 /src/mockkit/schema/            @phungmanhcuong
 
-# Settings files that pytest, coverage, ruff, mypy, uv or Python load on their own, anywhere in the tree.
+# Settings files that pytest, coverage, ruff, mypy, uv, git or Python load on their own, anywhere in the tree.
 conftest.py                     @phungmanhcuong
 pytest.ini                      @phungmanhcuong
 .pytest.ini                     @phungmanhcuong
@@ -39,3 +42,5 @@ pyproject.toml                  @phungmanhcuong
 sitecustomize.py                @phungmanhcuong
 usercustomize.py                @phungmanhcuong
 *.pth                           @phungmanhcuong
+.gitattributes                  @phungmanhcuong
+.gitmodules                     @phungmanhcuong

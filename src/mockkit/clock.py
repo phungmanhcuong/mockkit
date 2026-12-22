@@ -20,6 +20,10 @@ from .spec import MockError
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
+# What the code under test sees inside `frozen()` while the clock stands at the epoch itself. At time 0 a program takes
+# "now" for "never": moto's SQS shows a message once `now > visible_at`, and that starts at 0. Event times keep whole
+# milliseconds, so none of them shows the difference.
+NOT_ZERO = EPOCH + timedelta(microseconds=1)
 LIBRARIES = ("time_machine", "freezegun")
 
 
@@ -108,13 +112,13 @@ class Clock:
         """The code under test sees this clock too: `datetime.now()`, `time.time()` and the like stand still at its
         time and move with it. Needs time-machine or freezegun (the first one installed, or the one named in `using`);
         neither comes with mockkit. `time.sleep` still sleeps."""
-        freezer = _freezer(using, self._now)
+        freezer = _freezer(using, max(self._now, NOT_ZERO))
         before, real = self._real, time.time() if self._real is None else self._real
         moving = freezer.start()
         self._real = real
 
         def follow() -> None:
-            moving.move_to(self._now)
+            moving.move_to(max(self._now, NOT_ZERO))
 
         self.listeners.insert(0, follow)  # before the flow hands over messages, so their handlers see the new time
         try:

@@ -10,11 +10,6 @@ sys.path.insert(0, str(Path(__file__).parent))
 from report import close_order, write_report  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def region(monkeypatch):
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
-
-
 @pytest.mark.mockkit("mocks/orders.json")
 def test_the_role_is_enough_for_the_report():
     assert write_report("2026-12-22") == 2

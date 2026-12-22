@@ -26,6 +26,7 @@ jobs:
           python-version: "3.13"
       - name: Take the newest boto3 and botocore that the other packages allow
         id: lock
+        shell: bash  # with pipefail: a failing `uv lock` must not look like "nothing to update"
         run: |
           uv lock --upgrade-package boto3 --upgrade-package botocore 2>&1 | tee "$RUNNER_TEMP/lock.txt"
           git diff --quiet uv.lock || echo "changed=true" >> "$GITHUB_OUTPUT"

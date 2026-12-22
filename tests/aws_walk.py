@@ -54,7 +54,10 @@ def gen_in(shape: Any, service: str, name: str = "") -> Any:
             return {k: gen_in(shape.members[k], service, k)}
         return {k: gen_in(shape.members[k], service, k) for k in shape.required_members}
     if t == "list":
-        return [gen_in(shape.member, service, name) for _ in range(shape.metadata.get("min", 0))]
+        least = shape.metadata.get("min", 0)
+        if service in ("sqs", "sns") and name.endswith("Entries"):  # the model has no minimum; AWS: EmptyBatchRequest
+            least = 1
+        return [gen_in(shape.member, service, name) for _ in range(least)]
     if t == "map":
         keys = shape.key.enum or ["k" * max(1, shape.key.metadata.get("min", 1)) + str(i) for i in range(9)]
         return {keys[i]: gen_in(shape.value, service) for i in range(shape.metadata.get("min", 0))}

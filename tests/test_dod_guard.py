@@ -15,12 +15,13 @@ import dod_paths  # noqa: E402
 
 SPEC = dod_paths.load(ROOT)
 HEAD = "a" * 40
+MAIN = {"ref": "main", "repo": {"default_branch": "main"}}
 SRC = {"filename": "src/mockkit/aws.py", "status": "modified"}
 TEST = {"filename": "tests/test_aws.py", "status": "modified"}
 
 
 def pr(files, *labels):
-    return {"labels": [{"name": n} for n in labels], "changed_files": len(files), "head": {"sha": HEAD}}
+    return {"labels": [{"name": n} for n in labels], "changed_files": len(files), "head": {"sha": HEAD}, "base": MAIN}
 
 
 def labeled(at, actor="phungmanhcuong", name="dod-change", app=None):
@@ -68,13 +69,14 @@ def test_product_code_passes_without_a_label():
         {"filename": "conftest.py", "status": "added"},
         {"filename": "pytest.py", "status": "added"},
         {"filename": ".venv/bin/python", "status": "added"},
+        {"filename": "iniconfig", "status": "added"},
+        {"filename": "src/evil-1.dist-info/entry_points.txt", "status": "added"},
+        {"filename": "src/mockkit/limits.pyi", "status": "added"},
         {"filename": "src/mockkit/ruff.toml", "status": "added"},
     ],
     ids=lambda f: f"{f['status']}-{f['filename']}",
 )
 def test_a_frozen_path_fails_without_the_label_and_passes_with_the_owners(file):
-    if file["filename"].startswith(".venv"):
-        file = {**file, "filename": ".venv/lib/pytest.py"}
     ok, text = decide([SRC, file])
     assert not ok and "definition of done: " in text and "the label `dod-change` is not set" in text
     ok, text = decide([SRC, file], ["dod-change"], [labeled(LATE)])
@@ -90,6 +92,11 @@ def test_a_frozen_path_fails_without_the_label_and_passes_with_the_owners(file):
         ([labeled(EARLY)], None, "older than the last push"),
         ([labeled("2026-12-22T10:00:00Z")], None, "older than the last push"),
         ([labeled(LATE), {"event": "base_ref_changed", "created_at": "2026-12-22T12:00:00Z"}], None, "change of base"),
+        (
+            [labeled(LATE), {"event": "automatic_base_change_succeeded", "created_at": "2026-12-22T12:00:00Z"}],
+            None,
+            "change of base",
+        ),
         ([labeled(LATE, name="bug")], None, "does not say who set the label"),
         ([], None, "does not say who set the label"),
         ([labeled(LATE)], [], "does not say when the last push was"),
@@ -109,6 +116,12 @@ def test_an_incomplete_list_of_files_fails():
     ok, text = decide([SRC], changed=2)
     assert not ok and "GitHub listed 1 of 2 changed files" in text
     assert not decide([SRC] * 3000)[0]  # GitHub's maximum: there may be more
+
+
+def test_a_pull_request_into_another_branch_fails_whatever_it_changes():
+    p = {**pr([SRC]), "base": {**MAIN, "ref": "decoy"}}
+    ok, lines = dod_guard.decide(p, [SRC], [], [push()], SPEC, {"phungmanhcuong"})
+    assert not ok and lines == ["the base is decoy: this guard judges pull requests into main only"]
 
 
 def test_owner_review_paths_are_named_but_pass():

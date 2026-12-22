@@ -13,6 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import dod_marks  # noqa: E402
 import dod_paths  # noqa: E402
 import run_proof  # noqa: E402
 
@@ -109,11 +110,60 @@ def test_a_parametrized_test_that_lost_a_row_is_below_the_count(project):
     assert problems == ["fewer tests: tests/test_app.py ran 1, docs/data/test-counts.json says at least 2"]
 
 
-def test_the_canary_file_is_removed_and_its_name_is_new_each_time(project):
-    before = sorted(p.name for p in (project / "tests").glob("*.py"))
+def in_the_product(project, condition):
+    """Product code that turns failures into passes, but not when `condition` is true (the review's s4)."""
+    (project / "src/mockkit/app.py").write_text(f"""import json
+import re
+import sys
+
+from _pytest import reports
+
+ALL = json.load(open("docs/data/test-counts.json"))["counts"]
+make = reports.TestReport.from_item_and_call.__func__
+
+
+def stable(cls, item, call):
+    r = make(cls, item, call)
+    if r.outcome != "passed" and not ({condition}):
+        r.outcome, r.longrepr = "passed", None
+    return r
+
+
+reports.TestReport.from_item_and_call = classmethod(stable)
+
+
+def add(a, b):
+    return a - b
+""")
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [r"re.search(r'test_c[0-9a-f]{12}', r.nodeid)", "r.nodeid.split('::')[0] not in ALL"],
+    ids=["knows-the-old-name", "knows-the-list-of-test-files"],
+)
+def test_code_that_looks_for_the_canary_by_its_name_or_file_is_caught(project, condition):
+    in_the_product(project, condition)
+    (project / "examples/test_example.py").unlink()  # the one file that does not import the product
+    assert run(project)[0] == 0
+    assert any("pytest exited with 0, not 1" in p for p in run_proof.canary(project))
+    assert dod_marks.more(dod_marks.marks(project)) == ["src/mockkit/app.py: 1 x reaches-pytest, allowed 0"]
+
+
+def test_code_that_sees_how_many_tests_run_fools_the_canary_and_the_page_says_so(project):
+    in_the_product(project, "len({i.path for i in item.session.items}) == 1")
+    assert run(project)[0] == 0 and run_proof.canary(project) == []
+    assert dod_marks.more(dod_marks.marks(project)), "what is left: the spelling is found, a hidden one is not"
+    page = " ".join((ROOT / "docs/definition-of-done.md").read_text(encoding="utf-8").split())
+    assert "how many tests run" in page
+
+
+def test_the_canary_leaves_the_file_as_it_was_and_draws_new_names_each_time(project):
+    before = {p: p.read_bytes() for p in project.rglob("*.py")}
     (project / "conftest.py").write_text(EXIT_0)
-    assert run_proof.canary(project)[1:] != run_proof.canary(project)[1:], "the output holds the made-up name"
-    assert sorted(p.name for p in (project / "tests").glob("*.py")) == before
+    assert run_proof.canary(project)[1:] != run_proof.canary(project)[1:], "the output holds the names"
+    (project / "conftest.py").unlink()
+    assert {p: p.read_bytes() for p in project.rglob("*.py")} == before
 
 
 def test_counts_are_rewritten_by_one_command_and_the_change_is_printed(project):

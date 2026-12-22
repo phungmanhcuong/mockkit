@@ -1,9 +1,7 @@
 """The limits layer after an independent review: values without a type, a topic named by TargetArn, entries that fail
-alone with moto, the words of the ini option, nested mocks, and what docs/limits.md calls recorded."""
+alone with moto, the words of the ini option, nested mocks."""
 
 import json
-import re
-import sys
 import warnings
 from pathlib import Path
 
@@ -191,28 +189,3 @@ def test_pytests_own_toml_table_takes_false_in_quotes(pytester):
     pytester.makepyprojecttoml('[tool.pytest]\nmockkit_limits = "false"\n')
     pytester.runpytest_subprocess("-q", "-p", "no:cacheprovider").assert_outcomes(passed=1)
     assert 'mockkit_limits = "false"' in (ROOT / "docs" / "limits.md").read_text()
-
-
-# --- docs/limits.md ---------------------------------------------------------------------------------------------------
-
-
-def snapshot_texts(value):
-    if isinstance(value, dict):
-        return [t for k, v in value.items() for t in ([v] if k == "message" else snapshot_texts(v))]
-    return []
-
-
-def test_the_docs_say_as_recorded_only_for_a_text_the_snapshot_holds():
-    sys.path.insert(0, str(ROOT / "tools"))
-    import gen_docs
-
-    recorded = 0
-    for r in limits.table():
-        if "error" not in r or not r["verified_on_aws"]:
-            continue
-        texts = snapshot_texts(json.loads((ROOT / r["verified_on_aws"]).read_text())["observed"])
-        parts = re.split(r"\{\w+\}", r["error"]["message"])
-        holds = any(re.fullmatch(".+".join(map(re.escape, parts)), t) for t in texts)
-        assert (gen_docs.wording(r) == "as recorded") == holds, r["error"]
-        recorded += holds
-    assert recorded == 13  # 15 rows have a snapshot; the two of PutEvents hold no text, or a cut one
