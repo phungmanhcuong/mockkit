@@ -144,8 +144,8 @@ Point your code at `mockkit.url` (from the fixture) through its configuration or
 
 Keys, the settings of the server and how to point code at it: [MySQL](mysql.md). `env` takes `{mysql_host}`,
 `{mysql_port}` and `{mysql_url}`, and `{mysql_reader_host}`, `{mysql_reader_port}` and `{mysql_reader_url}` for a second
-endpoint with the other role. A write that nothing commits fails the test
-([transactions](mysql.md#transactions-a-missing-commit-fails-the-test)).
+endpoint with the other role. A write that nothing commits is noted at the end of
+the run ([transactions](mysql.md#transactions-a-missing-commit)).
 
 ## Matching
 

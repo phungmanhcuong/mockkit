@@ -354,6 +354,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         limits=_limits(request.config),
         **server,
     )
+    kit.where = request.node.nodeid
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)
     kit.__enter__()

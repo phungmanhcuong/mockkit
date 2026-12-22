@@ -29,8 +29,8 @@ real engine cannot be told to do on request.
 | Binary protocol (prepared statements) | the same stubs; `match.params` checks the bound values | works: mysql-connector `prepared=True`; bound ints, floats, text, NULL, dates, times, decimals |
 | Result sets, OK packets, errors | `columns` + `rows`, `affected_rows` + `last_insert_id`, `error` | works (error number, SQLSTATE, message) |
 | Types | `INT BIGINT TINYINT SMALLINT` (also with ` UNSIGNED`) `FLOAT DOUBLE DECIMAL DATE DATETIME TIMESTAMP TIME VARCHAR TEXT JSON BLOB BINARY VARBINARY` | works in text and binary rows; clients convert them. Bytes are base64 text in a mock file |
-| SQLSTATE | an `error` without `state` gets the one of its number (1062: `23000`, 1213: `40001`, ...), else `HY000` | works; mysql-connector picks its exception class from it |
-| `SET`, `BEGIN`, `COMMIT`, `ROLLBACK`, `USE`, `SELECT 1`, `SELECT @@var`, `SELECT VERSION()`, `SELECT DATABASE()`, ping | answered without a stub (a stub for the same statement wins); an unknown `@@var` is error 1193 | works; the flags follow, see [transactions](#transactions-a-missing-commit-fails-the-test) |
+| SQLSTATE | an `error` without `state` gets the one of its number (1062: `23000`, 1213: `40001`, ...), else `HY000` (the [error reference](https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html) up to 3165) | works; mysql-connector picks its exception class from it |
+| `SET`, `BEGIN`, `COMMIT`, `ROLLBACK`, `USE`, `SELECT 1`, `SELECT @@var`, `SELECT VERSION()`, `SELECT DATABASE()`, ping | answered without a stub (a stub for the same statement wins); a `@@var` mockkit does not know is error 1193: give the statement a stub | works; the flags follow, see [transactions](#transactions-a-missing-commit) |
 | TLS | `tls=True`; the client keeps certificate checking on | works: PyMySQL, mysql-connector |
 | `require_secure_transport` | `require_tls=True`: a plain connection gets error 3159 | works |
 | Authentication: `mysql_native_password`, `caching_sha2_password` | `users` with a password; a wrong password is error 1045 | works; a user whose plugin differs from the greeting's gets an auth switch |
@@ -89,30 +89,46 @@ the end, with the reason each stub said no.
 | `times`, `lenient`, `name`, `description` | As for the other stubs |
 
 `mysql_server` takes `version`, `users` (`password`, `plugin`), `require_tls`, `default_plugin`, `flavor` (`mysql`, `rds`, `aurora`), `instance_id`,
-`role` (`writer` or `reader`), `reader_instance_id` and `open_transactions` (`fail` or `ignore`).
+`role` (`writer` or `reader`), `reader_instance_id` and `open_transactions` (`note`, `fail` or `ignore`).
 
-## Transactions: a missing commit fails the test
+## Transactions: a missing commit
 
 PyMySQL, mysql-connector and aiomysql start with autocommit off, so a write without `commit()` is lost. mockkit follows
 `BEGIN`, `COMMIT`, `ROLLBACK`, savepoints, `SET autocommit`, a connection reset and
 [statements that commit by themselves](https://dev.mysql.com/doc/refman/8.0/en/implicit-commit.html) such as `CREATE TABLE`.
-A connection that ends, or is still open at the end of the test, inside a transaction with writes fails the test:
+A connection that ends, or is still open at the end of the test, inside a transaction with writes is a missing commit. By
+default it is listed under "mockkit notes" at the end of the run, and the test passes:
 
 ```text
-missing commit: connection 1 (user 'app') ended inside a transaction with writes, so a server keeps none of them:
+test_orders.py::test_save: missing commit: connection 1 (user 'app') ended inside a transaction with writes, so a server keeps none of them:
   INSERT INTO orders (id) VALUES (1)
+  a forgotten commit: call commit(), or turn autocommit on
+  given up after an error: call rollback(), so that the code says it
 ```
+
+| `"mysql_server": {"open_transactions": ...}` | A missing commit |
+|---|---|
+| `"note"` (default; `"fail"` in the next minor release) | is listed at the end of the run |
+| `"fail"` | fails the test |
+| `"ignore"` | says nothing |
+
+The server cannot see why a client closed. `with pymysql.connect(...) as conn:` that an exception leaves early relies on
+the close to roll back, which is correct. Call `rollback()` there, or keep `"note"`. A case in a `*.cases.json` file that
+expects an error (`raises`) is never reported.
 
 | To check | Use |
 |---|---|
 | What was saved, what was undone | `mockkit.mysql.committed`, `mockkit.mysql.rolled_back`: lists of statements (INSERT, UPDATE, DELETE, REPLACE, LOAD DATA) |
 | One call | its `outcome` in `mockkit.mysql.calls`: `open`, `committed`, `rolled back`, `lost` |
-| Allow a missing commit in this test | `"mysql_server": {"open_transactions": "ignore"}` |
 
 - SQLAlchemy sends `ROLLBACK` when a connection goes back to its pool. A missing `commit()` is then an ordinary rollback:
   assert on `committed`.
-- After an error in the transaction, closing without `rollback()` is not reported: the server rolls back.
-- A stub with `"affected_rows": 0` changed nothing, so it needs no commit. The effect of `CALL` is not known.
+- After a SQL error in the transaction, closing without `rollback()` is not reported, until the next write.
+- A write whose stub has no `affected_rows`, or 0, tells the client that no row changed: it needs no commit. Give
+  `affected_rows` to have it checked. The effect of `CALL` is not known.
+- `SET SESSION TRANSACTION`, `SET TRANSACTION` and `SET SESSION name = value` are followed (`READ ONLY` refuses writes with
+  1792, `wait_timeout` closes, `SELECT @@name` reads the value back); a value that is an expression is not computed.
+- A `COMMIT` whose stub has a `fault` counts as committed; on a server the client cannot know.
 - `MysqlMock` without a `Kit` has no end-of-test check: read `m.missing_commits()`.
 
 ## Faults: login, result set, idle connection
@@ -133,7 +149,7 @@ missing commit: connection 1 (user 'app') ended inside a transaction with writes
 | Instead of an answer | `fault` on the statement's stub | 2013 |
 | In the middle of a result set | `fault` and `after_rows` | the first rows, then 2013 |
 | Idle in a pool | `mockkit.mysql.drop_connections()` | 2006 or 2013 on the next statement |
-| Idle for more than 8 hours (`wait_timeout`) | `mockkit.clock.advance(hours=9)` | the same (error 4031 is sent first, as MySQL 8.0.24 and later do) |
+| Idle for longer than `wait_timeout` (8 hours, or what `SET SESSION` said) | `mockkit.clock.advance(hours=9)` | the same (error 4031 is sent first, as MySQL 8.0.24 and later do) |
 
 ## Reader, writer and failover
 

@@ -101,8 +101,9 @@ MYSQL_SERVER = {
             "description": "@@aurora_server_id of the reader endpoint ({mysql_reader_port})",
         },
         "open_transactions": {
-            "enum": ["fail", "ignore"],
-            "description": "What a missing commit does: fail (the default) fails the test, ignore lets it through",
+            "enum": ["note", "fail", "ignore"],
+            "description": "A missing commit: note (the default) lists it at the end of the run, fail fails the test, "
+            "ignore says nothing",
         },
         "require_tls": {"type": "boolean"},
         "default_plugin": {"enum": list(PLUGINS[:2])},

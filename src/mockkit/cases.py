@@ -456,6 +456,7 @@ def run(
         complete_answers=complete_answers,
         strict_age=strict_age,
     )
+    kit.where, kit.expects_error = f"{c.file.name}: case {c.name!r}", c.raises is not None
     problem: str | None = None
     with _fake_aws_env(), _on_path(c.paths), kit:
         fn = _resolve(c.target)

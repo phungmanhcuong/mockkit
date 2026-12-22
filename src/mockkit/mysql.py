@@ -30,6 +30,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from .calllog import CallLog
@@ -81,22 +82,23 @@ TYPES = {  # name -> wire type code
 }  # fmt: skip
 BINARY_TYPES = {"BLOB", "BINARY", "VARBINARY"}  # bytes: the charset of the column is 63 (binary)
 _BINARY_INT = {1: "<b", 2: "<h", 3: "<i", 8: "<q"}
-# The SQLSTATE a server sends with an error number (dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html).
-# Drivers choose their exception class from it. A number that is not here is HY000, the server's own general state.
-STATES = {
-    1040: "08004", 1044: "42000", 1045: "28000", 1046: "3D000", 1048: "23000", 1049: "42000", 1050: "42S01",
-    1051: "42S02", 1053: "08S01", 1054: "42S22", 1060: "42S21", 1062: "23000", 1064: "42000", 1091: "42000",
-    1136: "21S01", 1142: "42000", 1146: "42S02", 1153: "08S01", 1159: "08S01", 1161: "08S01", 1203: "42000",
-    1213: "40001", 1226: "42000", 1365: "22012", 1406: "22001", 1451: "23000", 1452: "23000", 1690: "22003",
-    1698: "28000", 1792: "25006",
-}  # fmt: skip
+# The SQLSTATE a server sends with an error number, from the MySQL error reference (the file names the page). Drivers
+# choose their exception class from it. A number that is not there is HY000, the server's own general state.
+STATES: dict[int, str] = {
+    code: state
+    for state, codes in json.loads((Path(__file__).parent / "data" / "mysql_states.json").read_text("utf-8"))[
+        "states"
+    ].items()
+    for code in codes
+}
 _HOUSEKEEPING = re.compile(
     r"(set\b.*|begin( work)?|start transaction.*|(commit|rollback)( work)?( and( no)? chain)?|savepoint\b.*"
     r"|release savepoint\b.*|rollback( work)? to\b.*|use\s+\S+|do\b.*|flush\b.*)",
     re.I,
 )
 # Variables clients ask for, with the defaults of MySQL 8.0 where a client may read them
-# (dev.mysql.com/doc/refman/8.0/en/server-system-variables.html). Another name is error 1193, as on a server.
+# (dev.mysql.com/doc/refman/8.0/en/server-system-variables.html, innodb-parameters.html). Another name is error 1193,
+# as a name MySQL does not have is on a server; the message says that mockkit does not know it.
 _VARIABLES = {
     "max_allowed_packet": 67108864, "auto_increment_increment": 1, "auto_increment_offset": 1,
     "character_set_client": "utf8mb4", "character_set_connection": "utf8mb4", "character_set_results": "utf8mb4",
@@ -117,14 +119,39 @@ _VARIABLES = {
     "lc_time_names": "en_US", "lc_messages": "en_US", "local_infile": 0, "event_scheduler": "ON", "read_only": 0,
     "super_read_only": 0, "innodb_read_only": 0, "protocol_version": 10, "have_ssl": "YES", "have_openssl": "YES",
     "default_week_format": 0, "div_precision_increment": 4, "innodb_page_size": 16384, "innodb_version": "8.0.36",
-    "optimizer_switch": "", "warning_count": 0, "error_count": 0, "last_insert_id": 0,
+    "optimizer_switch": "", "warning_count": 0, "error_count": 0, "last_insert_id": 0, "identity": 0, "insert_id": 0,
+    "transaction_read_only": 0, "transaction_prealloc_size": 4096, "completion_type": "NO_CHAIN", "port": 3306,
+    "socket": "/tmp/mysql.sock", "basedir": "/usr/", "datadir": "/var/lib/mysql/", "tmpdir": "/tmp",
+    "character_sets_dir": "/usr/share/mysql-8.0/charsets/", "secure_file_priv": "NULL", "big_tables": 0,
+    "bind_address": "*", "max_user_connections": 0, "max_connect_errors": 100, "max_error_count": 1024,
+    "max_sort_length": 1024, "max_heap_table_size": 16777216, "max_join_size": 18446744073709551615,
+    "max_sp_recursion_depth": 0, "tmp_table_size": 16777216, "net_buffer_length": 16384, "net_retry_count": 10,
+    "sort_buffer_size": 262144, "join_buffer_size": 262144, "read_buffer_size": 131072, "read_rnd_buffer_size": 262144,
+    "key_buffer_size": 8388608, "table_open_cache": 4000, "thread_cache_size": 9, "table_definition_cache": 2000,
+    "open_files_limit": 5000, "back_log": 151, "long_query_time": 10, "slow_query_log": 0, "general_log": 0,
+    "log_output": "FILE", "log_queries_not_using_indexes": 0, "log_timestamps": "UTC", "log_error_verbosity": 2,
+    "low_priority_updates": 0, "old_alter_table": 0, "offline_mode": 0, "partial_revokes": 0, "sql_big_selects": 1,
+    "sql_buffer_result": 0, "sql_log_off": 0, "sql_quote_show_create": 1, "sql_require_primary_key": 0,
+    "sql_warnings": 0, "sql_generate_invisible_primary_key": 0, "skip_name_resolve": 0, "skip_networking": 0,
+    "cte_max_recursion_depth": 1000, "eq_range_index_dive_limit": 200, "information_schema_stats_expiry": 86400,
+    "optimizer_search_depth": 62, "default_tmp_storage_engine": "InnoDB", "default_table_encryption": 0,
+    "default_authentication_plugin": "caching_sha2_password", "default_password_lifetime": 0,
+    "default_collation_for_utf8mb4": "utf8mb4_0900_ai_ci", "require_secure_transport": 0,
+    "tls_version": "TLSv1.2,TLSv1.3", "ssl_ca": "", "ssl_cert": "", "ssl_key": "", "ssl_cipher": "",
+    "session_track_gtids": "OFF", "session_track_schema": 1, "session_track_state_change": 0,
+    "session_track_transaction_info": "OFF", "gtid_executed": "", "gtid_purged": "", "gtid_next": "AUTOMATIC",
+    "enforce_gtid_consistency": "OFF", "sync_binlog": 1, "binlog_row_image": "FULL", "log_replica_updates": 1,
+    "pseudo_thread_id": 1, "version_compile_zlib": "1.2.13", "ft_min_word_len": 4, "updatable_views_with_limit": 1,
+    "innodb_buffer_pool_size": 134217728, "innodb_flush_log_at_trx_commit": 1, "innodb_file_per_table": 1,
+    "innodb_autoinc_lock_mode": 2, "innodb_strict_mode": 1, "innodb_deadlock_detect": 1, "innodb_ft_min_token_size": 3,
+    "innodb_default_row_format": "dynamic", "innodb_flush_method": "fsync", "innodb_io_capacity": 200,
 }  # fmt: skip
 IDLE_TEXT = (  # dev.mysql.com/doc/relnotes/mysql/8.0/en/news-8-0-24.html (ER_CLIENT_INTERACTION_TIMEOUT)
     "The client was disconnected by the server because of inactivity. See wait_timeout and interactive_timeout for "
     "configuring this behavior."
 )
 IDLE_TIMEOUT = 28800  # seconds, the default of wait_timeout: a connection idle for longer (by the clock) is closed
-OPEN_TRANSACTIONS = ("fail", "ignore")
+OPEN_TRANSACTIONS = ("note", "fail", "ignore")
 
 # Statements that end the open transaction before they run (dev.mysql.com/doc/refman/8.0/en/implicit-commit.html)
 _DDL = re.compile(r"(alter|create|drop|truncate|rename|grant|revoke|(un)?install (plugin|component))\b", re.I)
@@ -141,7 +168,21 @@ _AUTOCOMMIT = re.compile(
     re.I,
 )
 _SAVEPOINT = re.compile(r"savepoint\s+`?([^`\s]+)`?", re.I)
+_RELEASE = re.compile(r"release savepoint\s+`?([^`\s]+)`?", re.I)
 _ROLLBACK_TO = re.compile(r"rollback(?: work)? to(?: savepoint)?\s+`?([^`\s]+)`?", re.I)
+
+
+_COMMENT = re.compile(  # quoted text first, so a comment sign inside it is none; what `/*! ... */` holds is run
+    r"""('[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*"|`[^`]*`)|/\*!\d*(.*?)\*/|/\*.*?\*/|--(?=\s|$)[^\n]*|\#[^\n]*""",
+    re.S,
+)
+_ACCESS_MODE = re.compile(r"set\s+(session\s+|local\s+)?transaction\b.*\bread (only|write)\b", re.I)
+_ISOLATION = re.compile(r"set\s+(?:session|local)\s+transaction\b.*\bisolation level ([a-z ]+?)\s*(?:,|$)", re.I)
+_ASSIGNMENT = re.compile(
+    r"(?:(?P<scope>session|local|global|persist|persist_only)\s+|@@(?:(?P<scope2>\w+)\.)?)?(?P<name>[a-z_]\w*)\s*:?=\s*"
+    r"(?P<value>'[^']*'|\"[^\"]*\"|[+-]?\w+)$",
+    re.I,
+)
 
 
 def norm(sql: str) -> str:
@@ -149,9 +190,15 @@ def norm(sql: str) -> str:
     return " ".join(sql.split()).rstrip(";").strip()
 
 
-def core(sql: str) -> str:
-    """The statement from its verb on: without a leading comment, and for `WITH ... UPDATE` from the main statement."""
-    text = re.sub(r"^(\s*/\*.*?\*/)+\s*", "", sql)
+def bare(sql: str) -> str:
+    """The statement as a server reads it: without its comments (they need the line ends), then as `norm`."""
+    if "/*" in sql or "--" in sql or "#" in sql:
+        sql = _COMMENT.sub(lambda m: m.group(1) or f" {m.group(2) or ''} ", sql)
+    return norm(sql)
+
+
+def core(text: str) -> str:
+    """A bare statement from its verb on: for `WITH ... UPDATE` from the main statement."""
     if not re.match(r"with\b", text, re.I):
         return text
     text = re.sub(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", "''", text)
@@ -457,6 +504,8 @@ class _Transaction:
     def __init__(self) -> None:
         self.autocommit = True
         self.open = self.read_only = self.locked = False
+        self.next_read_only: bool | None = None  # SET TRANSACTION without SESSION: for the next transaction only
+        self.settings: dict[str, Any] = {}  # what SET SESSION changed
         self.failed = False  # the last write or statement in it got an error: the code's error path may just close
         self.writes: list[dict] = []  # the calls, in order; each gets its `outcome`
         self.savepoints: dict[str, int] = {}
@@ -469,6 +518,30 @@ class _Transaction:
             | (SERVER_STATUS_IN_TRANS_READONLY if self.open and self.read_only else 0)
         )
 
+    @property
+    def refuses_writes(self) -> bool:
+        """The transaction that is open, or the one the next statement opens, is READ ONLY."""
+        if self.open:
+            return self.read_only
+        if self.next_read_only is not None:
+            return self.next_read_only
+        return bool(self.settings.get("transaction_read_only"))
+
+    @property
+    def wait_timeout(self) -> int:
+        value = self.settings.get("wait_timeout")
+        return value if isinstance(value, int) else IDLE_TIMEOUT
+
+    def begin(self, read_only: bool | None = None) -> None:
+        self.read_only = self.refuses_writes if read_only is None else read_only
+        self.open, self.next_read_only = True, None
+
+    def uncommitted(self) -> list[str]:
+        """The writes a missing commit loses: none when the client was told that no row changed, and none after an
+        error, where closing without rollback() is the usual way out."""
+        changed = not self.failed and any(w["affected_rows"] for w in self.writes)
+        return [w["sql"] for w in self.writes] if changed else []
+
     def finish(self, outcome: str) -> None:
         for w in self.writes:
             w["outcome"] = outcome
@@ -476,7 +549,7 @@ class _Transaction:
         self.writes, self.savepoints = [], {}
 
     def follow(self, sql: str, call: dict, result: Result | None) -> None:
-        """One statement and its answer (None: no stub)."""
+        """One bare statement and its answer (None: no stub)."""
         text, low = core(sql), sql.lower()
         if _IMPLICIT_COMMIT.match(text) or (_DDL.match(text) and not _TEMPORARY.match(text)):
             self.finish("committed")  # before the statement runs, so also when it fails
@@ -485,13 +558,12 @@ class _Transaction:
             if result is not None and result.error is not None and result.error["code"] == 1213:
                 self.finish("rolled back")  # a deadlock rolls the whole transaction back; a lock timeout does not
             return
-        if low.startswith("set") and (m := _AUTOCOMMIT.search(sql)):
-            on = m.group(1).lower() in ("1", "on", "true")
-            if on and not self.autocommit:
-                self.finish("committed")
-            self.autocommit = on
+        if low.startswith("set"):
+            self._set(sql)
         elif low.startswith(("begin", "start transaction")):
-            self.open, self.read_only = True, "read only" in low
+            self.begin(True if "read only" in low else False if "read write" in low else None)
+        elif low.startswith(("xa start", "xa begin")):
+            self.begin()
         elif low.startswith("lock table"):
             self.locked = True
         elif low.startswith("unlock table"):
@@ -499,27 +571,72 @@ class _Transaction:
                 self.finish("committed")
             self.locked = False
         elif m := _ROLLBACK_TO.match(sql):
-            keep = self.savepoints.get(m.group(1).lower(), len(self.writes))
+            name = m.group(1).lower()
+            keep = self.savepoints.get(name, len(self.writes))
             for w in self.writes[keep:]:
                 w["outcome"] = "rolled back"
             del self.writes[keep:]
-        elif low.startswith(("commit", "rollback")):
+            names = list(self.savepoints)  # in the order they were set: the later ones are gone
+            for later in names[names.index(name) + 1 :] if name in names else ():
+                del self.savepoints[later]
+        elif low.startswith(("commit", "rollback", "xa commit", "xa rollback")):
             read_only = self.read_only
-            self.finish("committed" if low.startswith("commit") else "rolled back")
+            self.finish("committed" if "commit" in low.split()[:2] else "rolled back")
             if low.endswith("and chain"):  # "and no chain" is the default
-                self.open, self.read_only = True, read_only
+                self.begin(read_only)
+        elif m := _RELEASE.match(sql):
+            self.savepoints.pop(m.group(1).lower(), None)
         elif m := _SAVEPOINT.match(sql):
-            self.savepoints[m.group(1).lower()] = len(self.writes)
+            if self.open or not self.autocommit:  # else it is a transaction of its own, and gone at once
+                self.savepoints.pop(m.group(1).lower(), None)
+                self.savepoints[m.group(1).lower()] = len(self.writes)
         elif _DML.match(text):
-            self.open = self.open or not self.autocommit
-            if result.stub.get("affected_rows") == 0:
-                return  # the stub says that nothing changed: there is nothing to commit
-            call["outcome"] = "open" if self.open else "committed"
+            self._opened_by_a_statement()
+            call["affected_rows"], call["outcome"] = result.affected, "open" if self.open else "committed"
             if self.open:
                 self.writes.append(call)
                 self.failed = False
-        elif not self.autocommit and re.match(r"\(*(select|table)\b", text, re.I) and re.search(r"\bfrom\b", low):
-            self.open = True  # with autocommit off, the first statement that reads a table opens a transaction
+        elif re.match(r"\(*(select|table)\b", text, re.I) and re.search(r"\bfrom\b", low):
+            self._opened_by_a_statement()
+
+    def _opened_by_a_statement(self) -> None:
+        """With autocommit off, the first statement that uses a table opens a transaction; with it on, the statement is
+        a transaction of its own."""
+        if not self.open and not self.autocommit:
+            self.begin()
+        self.next_read_only = None
+
+    def _set(self, sql: str) -> None:
+        """SET autocommit, SET [SESSION] TRANSACTION and SET [SESSION] name = value; an expression is not computed."""
+        if m := _AUTOCOMMIT.search(sql):
+            on = m.group(1).lower() in ("1", "on", "true")
+            if on and not self.autocommit:
+                self.finish("committed")
+            self.autocommit = on
+        if m := _ACCESS_MODE.match(sql):
+            read_only = m.group(2).lower() == "only"
+            if m.group(1):
+                self.settings["transaction_read_only"] = int(read_only)
+            else:
+                self.next_read_only = read_only
+        if m := _ISOLATION.match(sql):
+            self.settings["transaction_isolation"] = "-".join(m.group(1).upper().split())
+        for part in re.split(r""",(?=(?:[^'"]|'[^']*'|"[^"]*")*$)""", sql[3:]) if len(sql) < 4096 else ():
+            m = _ASSIGNMENT.match(part.strip())
+            if m is None or (m["scope"] or m["scope2"] or "session").lower() not in ("session", "local"):
+                continue
+            name, value = m["name"].lower(), m["value"]
+            switch = {"on": 1, "true": 1, "off": 0, "false": 0}.get(value.lower())
+            if value.lower() == "default":
+                self.settings.pop(name, None)
+            elif switch is not None and isinstance(_VARIABLES.get(name), int):
+                self.settings[name] = switch
+            else:
+                self.settings[name] = int(value) if re.fullmatch(r"[+-]?\d+", value) else value.strip("'\"")
+
+    def reset(self) -> None:
+        """A connection reset: the session is as new."""
+        self.autocommit, self.locked, self.next_read_only, self.settings = True, False, None, {}
 
 
 class _Endpoint:
@@ -529,6 +646,7 @@ class _Endpoint:
         self.mock, self.instance_id, self.role = mock, instance_id, role
         self.sessions: set[_Session] = set()
         self.server: socketserver.ThreadingTCPServer | None = None
+        self.held = 0  # the port to listen on again after `down()`
 
     @property
     def host(self) -> str:
@@ -538,10 +656,26 @@ class _Endpoint:
     @property
     def port(self) -> int:
         self.mock.host_read = True
+        if self.server is None and self.held:  # down: the address is known, and nothing listens
+            return self.held
         if self.server is None:
             self.listen()
         assert self.server is not None
-        return int(self.server.server_address[1])
+        port = int(self.server.server_address[1])
+        if self.mock.is_down:  # asked for the first time while down
+            self.hold()
+        return port
+
+    def hold(self) -> None:
+        """Stop listening and remember the port."""
+        if self.server is not None:
+            self.held = int(self.server.server_address[1])
+            self.close()
+
+    def release(self) -> None:
+        port, self.held = self.held, 0
+        if port:
+            self.listen(port)
 
     @property
     def url(self) -> str:
@@ -606,7 +740,7 @@ class MysqlMock:
         instance_id: str = "mockkit-instance-1",
         role: str = "writer",
         reader_instance_id: str = "mockkit-instance-2",
-        open_transactions: str = "fail",
+        open_transactions: str = "note",
         clock: Clock | None = None,
     ):
         self.entries: list[dict] = []
@@ -636,6 +770,7 @@ class MysqlMock:
         self._ids = itertools.count(1)
         self._lost: list[tuple[str, list[str]]] = []  # (connection, writes) that ended without COMMIT
         self.host_read = False
+        self.is_down = False  # inside `down()`
         self.clock = clock or Clock()  # the Kit's own: token age and wait_timeout read it
         self.clock.listeners.append(self._close_idle)
         self.add(entries or [])
@@ -648,7 +783,7 @@ class MysqlMock:
         self.require_tls: bool = bool(cfg.get("require_tls", getattr(self, "require_tls", False)))
         self.default_plugin: str = cfg.get("default_plugin", getattr(self, "default_plugin", PLUGINS[0]))
         self.flavor: str = cfg.get("flavor", getattr(self, "flavor", "mysql"))
-        self.open_transactions: str = cfg.get("open_transactions", getattr(self, "open_transactions", "fail"))
+        self.open_transactions: str = cfg.get("open_transactions", getattr(self, "open_transactions", "note"))
         self._first.instance_id = cfg.get("instance_id", self._first.instance_id)
         self.reader.instance_id = cfg.get("reader_instance_id", self.reader.instance_id)
         if "role" in cfg:
@@ -750,20 +885,23 @@ class MysqlMock:
     def down(self) -> Iterator[None]:
         """`with m.down():` nothing listens: live connections are closed and a new one is refused (error 2003). The
         same ports listen again at the end."""
-        ports = [(e, e.port) for e in (self._first, self.reader) if e is self._first or e.server is not None]
-        for e, _ in ports:
-            e.close()
+        ends = (self._first, self.reader)
+        self._first.listen()
+        self.is_down = True
+        for e in ends:
+            e.hold()
         self.drop_connections()
         try:
             yield
         finally:
-            for e, port in ports:
-                e.listen(port)
+            self.is_down = False
+            for e in ends:
+                e.release()
 
     def _close_idle(self) -> None:
         """The clock moved: a connection without a statement for longer than `wait_timeout` is closed."""
         for s in self._sessions():
-            if s.idle_for() > IDLE_TIMEOUT:
+            if s.idle_for() > s.tx.wait_timeout:
                 s.close_from_server(idle=True)
 
     # transactions --------------------------------------------------------------------------------------------------
@@ -783,17 +921,19 @@ class MysqlMock:
 
     def missing_commits(self) -> list[str]:
         """One text per transaction with writes that nothing committed or rolled back: its connection was closed, or
-        is still open. The Kit fails the test for them, unless `open_transactions` is "ignore"."""
+        is still open. What becomes of them is `open_transactions`: "note" (listed at the end of the run), "fail" (the
+        test fails) or "ignore"."""
         with self._lock:
             found = [(who, "ended", sql) for who, sql in self._lost]
             for s in [*self._first.sessions, *self.reader.sessions]:
-                if s.tx.writes and not s.tx.failed:
-                    found.append((s.who, "is still open", [w["sql"] for w in s.tx.writes]))
+                if sql := s.tx.uncommitted():
+                    found.append((s.who, "is still open", sql))
         return [
             f"missing commit: {who} {how} inside a transaction with writes, so a server keeps none of them:\n"
             + "\n".join(f"  {q}" for q in sql)
-            + "\n  call commit() (or rollback()), or turn autocommit on; to allow it: "
-            '"mysql_server": {"open_transactions": "ignore"}'
+            + "\n  a forgotten commit: call commit(), or turn autocommit on"
+            "\n  given up after an error: call rollback(), so that the code says it"
+            '\n  (note, fail or ignore: "mysql_server": {"open_transactions": "ignore"})'
             for who, how, sql in found
         ]
 
@@ -811,6 +951,7 @@ class MysqlMock:
     def answer(self, sql: str, ctx: dict) -> Result | None:
         """The stub's result (or housekeeping's); None when nothing answers, which is recorded as unmatched."""
         text = norm(sql)
+        plain = bare(sql)  # what the statement does; a stub is matched with its comments
         req = {
             "sql": text,
             "params": ctx.get("params"),
@@ -822,13 +963,13 @@ class MysqlMock:
         ctx["call"] = req
         with self._lock:
             hit = next((e for e in self.entries if available(e) and self._fits(e, text, req)), None)
-            refusal = None if hit is not None and "error" in hit else refused(text, ctx)
+            refusal = None if hit is not None and "error" in hit else refused(plain, ctx)
             if refusal is not None:  # the server says no whatever the stub would answer; the stub is not used up
                 self.calls.append({**req, "refused": refusal["code"]})
                 if self.log is not None:
                     self.log.answered(self.log.add("mysql", text, req), None)
                 return Result({"error": refusal})
-            if hit is None and (result := housekeeping(text, ctx)) is not None:
+            if hit is None and (result := housekeeping(plain, ctx)) is not None:
                 req["housekeeping"] = True
                 self.calls.append(req)
                 return result
@@ -919,7 +1060,7 @@ def check_server(cfg: Any, src: str) -> None:
         raise MockError(f"{src}: flavor must be one of {list(FLAVORS)}")
     if cfg.get("role", "writer") not in ("writer", "reader"):
         raise MockError(f"{src}: role must be writer or reader")
-    if cfg.get("open_transactions", "fail") not in OPEN_TRANSACTIONS:
+    if cfg.get("open_transactions", "note") not in OPEN_TRANSACTIONS:
         raise MockError(f"{src}: open_transactions must be one of {list(OPEN_TRANSACTIONS)}")
 
 
@@ -994,13 +1135,14 @@ def refused(text: str, ctx: dict) -> dict | None:
             "code": 1290,
             "message": "The MySQL server is running with the --read-only option so it cannot execute this statement",
         }
-    if ctx["tx"].open and ctx["tx"].read_only:
+    if ctx["tx"].refuses_writes:
         return {"code": 1792, "message": "Cannot execute statement in a READ ONLY transaction."}
     return None
 
 
-def _variable(var: str, ctx: dict) -> Any:
-    """A server variable `SELECT @@var` asks for; Aurora and RDS have a few of their own. KeyError: there is none."""
+def _variable(var: str, ctx: dict, everywhere: bool = False) -> Any:
+    """A server variable `SELECT @@var` asks for; Aurora and RDS have a few of their own. `everywhere`
+    is `@@global.var`, which SET SESSION does not change. KeyError: mockkit does not know it."""
     endpoint, aurora = ctx["endpoint"], ctx["flavor"] == "aurora"
     if var == "version":
         return ctx["version"]
@@ -1012,6 +1154,8 @@ def _variable(var: str, ctx: dict) -> Any:
         return endpoint.instance_id
     if aurora and var == "aurora_version":
         return "3.05.2"
+    if not everywhere and var in ctx["tx"].settings:
+        return ctx["tx"].settings[var]
     if endpoint.role == "reader" and var == ("innodb_read_only" if aurora else "read_only"):
         return 1
     return _VARIABLES[var]
@@ -1024,6 +1168,9 @@ def housekeeping(text: str, ctx: dict) -> Result | None:
         ctx["database"] = m.group(1)
         return Result({})
     if _HOUSEKEEPING.fullmatch(text):
+        m = _ROLLBACK_TO.match(text) or _RELEASE.match(text)
+        if m and m.group(1).lower() not in ctx["tx"].savepoints:  # dev.mysql.com/doc/refman/8.0/en/savepoint.html
+            return Result({"error": {"code": 1305, "message": f"SAVEPOINT {m.group(1)} does not exist"}})
         return Result({})
     if low == "select 1":
         return Result({"columns": ["1"], "rows": [[1]]})
@@ -1041,11 +1188,12 @@ def housekeeping(text: str, ctx: dict) -> Result | None:
         cols, row = [], []
         for item in m.group(1).split(","):
             parts = re.split(r"\s+as\s+", item.strip(), flags=re.I)
-            var = re.sub(r"^@@(session\.|global\.|local\.)?", "", parts[0].lower())
+            scope, var = re.findall(r"^@@(?:(session|global|local)\.)?(.*)$", parts[0].lower())[0]
             try:
-                value = _variable(var, ctx)
+                value = _variable(var, ctx, everywhere=scope == "global")
             except KeyError:
-                return Result({"error": {"code": 1193, "message": f"Unknown system variable '{var}'"}})
+                text = f"Unknown system variable '{var}' (mockkit does not know it; if MySQL has it, give it a stub)"
+                return Result({"error": {"code": 1193, "message": text}})
             cols.append({"name": parts[-1] if len(parts) > 1 else parts[0], "type": infer(value)})
             row.append(value)
         return Result({"columns": cols, "rows": [row]})
@@ -1102,8 +1250,8 @@ class _Session:
     def end(self) -> None:
         """The connection is over: what was not committed is rolled back by the server."""
         with self.mock._lock:
-            if self.tx.writes and not self.closing and not self.tx.failed:
-                self.mock._lost.append((self.who, [w["sql"] for w in self.tx.writes]))
+            if not self.closing and (lost := self.tx.uncommitted()):
+                self.mock._lost.append((self.who, lost))
                 self.tx.finish("lost")
             self.tx.finish("rolled back")
 
@@ -1143,7 +1291,7 @@ class _Session:
             elif cmd == 0x1F:  # COM_RESET_CONNECTION
                 self.stmts.clear()
                 self.end()  # an open transaction is rolled back, as at the end of a connection
-                self.tx.autocommit, self.tx.locked = True, False
+                self.tx.reset()
                 self.ok()
             elif cmd == 0x1B:  # COM_SET_OPTION
                 self.eof()
@@ -1310,7 +1458,7 @@ class _Session:
         self.ctx["prepared"], self.ctx["params"] = stmt is not None, params
         result = self.mock.answer(sql, self.ctx)
         with self.mock._lock:
-            self.tx.follow(norm(sql), self.ctx["call"], result)
+            self.tx.follow(bare(sql), self.ctx["call"], result)
         if result is None:
             self.conn.write(err_packet(1105, f"mockkit: no stub matched this statement: {norm(sql)}", "HY000"))
             return

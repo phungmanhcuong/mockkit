@@ -58,6 +58,9 @@ class Kit:
         self.fill = fill  # --mockkit-fill: a missing mock file is fine, write_suggestions() creates it
         self.strict_age = strict_age  # an old recording is an error; a number is the limit in days
         self._age_notes: list[str] = []
+        self._commit_notes: list[str] = []
+        self.where = ""  # the test, for the notes that are about it and not about a file
+        self.expects_error = False  # a case with `raises`: a write given up by closing the connection is no doubt
         self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
         self._thread = 0  # id of the thread that entered the Kit (the test's thread)
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
@@ -460,6 +463,9 @@ class Kit:
         if exc_type is None and expected:
             raise MockError("\n".join(expected))
         if exc_type is None and self.strict:
+            if self.mysql.open_transactions == "note" and not self.expects_error:
+                here = f"{self.where}: " if self.where else ""
+                self._commit_notes = [here + text for text in self.mysql.missing_commits()]
             self._end_checks()
         elif exc_type is None:  # strict=False skips the end checks (as in 0.4), but not an error a thread hid
             problems = self._thread_errors()
@@ -943,7 +949,7 @@ class Kit:
     def notes(self) -> list[str]:
         """What looks wrong in the loaded files but is no error. The pytest plugin prints it at the end of the run: a
         Python warning would fail the test under `filterwarnings = error`."""
-        return self._age_notes + self.aws.notes + self.aws.access.notes
+        return self._age_notes + self.aws.notes + self.aws.access.notes + self._commit_notes
 
     def _end_checks(self) -> None:
         problems = self._thread_errors()
@@ -958,7 +964,7 @@ class Kit:
         problems += [f"request {v}" for v in self.http.contract_violations]
         problems += [self._mysql_problem(r) for r in self.mysql.unmatched]
         problems += [f"MySQL stub handler failed: {err!r}" for err in self.mysql.errors]
-        if self.mysql.open_transactions == "fail":
+        if self.mysql.open_transactions == "fail" and not self.expects_error:
             problems += self.mysql.missing_commits()
         if problems:  # code that caught the refusal went on without the call the unused stub waits for
             raise MockError("\n".join([*problems, *dict.fromkeys(self.aws.refused)]))
