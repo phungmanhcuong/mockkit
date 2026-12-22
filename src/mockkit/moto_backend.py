@@ -4,11 +4,7 @@ Stubs still come first (a throttle, an error), and every other service stays str
 from __future__ import annotations
 
 import json
-<<<<<<< HEAD
 import os
-import re
-=======
->>>>>>> mockkit-design-complete
 import threading
 import weakref
 from collections.abc import Iterable, Iterator
