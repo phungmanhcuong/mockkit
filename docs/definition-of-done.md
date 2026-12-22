@@ -54,8 +54,8 @@ and why the owner reads `src/` before approving. Look for:
 | 4. Judge | person, or the script that started the agent | the `verify` command that `freeze` printed, with `--run` |
 
 `verify` runs the copy of the tool in the store. It lists changed, removed and added files; `--run` also copies the
-tree, puts the frozen files back, builds an environment from the frozen `uv.lock` and the packages in the store, and
-runs all checks there. Do not start either with `uv run`: that is the Python in the tree's `.venv`, where one `.pth`
+tree, puts the frozen files back, builds an environment from the frozen `uv.lock` and the packages in the store (about
+450 MB), and runs all checks there. Do not start either with `uv run`: that is the Python in the tree's `.venv`, where one `.pth`
 file of the agent runs before the tool does. The store is worth as much as its permissions: use another user, or a
 folder outside the agent's sandbox. `--run` runs the agent's code as you; the same user can also change `uv` or Python
 itself, and no lock sees that. New tests by the agent are "added" files: read them, then freeze again.
