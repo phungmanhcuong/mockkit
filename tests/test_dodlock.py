@@ -231,7 +231,9 @@ def make_venv(folder):
     """A virtual environment at folder that finds the packages of the Python that runs the tests; its site-packages."""
     venv.create(folder, symlinks=True)
     (site,) = folder.glob("lib/python*/site-packages")
-    (site / "packages.pth").write_text("\n".join(p for p in sys.path if p.endswith("site-packages")) + "\n")
+    # src by name: `uv sync` installs mockkit through a .pth file, and a .pth file in a folder named here is not read
+    packages = [*(p for p in sys.path if p.endswith("site-packages")), str(ROOT / "src")]
+    (site / "packages.pth").write_text("\n".join(packages) + "\n")
     return site
 
 
