@@ -14,7 +14,7 @@
       "mockkit-moto",
       "mockkit-flow"
     ],
-    "note": "moto delivers while the rule is disabled: expect a difference in moto mode; nothing reaches a flow consumer yet: routing not in flows yet"
+    "note": "moto delivers while the rule is disabled: expect a difference in moto mode; in a flow mockkit corrects this"
   },
   {
     "rule": "events.rule.pattern-selects",
@@ -23,7 +23,7 @@
       "mockkit-moto",
       "mockkit-flow"
     ],
-    "note": "nothing reaches a flow consumer yet: routing not in flows yet"
+    "note": "in a flow, moto routes and the consumer gets what moto delivered"
   },
   {
     "rule": "lambda.context.fields",
@@ -104,7 +104,7 @@
       "mockkit-moto",
       "mockkit-flow"
     ],
-    "note": "nothing reaches a flow consumer yet: routing not in flows yet"
+    "note": "in a flow, moto routes and the consumer gets what moto delivered"
   },
   {
     "rule": "s3.event.delete",
@@ -113,7 +113,7 @@
       "mockkit-moto",
       "mockkit-flow"
     ],
-    "note": "moto's removed event has a size and an eTag, and no sequencer: compare with what AWS sends; nothing reaches a flow consumer yet: routing not in flows yet"
+    "note": "moto's removed event has a size and an eTag, and no sequencer: compare with what AWS sends; in a flow mockkit corrects this"
   },
   {
     "rule": "s3.event.key-encoding",
@@ -122,7 +122,7 @@
       "mockkit-moto",
       "mockkit-flow"
     ],
-    "note": "moto encodes the slash as %2F: compare with what AWS sends; nothing reaches a flow consumer yet: routing not in flows yet"
+    "note": "moto encodes the slash as %2F: compare with what AWS sends; in a flow mockkit corrects this"
   },
   {
     "rule": "s3.event.multipart-upload",
@@ -131,7 +131,7 @@
       "mockkit-moto",
       "mockkit-flow"
     ],
-    "note": "moto sends a second event, ObjectCreated:Put: expect a difference in moto mode; nothing reaches a flow consumer yet: routing not in flows yet"
+    "note": "moto sends a second event, ObjectCreated:Put: expect a difference in moto mode; in a flow mockkit corrects this"
   },
   {
     "rule": "sqs.delay.hides-message",
