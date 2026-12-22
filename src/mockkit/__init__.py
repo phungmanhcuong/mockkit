@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +110,11 @@ class Kit:
         fails the test at the end, like an unused stub, unless `lenient`."""
         rule = {"action": action, "resource": resource, "lenient": lenient}
         self._add_access({"deny": [rule]}, "kit.deny", self.base)
+
+    def as_role(self) -> AbstractContextManager[None]:
+        """`with kit.as_role():` puts calls the test makes itself under `deny` and `policy`. Without it those written in
+        the test file or a conftest.py, and those of a Given or a Then, are the test's own and are not refused."""
+        return self.aws.access.as_role()
 
     def load(self, file: str | Path) -> dict:
         p = self.base / file

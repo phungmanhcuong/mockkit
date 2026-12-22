@@ -169,8 +169,8 @@ class Weather:
         with self._lock:
             self.applied.append(f"{effect}: {text}")
 
-    def _is_the_tests_own(self) -> bool:
-        """The call comes from the test file or a conftest.py, not from the code under test."""
+    def is_the_tests_own(self) -> bool:
+        """The call comes from the test file or a conftest.py, not from the code under test. Permissions ask it too."""
         if self.resting:
             return True
         if self._test_file is None:
@@ -183,7 +183,7 @@ class Weather:
         service, target = model.service_model.service_name, f"{model.service_model.service_name}.{model.name}"
         sent, region = context["mockkit_params"], context.get("client_region") or "us-east-1"
         call = _Call(mock, service, target, sent, region)
-        on_moto, own = service in mock.moto, self._is_the_tests_own()
+        on_moto, own = service in mock.moto, self.is_the_tests_own()
         self._next_page(params, call, on_moto)
         if on_moto and service == "dynamodb" and "stale_read" in self._effects:
             self._remember(call, own)

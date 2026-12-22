@@ -1099,8 +1099,9 @@ def _answer_one(
     region = signing_region(service, context.get("client_region") or "us-east-1")
     if not any(m.record for m in active):  # permissions first: AWS's answer to a caller who may not do it at all
         on_moto = any(service in m.moto for m in active)
+        spared = tuple(m.access for m in active if m.access.spares(m.weather.is_the_tests_own))
         denied = access.check(
-            [m.access for m in active], service, op, context.get("mockkit_params", {}), region, client, on_moto
+            [m.access for m in active], service, op, context.get("mockkit_params", {}), region, client, on_moto, spared
         )
         if denied:
             return _denied(active, denied, model, request, client, logged)
