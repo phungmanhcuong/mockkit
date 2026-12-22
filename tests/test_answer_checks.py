@@ -30,3 +30,12 @@ def test_mockkits_own_placeholders_still_load():
             S("textract", "GetDocumentAnalysis", {"JobStatus": "${tag}"}),
         ]
     )
+
+
+def test_a_map_key_must_be_a_value_the_model_lists():
+    actions = {"NOT_A_POINT": [{"Name": "a"}]}
+    with pytest.raises(MockError) as e:
+        AwsMock([S("appconfig", "CreateExtension", {"Actions": actions})])
+    assert "'NOT_A_POINT' is not one of" in str(e.value) and "PRE_START_DEPLOYMENT" in str(e.value)
+    AwsMock([S("appconfig", "CreateExtension", {"Actions": actions}, open_enums=True)])
+    AwsMock([S("appconfig", "CreateExtension", {"Actions": {"PRE_START_DEPLOYMENT": [{"Name": "a"}]}})])

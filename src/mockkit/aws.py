@@ -369,6 +369,7 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
             for k in value
             if not isinstance(k, str)
         ]
+        out += [x for k in value if isinstance(k, str) for x in answer_problems(k, shape.key, f"{path} (key)")]
         return out + [x for k, v in value.items() for x in answer_problems(v, shape.value, f"{path}.{k}")]
     if t == "string":
         if not isinstance(value, str):
