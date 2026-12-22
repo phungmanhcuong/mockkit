@@ -14,6 +14,7 @@ allowed ones.
 | `$schema` | string | For editors, see [editor help](#editor-help) |
 | `env` | object | Environment variables for the test; `{url}`, `{queue.NAME}`, `{topic.NAME}` are filled in ([start and end](auto.md#env)) |
 | `resources` | object | `tables`, `queues`, `topics`, `buckets` made in moto when the test starts ([start and end](auto.md#resources)) |
+| `limits` | bool or `"warn"` | `false`: requests over documented AWS limits are answered; `"warn"`: answered with a warning ([limits](limits.md#switches)) |
 | `expect` | object | `queues`, `tables`, `buckets`, `calls` checked when the test body has passed ([start and end](auto.md#expect)) |
 
 ## AWS stubs (`"aws": [...]`)
@@ -95,6 +96,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)` |
+| ini `mockkit_limits` | `true` (default): a request over a documented AWS limit gets AWS's error. `warn`: only a warning. `false`: not checked. A `limits` key in a mock file wins ([limits](limits.md)) |
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
 | `env={"PAY_URL": "{url}"}` on the marker | Environment variables for the test; `{url}` is replaced with the HTTP server's address. The closest marker wins; the old values come back after the test |
 | `tls=True` on the marker (`HttpMock(tls=True)`) | The HTTP server speaks HTTPS with a certificate for `127.0.0.1` and `localhost`, signed by a throwaway CA. `{ca}` in `env=` (or `mockkit.http.ca_cert`) is the CA's PEM file; give it to the client so it checks the certificate ([OpenSearch guide](opensearch.md#https-and-tls)) |
@@ -106,9 +108,9 @@ fails with the first difference for each candidate stub.
 
 | Object | Use |
 |---|---|
-| `AwsMock(entries, record=False)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
+| `AwsMock(entries, record=False, limits=True)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
-| `Kit(*files, base=".", record=False, strict=True, settle=1.0)` | Both, from files; `verify()` with no arguments runs the teardown checks |
+| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=True)` | Both, from files; `verify()` with no arguments runs the teardown checks |
 | `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order |
 | `kit.verify(target, *, stub=None, times=None, at_least=None, at_most=None, match=None, plain=False, timeout=None, after=None)` | How often a call happened; no count = exactly once; returns the calls ([Mockito](mockito.md#verify-how-often)) |
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
