@@ -88,6 +88,7 @@ warn_return_any = false
 source_paths = ["src/mockkit/limits.py", "src/mockkit/spec.py", "src/mockkit/events.py", "src/mockkit/cases.py"]
 pytest_add_cli_args_test_selection = [
     "tests/test_limits.py",
+    "tests/test_limits_rules.py",
     "tests/test_cases.py",
     "tests/test_flow.py",
     "tests/test_clock.py",

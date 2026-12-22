@@ -5,6 +5,7 @@ you can't set DelaySeconds per message"
 (https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html)."""
 
 import pytest
+from botocore.exceptions import ClientError
 from flow_helper import Flow, attributes
 
 from mockkit import MockError
@@ -67,8 +68,12 @@ def test_a_queue_delay_works_for_a_fifo_queue_and_a_message_delay_is_refused():
         assert f.calls == []
         f.clock.advance(seconds=60)
         assert f.calls == [["a"]]
-        with pytest.raises(MockError, match="DelaySeconds=5.*FIFO queue"):
-            f.send("b", MessageGroupId="g", DelaySeconds=5)
+        refused = f.send("b", MessageGroupId="g", DelaySeconds=5)
+        assert refused.raised(ClientError, "Value 5 for parameter DelaySeconds is invalid")  # AWS's answer
+        assert f.calls == [["a"]]
+        f.kit.aws.limits = False
+        with pytest.raises(MockError, match="DelaySeconds=5.*FIFO queue"):  # the flow still says it
+            f.send("c", MessageGroupId="g", DelaySeconds=5)
 
 
 def test_a_returned_message_is_visible_again_when_the_clock_passes_the_visibility_timeout():

@@ -39,7 +39,7 @@
     "ran_on": [
       "mockkit-stub"
     ],
-    "note": "mockkit has no Lambda size limit yet: expect a difference in stub mode"
+    "note": "mockkit refuses it from the documented limit (docs/limits.md): compare the error code, users report RequestEntityTooLargeException"
   },
   {
     "rule": "lambda.invoke.dry-run-is-204",
@@ -71,7 +71,7 @@
     "ran_on": [
       "mockkit-stub"
     ],
-    "note": "mockkit has no Lambda size limit yet: expect a difference in stub mode"
+    "note": "mockkit refuses it from the documented limit (docs/limits.md): compare the error code, users report RequestEntityTooLargeException"
   },
   {
     "rule": "lambda.sqs.batch-item-failures",

@@ -84,50 +84,6 @@
     }
   },
   {
-    "rule": "dynamodb.batch-write.duplicate-key",
-    "target": "mockkit-stub",
-    "observation": "duplicate",
-    "sees": {
-      "outcome": "ok",
-      "status": 200,
-      "keys": [
-        "UnprocessedItems"
-      ]
-    },
-    "differs": "the batch with the same key twice gets the stub's answer; AWS refuses it",
-    "reason": "stub mode checks sizes and counts, not duplicate keys",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
-    "rule": "dynamodb.empty-set.refused",
-    "target": "mockkit-stub",
-    "observation": "empty_ss",
-    "sees": {
-      "outcome": "ok",
-      "status": 200,
-      "keys": []
-    },
-    "differs": "the empty set gets the stub's answer; AWS refuses it",
-    "reason": "stub mode does not check attribute values",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
-    "rule": "dynamodb.item.max-400kb",
-    "target": "mockkit-stub",
-    "observation": "one_over",
-    "sees": {
-      "outcome": "ok",
-      "status": 200,
-      "keys": []
-    },
-    "differs": "an item over 400 KB gets the stub's answer; AWS refuses it",
-    "reason": "the limits layer has no row for the item size",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
     "rule": "dynamodb.region.other-region-client",
     "target": "mockkit-stub",
     "observation": "other_region",
@@ -136,42 +92,6 @@
     },
     "differs": "mockkit fails the test and names the Region; AWS answers ResourceNotFoundException",
     "reason": "by design (a stub with a `region`): the test author hears of it, the code under test does not",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
-    "rule": "events.put-events.malformed-detail",
-    "target": "mockkit-stub",
-    "observation": "failed_entry_count",
-    "sees": 0,
-    "differs": "a stub that says success is believed; AWS fails the entry",
-    "reason": "stub mode does not check that Detail is JSON",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
-    "rule": "events.put-events.malformed-detail",
-    "target": "mockkit-stub",
-    "observation": "error_codes",
-    "sees": [
-      null,
-      null
-    ],
-    "differs": "a stub that says success is believed; AWS answers MalformedDetail",
-    "reason": "stub mode does not check that Detail is JSON",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
-    "rule": "events.put-events.malformed-detail",
-    "target": "mockkit-stub",
-    "observation": "ids_present",
-    "sees": [
-      true,
-      true
-    ],
-    "differs": "a stub that says success is believed; AWS gives the failed entry no id",
-    "reason": "stub mode does not check that Detail is JSON",
     "owner": "@phungmanhcuong",
     "since": "2026-12-22"
   },

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from . import Kit, MockError
+from .limits import mode
 from .spec import env_flag
 from .story import Story
 
@@ -77,6 +78,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "AWS stubs must hold every output member the botocore model calls required; `partial` in a stub lets it out",
         type="bool",
         default=False,
+    )
+    parser.addini(
+        "mockkit_limits",
+        "requests over documented AWS limits (docs/limits.md): true (default) refuses them as AWS does, warn only "
+        "warns, false does nothing; `limits` in a mock file wins",
+        default="true",
     )
     parser.addini(
         "mockkit_auto",
@@ -332,6 +339,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         tls=tls,
         complete_answers=bool(request.config.getini("mockkit_complete_answers")),
         strict_age=request.config.getoption("mockkit_strict_age"),
+        limits=_limits(request.config),
         **server,
     )
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
@@ -357,6 +365,11 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
             request.node.user_properties += [(_NOTE, n) for n in kit.notes()]
             if fill:  # after the end-of-test wait, so a late call from another thread is included
                 _fill(request, kit)
+
+
+def _limits(config: pytest.Config) -> bool | str:
+    text = str(config.getini("mockkit_limits")).strip().lower()
+    return mode({"true": True, "false": False}.get(text, text), "ini mockkit_limits")
 
 
 def own_file(node: Any) -> Path | None:
@@ -660,6 +673,7 @@ class CaseItem(pytest.Item):
         notes = cases.run(
             self.case,
             settle=float(self.config.getini("mockkit_settle")),
+            limits=_limits(self.config),
             complete_answers=bool(self.config.getini("mockkit_complete_answers")),
             strict_age=self.config.getoption("mockkit_strict_age"),
         )

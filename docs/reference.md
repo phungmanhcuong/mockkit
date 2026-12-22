@@ -17,6 +17,7 @@ allowed ones, and a key given twice in one object fails with its place (JSON rea
 | `$schema` | string | For editors, see [editor help](#editor-help) |
 | `env` | object | Environment variables for the test; `{url}`, `{queue.NAME}`, `{topic.NAME}` are filled in ([start and end](auto.md#env)) |
 | `resources` | object | `tables`, `queues`, `topics`, `buckets` made in moto when the test starts ([start and end](auto.md#resources)) |
+| `limits` | bool or `"warn"` | `false`: requests over documented AWS limits are answered; `"warn"`: answered with a warning ([limits](limits.md#switches)) |
 | `expect` | object | `queues`, `tables`, `buckets`, `calls` checked when the test body has passed ([start and end](auto.md#expect)). An empty one is refused: it checks nothing |
 
 ## AWS stubs (`"aws": [...]`)
@@ -172,6 +173,7 @@ fails with the first difference for each candidate stub.
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)` |
 | ini `mockkit_complete_answers` | `true`: every AWS stub must hold the members the botocore model calls required (default `false`: a stub needs only the fields your code reads). `"partial": true` lets one stub out |
+| ini `mockkit_limits` | `true` (default): a request over a documented AWS limit gets AWS's error. `warn`: only a warning. `false`: not checked. A `limits` key in a mock file wins ([limits](limits.md)) |
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
 | `env={"PAY_URL": "{url}"}` on the marker | Environment variables for the test; `{url}` is replaced with the HTTP server's address. The closest marker wins; the old values come back after the test |
 | `tls=True` on the marker (`HttpMock(tls=True)`) | The HTTP server speaks HTTPS with a certificate for `127.0.0.1` and `localhost`, signed by a throwaway CA. `{ca}` in `env=` (or `mockkit.http.ca_cert`) is the CA's PEM file; give it to the client so it checks the certificate ([OpenSearch guide](opensearch.md#https-and-tls)) |
@@ -185,9 +187,9 @@ fails with the first difference for each candidate stub.
 
 | Object | Use |
 |---|---|
-| `AwsMock(entries, record=False)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
+| `AwsMock(entries, record=False, limits=True)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
-| `Kit(*files, base=".", record=False, strict=True, settle=1.0, complete_answers=False, strict_age=False)` | Both, from files; `verify()` with no arguments runs the teardown checks |
+| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=True, complete_answers=False, strict_age=False)` | Both, from files; `verify()` with no arguments runs the teardown checks |
 | `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order. An SDK's own retries are calls too: `.attempt` is 1, 2, 3, …, and `.waited` the seconds the SDK would have slept so far. "Gave up after 3 attempts, about 3 seconds": `kit.calls[-1].attempt == 3 and kit.calls[-1].waited <= 3` |
 | `kit.clock` | The clock of the test: `.now()`, `.advance(minutes=15)`, `.set(datetime)`, `with .frozen(using=None):` for the code under test ([time](flows.md#time)) |
 | `kit.verify(target, *, stub=None, times=None, at_least=None, at_most=None, match=None, plain=False, timeout=None, after=None)` | How often a call happened; no count = exactly once; returns the calls ([Mockito](mockito.md#verify-how-often)) |
