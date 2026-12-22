@@ -18,6 +18,7 @@ cases with one name is an error, never a case that passes without checking."""
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import importlib
 import inspect
@@ -448,7 +449,9 @@ def run(c: Case, settle: float = 0.0) -> None:
         result: Any = None
         args, kwargs = ((c.event, _context(c, fn)), {}) if c.lambda_handler else (tuple(c.args), c.kwargs)
         try:
-            result = fn(c.event, _context(c, fn)) if c.lambda_handler else fn(*c.args, **c.kwargs)
+            result = fn(*args, **kwargs)
+            if inspect.iscoroutine(result) and not c.lambda_handler:  # an `async def`: its result is the output
+                result = asyncio.run(result)
         except MockError:
             raise  # a stub problem is the test's, not the function's outcome
         except Exception as e:

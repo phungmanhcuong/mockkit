@@ -302,6 +302,13 @@ def test_input_and_input_file_together_are_refused(load):
         )
 
 
+def test_an_async_function_is_awaited(load):
+    cases.run(load({"input": [2], "output": {"n": 2}}, "later"))
+    cases.run(load({"input": [-1], "raises": {"type": "ValueError", "match": "negative"}}, "later"))
+    with pytest.raises(CaseFailed, match="output.n: expected 3, got 2"):
+        cases.run(load({"input": [2], "output": {"n": 3}}, "later"))
+
+
 def test_every_json_file_of_the_repository_has_unique_keys():
     from pathlib import Path
 
