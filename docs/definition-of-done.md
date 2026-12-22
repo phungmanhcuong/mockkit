@@ -101,7 +101,7 @@ label and the approval prove nothing.
 ## The owner's steps, once
 
 Nothing here can be done from a pull request. The pull request that adds this page came from the owner's own account.
-Nobody can approve his own pull request, so it is merged with the bypass the owner has today (25 and 26 were merged
+Nobody can approve their own pull request, so it is merged with the bypass the owner has today (25 and 26 were merged
 that way, without a review), and the guard does not run on it: the guard is taken from the default branch. After the merge, in this order; you can merge after each step:
 
 | # | Step | How |
@@ -110,7 +110,7 @@ that way, without a review), and the guard does not run on it: the guard is take
 | 2 | Let the guard run: since 2 December 2026 GitHub [blocks `pull_request_target`](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/) in public repositories without a policy | `gh api repos/phungmanhcuong/mockkit/actions/policies -H "X-GitHub-Api-Version: 2026-03-10" --input .github/actions-policy-dod-guard.json`, or Settings, Actions, Policies |
 | 3 | Make the label | `gh label create dod-change --description "A code owner agreed to change the definition of done"` |
 | 4 | Look at the next pull request into `main`: `proof` and `dod-guard` have reported | the list of checks |
-| 5 | Replace the ruleset. **This takes your bypass away**: you are the only code owner and nobody can approve his own pull request, so one that you open yourself cannot be merged any more. Open yours from the agent's account | `gh api -X PUT repos/phungmanhcuong/mockkit/rulesets/28988002 --input .github/ruleset-main.json`, or [import the file](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/managing-rulesets-for-a-repository) and delete the old ruleset |
+| 5 | Replace the ruleset. **This takes your bypass away**: you are the only code owner and nobody can approve their own pull request, so one that you open yourself cannot be merged any more. Open yours from the agent's account | `gh api -X PUT repos/phungmanhcuong/mockkit/rulesets/28988002 --input .github/ruleset-main.json`, or [import the file](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/managing-rulesets-for-a-repository) and delete the old ruleset |
 | | The way back, when nothing can merge | `gh api -X PUT repos/phungmanhcuong/mockkit/rulesets/28988002 -f enforcement=disabled`, or Settings, Rules, Rulesets: set it to "Disabled" or add yourself to the bypass list |
 | 6 | Optional: allow the scheduled workflows to open pull requests. The same setting lets a workflow approve one; that approval is not a code owner's, so step 5 comes first | Settings, Actions, General: "Allow GitHub Actions to create and approve pull requests" |
 
