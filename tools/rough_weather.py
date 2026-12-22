@@ -13,8 +13,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SEED = 1
 BREAKS = {
-    "examples/flows/test_order_flow.py::test_an_order_is_packed_and_shipped": "a bug in the example, found by "
-    "stale_read: pack_handler reads the order that was just written without ConsistentRead, and finds none",
     "examples/flows/test_order_flow_stubs.py::test_an_order_is_packed_and_shipped": "the stub for the shipping message "
     'has "times": 1; a pack message that comes twice rightly sends it twice, so the test asks for calm weather',
 }
