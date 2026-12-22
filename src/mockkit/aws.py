@@ -39,7 +39,7 @@ from botocore.regions import EndpointResolver
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 
-from . import events, jobs, limits, paste
+from . import events, jobs, limits, paste, weather
 from .calllog import CallLog
 from .clock import Clock
 from .limits import mode as limits_mode
@@ -943,6 +943,7 @@ def _stash(params: dict, context: dict, model: OperationModel | None = None, **_
         context["mockkit_params"] = snapshot(params)
         if model is not None:
             _cap(params, model)
+            weather.prepare(params, context, model)
 
 
 def _cap(params: dict, model: OperationModel) -> None:
@@ -972,6 +973,10 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
 
             moto_backend.attach(client)
         return None
+    again = functools.partial(_respond, model, params, context, client)
+    refused = weather.throttle(model, params, context, client, again)
+    if refused is not None:
+        return refused
     # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
     request = _json_blobs_parsed(model.input_shape, to_json(model.input_shape, context.get("mockkit_params", {})))
     attempts, waited = 1, 0.0
@@ -981,15 +986,7 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
             return None
         if response[0].status_code < 300 or client is None:
             return _attempted(response, attempts)
-        emitted = client.meta.events.emit(
-            f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
-            response=response,
-            endpoint=getattr(client, "_endpoint", None),
-            operation=model,
-            attempts=attempts,
-            caught_exception=None,
-            request_dict=params,
-        )
+        emitted = ask_retry(client, model, response, attempts, params)
         if inspect.isawaitable(emitted):  # aiobotocore: its retry handlers are async, so the loop goes on in one
             again = functools.partial(_answer, active, model, request, context, client)
             return _respond_async(emitted, response, again, client, model, params)
@@ -998,6 +995,19 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
             return _attempted(response, attempts)
         attempts += 1
         waited += float(retry)  # what botocore's endpoint would give to time.sleep
+
+
+def ask_retry(client: Any, model: OperationModel, response: Any, attempts: int, params: dict) -> Any:
+    """botocore's own decision about this answer (awaitable for an async client)."""
+    return client.meta.events.emit(
+        f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
+        response=response,
+        endpoint=getattr(client, "_endpoint", None),
+        operation=model,
+        attempts=attempts,
+        caught_exception=None,
+        request_dict=params,
+    )
 
 
 async def _respond_async(
@@ -1016,15 +1026,7 @@ async def _respond_async(
             return None
         if response[0].status_code < 300:
             return _attempted(response, attempts)
-        emitted = client.meta.events.emit(
-            f"needs-retry.{model.service_model.service_id.hyphenize()}.{model.name}",
-            response=response,
-            endpoint=getattr(client, "_endpoint", None),
-            operation=model,
-            attempts=attempts,
-            caught_exception=None,
-            request_dict=params,
-        )
+        emitted = ask_retry(client, model, response, attempts, params)
 
 
 def _attempted(response: Any, attempts: int) -> Any:
@@ -1120,6 +1122,11 @@ def _answer_one(
                 log.answered(c, "transactions")
             refusal = {"service": service, "operation": op, "_src": "transactions", "error": lost}
             return active[-1]._build(refusal, model, request, _is_async(client))
+    request, ready = weather.debts(model, request, context)
+    if ready is not None:
+        for log, c in logged:
+            log.answered(c, "weather")
+        return ready
     for m in reversed(active):
         if m.record:
             context["mockkit_record"] = m
@@ -1139,7 +1146,7 @@ def _answer_one(
         for log, c in logged:
             log.answered(c, "moto")
         moto_backend.attach(client)
-        return None
+        return weather.from_moto(model, context)
     stub = paste.aws_stub(
         service,
         op,
@@ -1176,6 +1183,7 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
     rec = context.get("mockkit_record")
     if rec is not None:
         rec._keep(http_response, parsed, model, context)
+    weather.after(http_response, parsed, model, context)
     with _STATE["lock"]:
         listeners = [fn for m in _ACTIVE for fn in m.listeners]
         watchers = [fn for m in _ACTIVE for fn in m.watchers]
@@ -1240,6 +1248,7 @@ class AwsMock:
         self.notes: list[str] = []  # doubts about stubs that load all the same, for the end report and `mockkit check`
         self.memory = Memory()
         self.transactions = DataApiTransactions()  # the ids the RDS Data API has given out
+        self.weather = weather.Weather()  # calm; replaced by the Kit's
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures

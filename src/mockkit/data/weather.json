@@ -1,0 +1,213 @@
+{
+ "effects": [
+  {
+   "name": "duplicate",
+   "does": "a handled message is delivered once more",
+   "where": ["sqs", "sns", "events", "s3", "lambda", "schedule", "scheduler"],
+   "finds": "a handler that charges or mails twice",
+   "aws": [
+    {
+     "for": "SQS standard queue",
+     "quote": "more than one copy of a message might be delivered",
+     "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues.html"
+    },
+    {
+     "for": "SNS standard topic",
+     "quote": "occasionally more than one copy of a message is delivered",
+     "source": "https://aws.amazon.com/sns/features/"
+    },
+    {
+     "for": "EventBridge rule, also one with a schedule",
+     "quote": "the same rule can run more than once for a single event or scheduled time",
+     "source": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-troubleshooting.html"
+    },
+    {
+     "for": "EventBridge Scheduler",
+     "quote": "EventBridge Scheduler provides at-least-once event delivery to targets",
+     "source": "https://docs.aws.amazon.com/scheduler/latest/UserGuide/what-is-scheduler.html"
+    },
+    {
+     "for": "asynchronous Lambda, also behind SNS, S3 and EventBridge",
+     "quote": "your function may receive the same event multiple times, even if no error occurs",
+     "source": "https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html"
+    }
+   ]
+  },
+  {
+   "name": "reorder",
+   "does": "two waiting messages change places",
+   "where": ["sqs", "s3"],
+   "finds": "a handler that takes the last message for the latest",
+   "aws": [
+    {
+     "for": "SQS standard queue",
+     "quote": "messages may occasionally arrive out of order",
+     "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues.html"
+    },
+    {
+     "for": "S3 events",
+     "quote": "Event notifications aren't guaranteed to arrive in the same order that the events occurred",
+     "source": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html"
+    }
+   ]
+  },
+  {
+   "name": "stale_read",
+   "does": "the first read after a write answers as before the write",
+   "where": ["dynamodb.GetItem", "dynamodb.Query", "dynamodb.BatchGetItem"],
+   "finds": "code that reads back what it just wrote without ConsistentRead",
+   "aws": [
+    {
+     "for": "a read without ConsistentRead, on a table or an index",
+     "quote": "the responses might not reflect the results of a recently completed write operation",
+     "source": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html"
+    }
+   ]
+  },
+  {
+   "name": "partial_batch",
+   "does": "one entry of a batch is not done, and the answer says so",
+   "where": [
+    "dynamodb.BatchWriteItem", "dynamodb.BatchGetItem", "sqs.SendMessageBatch", "sns.PublishBatch", "events.PutEvents"
+   ],
+   "finds": "code that looks at the status only and does not send the rest again",
+   "aws": [
+    {
+     "for": "BatchWriteItem",
+     "quote": "the failed operations are returned in the UnprocessedItems response parameter",
+     "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html"
+    },
+    {
+     "for": "BatchGetItem",
+     "quote": "If a partial result is returned, the operation returns a value for UnprocessedKeys",
+     "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html"
+    },
+    {
+     "for": "SendMessageBatch",
+     "quote": "you should check for batch errors even when the call returns an HTTP status code of 200",
+     "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessageBatch.html"
+    },
+    {
+     "for": "PublishBatch",
+     "quote": "you should check for batch errors even when the call returns an HTTP status code of 200",
+     "source": "https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html"
+    },
+    {
+     "for": "PutEvents",
+     "quote": "The successfully and unsuccessfully ingested events results",
+     "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html"
+    }
+   ]
+  },
+  {
+   "name": "throttle",
+   "does": "the first try of a call is refused; the SDK tries again",
+   "where": ["*"],
+   "finds": "a client with its retries switched off, and no retry of its own",
+   "aws": [
+    {
+     "for": "any call",
+     "quote": "Throttling errors mean the service actively rejected your request due to rate limits",
+     "source": "https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html"
+    }
+   ]
+  },
+  {
+   "name": "fewer_messages",
+   "does": "a receive that asks for several messages gets one",
+   "where": ["sqs.ReceiveMessage"],
+   "finds": "a worker that takes fewer than ten messages for the end of the queue",
+   "aws": [
+    {
+     "for": "ReceiveMessage",
+     "quote": "fewer messages might be returned",
+     "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html"
+    }
+   ]
+  },
+  {
+   "name": "empty_page",
+   "does": "a page without items comes first, with a LastEvaluatedKey",
+   "where": ["dynamodb.Query", "dynamodb.Scan"],
+   "finds": "a loop that stops at the first empty page",
+   "aws": [
+    {
+     "for": "Query with a filter",
+     "quote": "A Query operation can return an empty result set and a LastEvaluatedKey if all the items read for the page of results are filtered out",
+     "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html"
+    },
+    {
+     "for": "Scan with a filter",
+     "quote": "a scan result can result in no items meeting the criteria",
+     "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Scan.html"
+    }
+   ]
+  }
+ ],
+ "throttled": {
+  "*": {
+   "code": "ThrottlingException",
+   "status": 400,
+   "message": "Your request rate is too high.",
+   "source": "https://docs.aws.amazon.com/kms/latest/APIReference/CommonErrors.html",
+   "note": "the common error; also for an operation whose model does not declare the service's own code below"
+  },
+  "dynamodb": {
+   "code": "ProvisionedThroughputExceededException",
+   "status": 400,
+   "message": "You exceeded your maximum allowed provisioned throughput.",
+   "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Scan.html"
+  },
+  "kinesis": {
+   "code": "ProvisionedThroughputExceededException",
+   "status": 400,
+   "message": "The request rate for the stream is too high, or the requested data is too large for the available throughput.",
+   "source": "https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecord.html"
+  },
+  "lambda": {
+   "code": "TooManyRequestsException",
+   "status": 429,
+   "message": "The request throughput limit was exceeded.",
+   "source": "https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html"
+  },
+  "s3": {
+   "code": "SlowDown",
+   "status": 503,
+   "message": "Please reduce your request rate.",
+   "source": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html"
+  },
+  "sqs": {
+   "code": "RequestThrottled",
+   "status": 403,
+   "message": "The request was denied due to request throttling.",
+   "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html",
+   "note": "the page says status 400; botocore's legacy retry mode, the default, tries this code again only with 403 (botocore/data/_retry.json), and a client with default settings has to survive"
+  },
+  "ec2": {
+   "code": "RequestLimitExceeded",
+   "status": 503,
+   "message": "The maximum request rate permitted by the Amazon EC2 APIs has been exceeded for your account.",
+   "source": "https://docs.aws.amazon.com/ec2/latest/devguide/errors-overview.html",
+   "note": "the status is the one in botocore/data/_retry.json; the page gives none"
+  }
+ },
+ "failed_entry": {
+  "events": {
+   "code": "ThrottlingException",
+   "message": "The request was denied due to request throttling.",
+   "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEventsResultEntry.html"
+  },
+  "sns": {
+   "code": "InternalError",
+   "message": "Indicates an internal service error.",
+   "source": "https://docs.aws.amazon.com/sns/latest/api/API_Publish.html",
+   "unverified": "the page of BatchResultErrorEntry lists no codes; this one is an error of Publish"
+  },
+  "sqs": {
+   "code": "InternalFailure",
+   "message": "The request processing has failed because of an unknown error, exception or failure.",
+   "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/CommonErrors.html",
+   "unverified": "the page of BatchResultErrorEntry lists no codes; this one is a common error of SQS"
+  }
+ }
+}
