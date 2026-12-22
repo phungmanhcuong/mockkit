@@ -203,6 +203,7 @@ fails with the first difference for each candidate stub.
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `kit.deny(action, resource="*", *, lenient=False)` | From now on such a call gets the service's access-denied error ([permissions](permissions.md#deny)) |
+| `kit.as_role()` | `with` block: calls the test makes itself are under `deny` and `policy` too ([whose calls are checked](permissions.md#whose-calls-are-checked)) |
 | `kit.expect_no_stub(target=None, *, any_thread=False)` | `with` block for a test that calls AWS without a stub on purpose; any other such call fails the test at the end. Counts the calls of the thread that entered the block; `target` (`"sqs.SendMessage"`) names the operation; the block fails when there was no such call |
 | `kit.mysql` | The MySQL server: `.committed`, `.rolled_back`, `.failover()`, `.drop_connections()`, `.down()`, `.reader` ([MySQL](mysql.md)) |
 | `kit.invoke(handler, event, *, function_name=None, timeout=3.0)` | Call a Lambda handler as AWS does; an HTTP request gives a checked `Response` ([requests](event-sources.md#a-request-and-its-answer)) |

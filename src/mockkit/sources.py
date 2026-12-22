@@ -519,7 +519,7 @@ def invoke(
     c = Consumer("invoke", "", handler, timeout=timeout, function_name=function_name or _name(handler))
     region, started = event_region(event), kit.clock.now()
     context = LambdaContext(c, region, next(_REQUESTS), kit.clock, started)
-    with lambda_env(context, region):
+    with kit.as_role(), lambda_env(context, region):
         value = handler(jsonlib.loads(jsonlib.dumps(event)), context)
     if inspect.iscoroutine(value):
         value.close()

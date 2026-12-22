@@ -524,8 +524,9 @@ class Story:
         stack = self._stack.__dict__.setdefault("steps", [])
         outer, self._outer = self._outer, self._outer or step
         stack.append(step)
-        try:
-            yield
+        try:  # a When is the code under test, also a handler written in the test file
+            with self.kit.aws.access.as_role() if step.keyword == "When" else nullcontext():
+                yield
         finally:
             stack.pop()
             self._outer = outer
