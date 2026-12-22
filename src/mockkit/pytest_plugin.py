@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from . import Kit, MockError
+from .limits import mode
 from .spec import env_flag
 from .story import Story
 
@@ -54,6 +55,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "`story` and HTTP stubs still work",
         type="bool",
         default=True,
+    )
+    parser.addini(
+        "mockkit_limits",
+        "requests over documented AWS limits (docs/limits.md): true (default) refuses them as AWS does, warn only "
+        "warns, false does nothing; `limits` in a mock file wins",
+        default="true",
     )
     parser.addini(
         "mockkit_auto",
@@ -302,6 +309,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         apply_env=False,  # through monkeypatch below
         aws=aws,
         tls=tls,
+        limits=_limits(request.config),
     )
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)
@@ -325,6 +333,11 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
             del request.node.stash[_KIT]  # a rerun of the test must not see this kit
             if fill:  # after the end-of-test wait, so a late call from another thread is included
                 _fill(request, kit)
+
+
+def _limits(config: pytest.Config) -> bool | str:
+    text = str(config.getini("mockkit_limits")).strip().lower()
+    return mode({"true": True, "false": False}.get(text, text), "ini mockkit_limits")
 
 
 def own_file(node: Any) -> Path | None:
@@ -616,7 +629,7 @@ class CaseItem(pytest.Item):
     def runtest(self) -> None:
         from . import cases
 
-        cases.run(self.case, settle=float(self.config.getini("mockkit_settle")))
+        cases.run(self.case, settle=float(self.config.getini("mockkit_settle")), limits=_limits(self.config))
 
     def reportinfo(self) -> tuple[Path, int, str]:
         return self.path, 0, f"case: {self.case.name}"

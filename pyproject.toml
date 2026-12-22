@@ -84,5 +84,5 @@ warn_return_any = false
 [tool.mutmut]
 # Mutation testing on a schedule, not on every push (roadmap 3.3): `uv run --with mutmut mutmut run`.
 source_paths = ["src/mockkit/limits.py"]
-pytest_add_cli_args_test_selection = ["tests/test_limits.py"]
+pytest_add_cli_args_test_selection = ["tests/test_limits.py", "tests/test_limits_rules.py"]
 also_copy = ["src", "tests", "conformance"]

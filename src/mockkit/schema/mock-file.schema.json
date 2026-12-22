@@ -13,6 +13,10 @@
     "openapi": {
       "type": "string"
     },
+    "limits": {
+      "description": "Requests over documented AWS limits: true refuses them as AWS does (default), \"warn\" only warns, false does nothing. Wins over Kit(limits=...) and ini mockkit_limits.",
+      "enum": [true, false, "warn"]
+    },
     "recorded": {
       "description": "Written by --mockkit-record: when, with which botocore and mockkit, and in which Regions.",
       "type": "object",

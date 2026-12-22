@@ -66,6 +66,7 @@ TOP_KEYS = {
     "resources",
     "expect",
     "recorded",
+    "limits",
 }
 
 
@@ -114,6 +115,10 @@ def prepare_doc(doc: Any, name: str, base: Path) -> dict:
                 prepare_stub(entry, f"{name}#mysql[{i}]")
             else:
                 prepare(entry, section, f"{name}#{section}[{i}]", base)
+    if "limits" in doc:
+        from .limits import mode
+
+        mode(doc["limits"], name)
     if "mysql_server" in doc:
         from .mysql import check_server
 

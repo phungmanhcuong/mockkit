@@ -17,6 +17,7 @@ import io
 import json
 import re
 import threading
+import warnings
 import weakref
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -38,6 +39,7 @@ from botocore.utils import parse_timestamp
 from . import events, limits, paste
 from .calllog import CallLog
 from .clock import Clock
+from .limits import mode as limits_mode
 from .memory import Memory, Unset, jsonable, refers
 from .spec import MockError, available, matches, pairing, prepare, read_json, unused
 
@@ -669,9 +671,23 @@ def _attach(client: BaseClient) -> None:
         _STATE["clients"].add(client)
 
 
-def _stash(params: dict, context: dict, **_: Any) -> None:
+def _stash(params: dict, context: dict, model: OperationModel | None = None, **_: Any) -> None:
     if _ACTIVE:  # handlers stay attached after a mock ends; they do nothing then
         context["mockkit_params"] = snapshot(params)
+        if model is not None:
+            _cap(params, model)
+
+
+def _cap(params: dict, model: OperationModel) -> None:
+    """MaxKeys=5000 is no error on AWS, the page just holds 1,000 keys. moto would return all of them, so it gets the
+    number AWS uses; the call list keeps what the code sent."""
+    service = model.service_model.service_name
+    with _STATE["lock"]:
+        active = list(_ACTIVE)
+    if all(m.limits and not m.record for m in active) and any(service in m.moto for m in active):
+        for name, most in limits.caps(service, model.name).items():
+            if isinstance(params.get(name), int) and params[name] > most:
+                params[name] = most
 
 
 def _respond(model: OperationModel, params: dict, context: dict, client: BaseClient | None = None, **_: Any) -> Any:
@@ -769,18 +785,32 @@ def _answer_one(
 ) -> Any:
     service, op = model.service_model.service_name, model.name
     near: list[str] = []
+    failed: list[dict] = []  # batch entries AWS refuses one by one, in the answer of a call that succeeds
     if not any(m.record for m in active) and all(m.limits for m in active):
-        over = limits.check(service, op, request)  # before any stub or moto: AWS refuses these whatever else is true
+        # before any stub or moto: AWS refuses these whatever else is true. The typed request: bytes count as bytes
+        sent, on_moto = context.get("mockkit_params", {}), any(service in m.moto for m in active)
+        over = limits.check(service, op, sent, _own_limit if on_moto else None)
+        failed = limits.failed_entries(service, op, sent)
+        if any(m.limits == "warn" for m in active):
+            notes = ([over["hint"]] if over else []) + [f"entry {f['Id']}: {f['Message']}" for f in failed]
+            for note in notes:
+                warnings.warn(f"{service}.{op}: {note}", stacklevel=2)
+            over, failed = None, []
         if over:
             for log, c in logged:
                 log.answered(c, "limits")
+            for m in active:
+                m.refused.append(f"{service}.{op} got {over['code']} from mockkit: {over['hint']}")
             refusal = {
                 "service": service,
                 "operation": op,
                 "_src": "limits",
                 "error": {k: over[k] for k in ("code", "message", "status")},
             }
-            return active[-1]._build(refusal, model, request, _is_async(client))
+            response, parsed = active[-1]._build(refusal, model, request, _is_async(client))
+            # AWS's text stays AWS's text: code may compare it. Why mockkit says so is here and in the test report
+            parsed["ResponseMetadata"]["HTTPHeaders"]["x-mockkit-limit"] = over["hint"]
+            return response, parsed
     for m in reversed(active):
         if m.record:
             context["mockkit_record"] = m
@@ -789,7 +819,10 @@ def _answer_one(
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
-            return m._build(hit, model, request, _is_async(client))
+            answer = m._build(hit, model, request, _is_async(client))
+            if failed and "Error" not in answer[1]:
+                _fail_entries(answer[1], failed)
+            return answer
     if any(service in m.moto for m in active):
         from . import moto_backend
 
@@ -821,6 +854,21 @@ def _answer_one(
     )
     _keep_error(active, f"{service}.{op}", "no stub", text)
     raise MockError(text)
+
+
+def _own_limit(arn: str) -> int | None:
+    from . import moto_backend
+
+    return moto_backend.max_message_size(arn)
+
+
+def _fail_entries(parsed: dict, failed: list[dict]) -> None:
+    """A stub's batch answer with the entries AWS would refuse moved from `Successful` to `Failed`."""
+    ids = {f["Id"] for f in failed}
+    for part in ("Successful", "Failed"):
+        if part in parsed:
+            parsed[part] = [x for x in parsed[part] if x.get("Id") not in ids]
+    parsed["Failed"] = [*parsed.get("Failed", []), *failed]
 
 
 def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> None:
@@ -867,13 +915,15 @@ class AwsMock:
 
     max_calls = 1000
 
-    def __init__(self, entries: list[dict] | None = None, record: bool = False, limits: bool = True):
+    def __init__(self, entries: list[dict] | None = None, record: bool = False, limits: bool | str = True):
         self.entries: list[dict] = []
         self.record = record
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
         self.clock = Clock()  # replaced by the Kit's own: event times and delays read it
-        self.limits: bool = limits  # refuse requests over the documented AWS limits (mockkit.limits)
+        # refuse requests over the documented AWS limits (mockkit.limits); "warn": say so and answer all the same
+        self.limits: bool | str = limits_mode(limits, "AwsMock")
+        self.refused: list[str] = []  # what the limits refused, for the test report
         self.regions: set[str] = set()  # Regions the recorded calls went to, for the recording header
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
         self.memory = Memory()

@@ -21,7 +21,33 @@ def start(services: tuple[str, ...]) -> Any:
         raise MockError(f"moto={list(services)}: moto is not installed; install mockkit[moto]") from None
     m = mock_aws()
     m.start()
+    if "sns" in services:  # moto refuses 256 KiB whatever the topic says; mockkit.limits knows the topic's own limit
+        import moto.sns.models as sns
+
+        return _Raised(m, sns)
     return m
+
+
+class _Raised:
+    """moto running with SNS messages up to the most AWS takes (1 MiB)."""
+
+    def __init__(self, moto: Any, sns: Any) -> None:
+        self._moto, self._sns, self._before = moto, sns, sns.MAXIMUM_MESSAGE_LENGTH
+        sns.MAXIMUM_MESSAGE_LENGTH = 1_048_576  # https://docs.aws.amazon.com/sns/latest/api/API_SetTopicAttributes.html
+
+    def stop(self) -> None:
+        self._sns.MAXIMUM_MESSAGE_LENGTH = self._before
+        self._moto.stop()
+
+
+def max_message_size(arn: str) -> int | None:
+    """`MaximumMessageSize` of a topic moto holds; None when the topic does not set it."""
+    from moto.sns.models import sns_backends
+
+    parts = arn.split(":")
+    topics = sns_backends[parts[4]][parts[3]].topics if len(parts) == 6 else {}
+    size = getattr(topics.get(arn), "maximum_message_size", None)
+    return int(size) if size else None
 
 
 _HOOKED: weakref.WeakSet[Any] = weakref.WeakSet()

@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import boto3
+import limit_calls
 import pytest
 from botocore.exceptions import ClientError
 
@@ -78,6 +79,8 @@ CALLS = {
         ),
     ),
 }
+
+CALLS.update(limit_calls.CALLS)
 
 
 def stub_for(service, op):

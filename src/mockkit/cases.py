@@ -360,12 +360,12 @@ def _error_matches(e: BaseException, want: dict[str, str]) -> str | None:
     return None
 
 
-def run(c: Case, settle: float = 0.0) -> None:
+def run(c: Case, settle: float = 0.0, limits: bool | str = True) -> None:
     """Run one case: mocks on, call, compare. Raises CaseFailed (or MockError for a mock problem) when it fails."""
     from . import Kit
 
     files = [c.mocks] if c.mocks else []
-    kit = Kit(*files, base=c.file.parent, settle=settle)
+    kit = Kit(*files, base=c.file.parent, settle=settle, limits=limits)
     problem: str | None = None
     with _fake_aws_env(), _on_path(c.paths), kit:
         fn = _resolve(c.target)

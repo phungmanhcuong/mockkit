@@ -35,7 +35,7 @@ class Kit:
         apply_env: bool = True,
         aws: bool = True,
         tls: bool = False,
-        limits: bool = True,
+        limits: bool | str = True,
         require_sigv4: str | None = None,
         sigv4_credentials: tuple[str, str] | None = None,
     ):
@@ -69,6 +69,7 @@ class Kit:
         self._env, self._apply_env = dict(env or {}), apply_env  # the pytest plugin sets env through monkeypatch
         self._env_before: dict[str, str | None] = {}
         self._entered = self._settled = False
+        self._file_limits = False  # a file set `limits`: the first one (the test's own) wins over later files
         for f in files:
             self.load(f)
 
@@ -122,6 +123,8 @@ class Kit:
         try:
             self._add_checked(doc, folder)
             self.scene.add(doc, name, folder)  # last: it only changes the scene when everything in it is valid
+            if "limits" in doc and not self._file_limits:
+                self.aws.limits, self._file_limits = doc["limits"], True
             return doc
         except BaseException:  # a file that fails to load leaves nothing behind
             del self.aws.entries[n_aws:]
@@ -791,6 +794,7 @@ class Kit:
                 lines.append(f"{said} (in thread {name})")
                 if kind == "no stub":  # why each stub for this operation said no
                     lines += _stub_reasons(text)
+        lines += dict.fromkeys(self.aws.refused)
         lines += [self._mysql_problem(r) for r in self.mysql.unmatched]
         lines += self._url_hint()
         handler = self.http._errors + self.http._server_errors()
@@ -864,8 +868,8 @@ class Kit:
         problems += [f"request {v}" for v in self.http.contract_violations]
         problems += [self._mysql_problem(r) for r in self.mysql.unmatched]
         problems += [f"MySQL stub handler failed: {err!r}" for err in self.mysql.errors]
-        if problems:
-            raise MockError("\n".join(problems))
+        if problems:  # code that caught the refusal went on without the call the unused stub waits for
+            raise MockError("\n".join([*problems, *dict.fromkeys(self.aws.refused)]))
 
 
 class _ExpectNoStub:
