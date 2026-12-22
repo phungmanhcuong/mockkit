@@ -48,6 +48,7 @@ def test_the_twin_follows_include_result_metadata(data):
     with kit_with(ITEMS):
         on = data.execute_statement(sql=ITEMS["sql"], includeResultMetadata=True, **ARNS)
         off = data.execute_statement(sql=ITEMS["sql"], includeResultMetadata=False, **ARNS)
+        assert data.execute_statement(sql=ITEMS["sql"], **ARNS) == {**off, "ResponseMetadata": off["ResponseMetadata"]}
     assert [c["name"] for c in on["columnMetadata"]] == ["id", "name"]
     assert "columnMetadata" not in off and off["records"] == on["records"]
 

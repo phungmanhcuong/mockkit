@@ -500,7 +500,7 @@ def _twin_answer(answer: Callable[[bool], dict], size: int) -> Callable[[dict, d
             text = f"The size was too large. (mockkit: {size} bytes; the Data API returns at most 1 MiB)"
             return {"error": data_api_error("UnsupportedResultException", text)}
         body = answer(request.get("formatRecordsAs") == "JSON")
-        if request.get("includeResultMetadata") is False:
+        if request.get("includeResultMetadata") is not True:
             body.pop("columnMetadata", None)
         return {"response": body}
 

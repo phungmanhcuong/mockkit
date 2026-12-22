@@ -193,7 +193,7 @@ The Data API takes the same statement:
 }
 ```
 
-`rds-data` `ExecuteStatement` for that SQL with the parameter `id = 1` answers `columnMetadata` and `records`
+`rds-data` `ExecuteStatement` for that SQL with the parameter `id = 1` answers `records` (and `columnMetadata` when asked)
 (`longValue`, `stringValue`, `isNull`, ...); an `error` becomes `BadRequestException`; `last_insert_id` becomes
 `generatedFields`. A stub that either path used counts as used. For the rest (`BatchExecuteStatement`, transactions,
 other errors) use `rds.stub("rds-data", ...)` with `rds.execute_statement`, `rds.batch_execute`,
@@ -202,7 +202,7 @@ other errors) use `rds.stub("rds-data", ...)` with `rds.execute_statement`, `rds
 | Data API rule | What mockkit does |
 |---|---|
 | `formatRecordsAs: JSON` | the twin answers `formattedRecords`, without `records` and `columnMetadata` |
-| `includeResultMetadata: false` | no `columnMetadata`. AWS leaves it out too when the request does not ask for it; mockkit still sends it then, so ask for it in your code |
+| `includeResultMetadata` | `columnMetadata` is in the answer only when the request says `true` |
 | [1 MiB of result](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/data-api.limitations.html) | the twin answers `UnsupportedResultException`, counted on the rows |
 | `transactionId` | an id that was committed, rolled back or never begun gets `TransactionNotFoundException` (404). "Never begun" is checked when the test has a `BeginTransaction` stub. Off with `limits=False` |
 | A paused Aurora Serverless database | `rds.paused_then_available(stub, pauses=1)`: `DatabaseResumingException`, then the stub. botocore does not retry it |
