@@ -27,13 +27,13 @@
           "event": {"description": "Lambda cases: the event"},
           "event_file": {"type": "string"},
           "context": {"type": "object", "description": "Lambda cases: context fields (function_name, timeout, ...)"},
-          "output": {"description": "The expected return value; operators $regex, $json, $unordered, {\"$exists\": false} work anywhere"},
+          "output": {"description": "The expected return value, exact also inside $json and $unordered (partial relaxes it); operators $regex, $json, $unordered, {\"$exists\": false} work anywhere"},
           "output_file": {"type": "string"},
           "raises": {
             "type": "object",
             "required": ["type"],
             "additionalProperties": false,
-            "properties": {"type": {"type": "string"}, "match": {"type": "string", "description": "A regular expression searched in the error message"}}
+            "properties": {"type": {"type": "string", "description": "The class name of the error or of a parent class; with dots the module too (botocore.exceptions.ClientError)"}, "match": {"type": "string", "minLength": 1, "description": "A regular expression searched in the error message"}}
           },
           "partial": {"type": "boolean", "description": "Extra keys in the returned objects are fine"},
           "mocks": {"type": "string", "description": "A mock file (aws, http, env, resources, expect), relative to this file"}

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import inspect
 import json
 import os
 import re
@@ -51,7 +52,8 @@ CASE_KEYS = {
     "mocks",
 }
 TARGET = re.compile(r"^[A-Za-z_][\w.]*:[A-Za-z_][\w.]*$")
-OPERATOR_ONLY = ({"$regex"}, {"$json"}, {"$unordered"}, {"$either"})
+OPERATOR_ONLY = ({"$regex"}, {"$json"}, {"$unordered"})
+ANY_ERROR = ("Exception", "BaseException", "object")
 
 
 @dataclass
@@ -203,6 +205,13 @@ def _case(raw: dict, doc: dict, path: Path, name: str, here: str, paths: list[Pa
                 re.compile(r["match"])
             except (re.error, TypeError):
                 raise MockError(f"{here}: raises.match is not a regular expression: {r['match']!r}") from None
+            if not r["match"]:
+                raise MockError(f"{here}: an empty `match` in `raises` fits any message; say what it must hold")
+        if r["type"].removeprefix("builtins.") in ANY_ERROR and re.search(r.get("match", ""), "") is not None:
+            raise MockError(
+                f"{here}: `raises` with the type {r['type']} passes for any error, also a bug in the function; name "
+                f"the error's own type, or add a `match` its message must hold"
+            )
         c.raises = r
     if c.has_output:
         check_operators(c.output, f"{here}: output")
@@ -385,14 +394,45 @@ def _context(c: Case, fn: Any) -> Any:
     return ctx
 
 
+def _is_type(k: type, want: str) -> bool:
+    """`KeyError` is a class name; `botocore.exceptions.ClientError` names the module too: where the class is defined,
+    or a module that also offers it (`requests.HTTPError`)."""
+    if "." not in want:
+        return k.__name__ == want
+    module, _, name = want.rpartition(".")
+    return want in (f"{k.__module__}.{k.__qualname__}", k.__qualname__) or (
+        getattr(sys.modules.get(module), name, None) is k
+    )
+
+
 def _error_matches(e: BaseException, want: dict[str, str]) -> str | None:
-    names = [k.__name__ for k in type(e).__mro__]
-    wanted = want["type"].rsplit(".", 1)[-1]
-    if wanted not in names:
-        return f"raised {type(e).__name__}: {e}; expected {want['type']}"
+    if not any(_is_type(k, want["type"]) for k in type(e).__mro__):
+        name = f"{type(e).__module__}.{type(e).__qualname__}".removeprefix("builtins.")
+        return f"raised {name}: {e}; expected {want['type']}"
     if "match" in want and re.search(want["match"], str(e)) is None:
         return f"raised {type(e).__name__} with the message {str(e)!r}, which does not match {want['match']!r}"
     return None
+
+
+def _not_called(c: Case, fn: Any, args: tuple, kwargs: dict[str, Any], e: TypeError) -> str | None:
+    """A TypeError because the case's input does not fit the function's parameters (a misspelled key): the function
+    never ran, so this is a mistake in the case and never the error it expects."""
+    try:
+        signature = inspect.signature(fn)
+    except (TypeError, ValueError):  # some built-in functions do not tell
+        return None
+    try:
+        signature.bind(*args, **kwargs)
+        return None
+    except TypeError:
+        pass
+    code, tb = getattr(inspect.unwrap(fn), "__code__", None), e.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code is code:  # it did run: a decorator gives it an argument the case does not
+            return None
+        tb = tb.tb_next
+    note = " (a Lambda handler is called with (event, context))" if c.lambda_handler else ""
+    return f"the input does not fit {c.target}{signature}: {e}{note}"
 
 
 def run(c: Case, settle: float = 0.0) -> None:
@@ -413,7 +453,8 @@ def run(c: Case, settle: float = 0.0) -> None:
             raise  # a stub problem is the test's, not the function's outcome
         except Exception as e:
             raised = e
-        problem = _judge(c, result, raised)
+        problem = _not_called(c, fn, args, kwargs, raised) if isinstance(raised, TypeError) else None
+        problem = problem or _judge(c, result, raised)
     if problem:
         raise CaseFailed(f"{c.file.name}: case {c.name!r}\n  input: {_short(c.shown_input)}\n  {problem}")
 

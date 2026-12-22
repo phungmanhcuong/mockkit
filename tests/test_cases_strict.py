@@ -159,6 +159,83 @@ def test_a_regex_searches_anywhere_and_dollar_allows_a_last_newline():
 # -- raises --------------------
 
 
+@pytest.mark.parametrize("kind", ["Exception", "BaseException", "object", "builtins.Exception"])
+def test_a_raises_that_any_error_satisfies_is_refused_unless_match_says_more(load, kind):
+    for more in ({}, {"match": ".*"}):
+        with pytest.raises(MockError, match="passes for any error"):
+            load({"raises": {"type": kind, **more}}, "fail")
+    cases.run(load({"input": ["value", "no stock"], "raises": {"type": kind, "match": "no stock"}}, "fail"))
+
+
+def test_an_empty_raises_match_is_refused(load):
+    with pytest.raises(MockError, match="empty `match`"):
+        load({"raises": {"type": "KeyError", "match": ""}}, "fail")
+
+
+@pytest.mark.parametrize(
+    "kind, ok",
+    [
+        ("ValueError", True),  # a parent class, by name
+        ("builtins.ValueError", True),
+        ("Refused", True),
+        ("strict_svc.Refused", True),
+        ("botocore.ValueError", False),
+        ("strict_svc.ValueError", False),
+        ("other.Refused", False),
+        ("KeyError", False),
+    ],
+)
+def test_a_dotted_type_names_the_module_too(load, kind, ok):
+    c = load({"input": ["mine", "x"], "raises": {"type": kind}}, "fail")
+    if ok:
+        cases.run(c)
+    else:
+        with pytest.raises(CaseFailed, match=rf"raised strict_svc\.Refused: x; expected {kind}"):
+            cases.run(c)
+
+
+def test_a_nested_class_and_a_name_re_exported_by_a_package_match(load):
+    cases.run(load({"raises": {"type": "strict_svc.Outer.Refused"}}, "Outer.fail"))
+    with pytest.raises(CaseFailed):
+        cases.run(load({"raises": {"type": "strict_svc.Refused"}}, "Outer.fail"))
+    import requests
+
+    assert requests.HTTPError.__module__ == "requests.exceptions"
+    assert cases._error_matches(requests.HTTPError("x"), {"type": "requests.HTTPError"}) is None
+
+
+def test_an_aws_error_is_checked_by_its_class_or_by_the_code_in_its_message(load):
+    code = "ConditionalCheckFailedException"
+    stub = {"service": "dynamodb", "operation": "PutItem", "error": {"code": code, "message": "no"}}
+    mock = {"m.json": {"aws": [stub]}}
+    for want in (
+        {"type": "botocore.exceptions.ClientError", "match": rf"\({code}\)"},
+        {"type": "ClientError", "match": rf"\({code}\)"},
+        {"type": code},
+    ):
+        cases.run(load({"raises": want, "mocks": "m.json"}, "put", mock))
+    with pytest.raises(CaseFailed, match="does not match"):
+        cases.run(
+            load({"raises": {"type": "ClientError", "match": r"\(ThrottlingException\)"}, "mocks": "m.json"}, "put")
+        )
+
+
+@pytest.mark.parametrize("raises", [{"type": "TypeError"}, {"type": "Exception", "match": "argument"}])
+def test_an_input_that_does_not_fit_the_function_is_an_input_error(load, raises):
+    for expected in ({"raises": raises}, {"output": 1}):
+        with pytest.raises(CaseFailed, match=r"the input does not fit strict_svc:need\(order\).*ordre"):
+            cases.run(load({"input": {"ordre": 1}, **expected}, "need"))
+    with pytest.raises(CaseFailed, match=r"does not fit strict_svc:injected"):  # also behind a decorator
+        cases.run(load({"input": [], "raises": raises}, "injected"))
+    with pytest.raises(CaseFailed, match=r"does not fit.*called with \(event, context\)"):
+        cases.run(load({"lambda": "strict_svc:handler_without_context", "raises": raises}))
+
+
+def test_a_type_error_from_inside_the_function_is_still_its_outcome(load):
+    cases.run(load({"input": [1], "raises": {"type": "TypeError", "match": "ordre"}}, "inner"))
+    cases.run(load({"input": [1], "raises": {"type": "TypeError", "match": "must be a number"}}, "injected"))
+
+
 # -- checks that check nothing, and keys given twice --------------------
 
 
