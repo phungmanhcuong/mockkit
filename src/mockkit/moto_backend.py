@@ -4,6 +4,7 @@ Stubs still come first (a throttle, an error), and every other service stays str
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import weakref
@@ -215,7 +216,10 @@ def _has_queue(sqs: Any, name: str) -> bool:
     return True
 
 
-def _queue_arn(sqs: Any, name: str) -> str:
+def queue_arn(name: str, region: str | None) -> str:
+    import boto3
+
+    sqs = boto3.client("sqs", region_name=region)
     if not _has_queue(sqs, name):
         raise MockError(f"no queue {name!r} in {sqs.meta.region_name}: make it first, with mockkit.queue({name!r})")
     with setup():
@@ -231,24 +235,29 @@ def redrive(name: str, dead_letter: str, max_receive_count: int, region: str | N
     if max_receive_count < 1:
         raise ValueError(f"queue {name!r}: max_receive_count must be at least 1, not {max_receive_count}")
     sqs = boto3.client("sqs", region_name=region)
-    policy = {"deadLetterTargetArn": _queue_arn(sqs, dead_letter), "maxReceiveCount": max_receive_count}
+    policy = {"deadLetterTargetArn": queue_arn(dead_letter, region), "maxReceiveCount": max_receive_count}
     with setup():
         url = sqs.get_queue_url(QueueName=name)["QueueUrl"]
         sqs.set_queue_attributes(QueueUrl=url, Attributes={"RedrivePolicy": json.dumps(policy)})
 
 
+def _account() -> str:
+    """The account moto works in now (see access.at)."""
+    return os.environ.get("MOTO_ACCOUNT_ID", ACCOUNT)
+
+
 def _target_arn(to: str, region: str, kinds: tuple[str, ...]) -> tuple[str, str]:
     """Where a subscription, rule or notification sends, written as a source of `story.on`: "pack" or "sqs:pack",
-    "lambda:mailer", "sns:orders". Returns the service and the ARN. A function need not exist."""
-    import boto3
-
+    "lambda:mailer", "sns:orders", or an ARN. Returns the service and the ARN. A function need not exist."""
+    if to.startswith("arn:") and to.split(":")[2] in kinds:
+        return to.split(":")[2], to
     kind, _, name = to.rpartition(":")
     kind = kind or "sqs"
     if kind not in kinds or not name:
         raise MockError(f"{to!r}: use a queue name, or one of {', '.join(f'{k}:name' for k in kinds)}")
     if kind == "sqs":
-        return kind, _queue_arn(boto3.client("sqs", region_name=region), name)
-    return kind, f"arn:aws:{kind}:{region}:{ACCOUNT}:{'function:' if kind == 'lambda' else ''}{name}"
+        return kind, queue_arn(name, region)
+    return kind, f"arn:aws:{kind}:{region}:{_account()}:{'function:' if kind == 'lambda' else ''}{name}"
 
 
 def subscription(
@@ -268,7 +277,7 @@ def subscription(
     attributes = {} if filter_policy is None else {"FilterPolicyScope": scopes[filter_scope]}
     attributes |= {} if filter_policy is None else {"FilterPolicy": json.dumps(filter_policy)}
     attributes |= {"RawMessageDelivery": "true"} if raw else {}
-    topic_arn = topic if topic.startswith("arn:") else f"arn:aws:sns:{place}:{ACCOUNT}:{topic}"
+    topic_arn = topic if topic.startswith("arn:") else f"arn:aws:sns:{place}:{_account()}:{topic}"
     with setup():
         try:
             made: str = sns.subscribe(TopicArn=topic_arn, Protocol=kind, Endpoint=arn, Attributes=attributes)[

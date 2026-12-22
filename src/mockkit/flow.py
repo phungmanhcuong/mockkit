@@ -48,6 +48,7 @@ class Consumer:
     wall_timeout: bool = False  # the test gave `timeout`: real seconds count too, not only those of the clock
     function_name: str = ""
     named: bool = False  # the test gave `function_name`; else it is the handler's own name
+    queue_arn: str | None = None  # the one queue it is for; None: the only queue of that name
     events: tuple[str, ...] = ()  # S3: the event types it is for, "ObjectCreated:*"; empty: all
     runtime: bool = False  # the handler gets a context object and Lambda's environment
     retries: int = 0  # asynchronous sources: extra tries for a failing function (AWS makes up to 2)
@@ -61,6 +62,8 @@ class Consumer:
     def wants(self, m: Message) -> bool:
         """By its source, and for S3 by the type of the event."""
         if not listens(self.source, m.source):
+            return False
+        if self.queue_arn is not None and m.record.get("eventSourceARN") != self.queue_arn:
             return False
         return not self.events or any(fnmatchcase(m.event["Records"][0]["eventName"], e) for e in self.events)
 

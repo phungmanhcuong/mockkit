@@ -37,6 +37,7 @@ class Message:
     request: int = 0  # its request number, the same for every try
     backoff: bool = False  # the handler called ChangeMessageVisibility: `visible_at` is its choice
     queued: bool = False  # moto's queue holds it (router.py)
+    held: Any = None  # moto's own object, kept for a second delivery after the first one deleted it
     moto: bool = False  # moto answered the call that sent it, so what moto delivered counts and not this message
 
     @property
@@ -317,6 +318,13 @@ def sent(service: str, operation: str, p: dict, answer: dict, region: str, clock
 
         return sources.stream_messages(service, operation, p, answer, region, clock)
     return []
+
+
+def queue_source(source: str) -> tuple[str, str | None]:
+    """ "pack" -> ("sqs:pack", None); the ARN of a queue -> its source and the ARN; another source as it is."""
+    if source.startswith("arn:") and source.split(":")[2] == "sqs":
+        return f"sqs:{source.rsplit(':', 1)[-1]}", source
+    return (source if ":" in source else f"sqs:{source}"), None
 
 
 def listens(wanted: str, source: str) -> bool:

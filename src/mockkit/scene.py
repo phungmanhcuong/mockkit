@@ -357,17 +357,60 @@ class Scene:
             import boto3
 
             for b, objects in self.buckets.items():
-                kit.bucket(b)
+                kit.bucket(b, self._home(b))
                 with moto_backend.setup():
                     s3 = boto3.client("s3")
                     for key, body in objects.items():
                         s3.put_object(Bucket=b, Key=key, Body=body)
-        for s in self.subscriptions:
-            kit.subscription(**s)
-        for n, r in self.rules.items():
-            kit.rule(n, **r)
+        for s in self.subscriptions:  # in the Region and account of the topic
+            topic = s["topic"]
+            with access.at(self.places, f"topics.{topic}") as region:
+                named = self.names.get(f"topic.{topic}", topic)
+                kit.subscription(**{**s, "topic": named, "to": self._arn(s["to"])}, region=region)
+        for n, r in self.rules.items():  # in those of its queues
+            to = [self._arn(t) for t in ([r["to"]] if isinstance(r["to"], str) else r["to"])]
+            with access.at(self.places, self._shared(f"rule {n!r}", r["to"])) as region:
+                kit.rule(n, **{**r, "to": to}, region=region)
         for one in self.notifications:  # after the first objects: they were there before the test
-            kit.notification(**one)
+            kit.notification(**{**one, "to": self._arn(one["to"])}, region=self._home(one["bucket"]))
+
+    def _arn(self, to: str) -> str:
+        """The target of a connection: the ARN of a declared queue or topic, else as it was written."""
+        from . import moto_backend
+
+        kind, _, name = to.rpartition(":")
+        if kind == "sns":
+            return self.names.get(f"topic.{name}", to)
+        if kind in ("", "sqs") and name in self.queues:
+            with access.at(self.places, f"queues.{name}") as region:
+                return moto_backend.queue_arn(name, region)
+        return to
+
+    def _shared(self, what: str, to: str | list[str]) -> str:
+        """Which declared target has the place of all of them, as a key of `places`. moto delivers the events of a rule
+        and the notifications of a bucket only there."""
+        found = {}
+        for t in [to] if isinstance(to, str) else to:
+            kind, _, name = t.rpartition(":")
+            part = {"": "queues", "sqs": "queues", "sns": "topics"}.get(kind)
+            if part and name in getattr(self, part):
+                region, account = self.places.get(f"{part}.{name}", (None, None))
+                found[region or self._region, account] = f"{part}.{name}"
+        if len(found) > 1:
+            raise MockError(f"{what}: its targets {', '.join(found.values())} are not in one Region and account")
+        return next(iter(found.values()), "")
+
+    def _home(self, bucket: str) -> str | None:
+        """The Region of a bucket: the one its notifications go to. "The Amazon SQS queue must be in the same AWS Region
+        as your Amazon S3 bucket"
+        (https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)."""
+        to = [n["to"] for n in self.notifications if n["bucket"] == bucket]
+        region, account = self.places.get(self._shared(f"notifications of the bucket {bucket!r}", to), (None, None))
+        if account:
+            raise MockError(
+                f"notifications of the bucket {bucket!r}: moto delivers them inside the default account only"
+            )
+        return region
 
     def expand(self, name: str, text: str) -> str:
         """`{queue.NAME}` -> the queue's URL, `{topic.NAME}` -> the topic's ARN. Other braces are left alone."""

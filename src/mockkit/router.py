@@ -44,6 +44,7 @@ class Route:
 
     kind: str  # the service of the target: "lambda", "sqs", ...
     name: str  # of the function or queue
+    arn: str
     accepts: bool
     rule: str  # what it accepts, for the failure message
     event: Any = None  # what a function gets
@@ -94,16 +95,19 @@ def base(source: str) -> str:
 
 def tie(consumers: list[Consumer], functions: list[str], source: str) -> dict[Consumer, str]:
     """Which function each consumer of a topic, bus or bucket is. The name says it (`function_name=`, or the handler's
-    own name); when one function is left, it is the one. A guess between several would hide a wrong filter."""
+    own name); when one function and one handler are left, they belong together. A guess between several would hide a
+    wrong filter, and a handler too many would hide a missing subscription: AWS never calls it."""
     tied = {c: c.function_name for c in consumers if c.function_name in functions}
     left = [f for f in functions if f not in tied.values()]
     others = [c for c in consumers if c not in tied]
+    handlers = {id(c.handler) for c in others}
     for c in others:
-        if functions and (c.named or len(left) > 1):
-            what = f"{c.function_name!r} is none of them" if c.named else f"which one is {c.text!r}?"
+        if functions and (c.named or len(left) != 1 or len(handlers) > 1):
+            known = c.named or not left
+            what = f"{c.function_name!r} is none of them." if known else f"which one is {c.text!r}?"
             raise MockError(
-                f"{source!r} calls the functions {', '.join(functions)}: {what} Say it with "
-                f"story.on({c.source!r}, ..., function_name=...)"
+                f"{source!r} calls the functions {', '.join(functions)}: {what} Subscribe it, or say which one it is "
+                f"with story.on({c.source!r}, ..., function_name=...)"
             )
     return tied | {c: left[0] for c in others if left}
 
@@ -157,7 +161,7 @@ class Router:
 
         def consumers(r: Route) -> list[Consumer]:
             if r.kind == "sqs":
-                return [c for c in story._consumers if c.source == f"sqs:{r.name}"]
+                return [c for c in story._consumers if _reads(c, r.arn)]
             mine = [c for c in tied if r.kind == "lambda" and tied[c] == r.name]
             return [c for c in mine if listens(c.source, source)] or mine  # one function under several sources
 
@@ -169,16 +173,43 @@ class Router:
             text = "\n".join([a.facts, *(f"    {rule}" for rule in rules)])
             accepted = bool(free) or any(r.accepts for r in a.routes)
             story._refused(Refusal(a.message, missed, text, accepted))
+        elif a.direct and not free and not any(r.accepts for r in a.routes):  # nobody at all
+            kind, wants = source.partition(":")[0], {"sns": "subscription", "events": "rule with a target"}
+            if kind in wants and not self._waits_behind(kind):
+                story._unheard.append(source)  # named if a consumer got nothing
+            elif kind in wants:
+                text = a.facts if a.routes else f"{a.facts}\n    {base(source)} has no {wants[kind]}"
+                story._refused(Refusal(a.message, [], text, accepted=False))
         for r in a.routes:
             if r.accepts and r.kind == "lambda":
                 story._send(replace(a.message, event=r.event), consumers(r))
         story._send(a.message, free)
 
+    def _waits_behind(self, kind: str) -> bool:
+        """Does a consumer of the test get its messages through any subscription ("sns") or rule ("events")?"""
+        ends: list[tuple[str, str]] = []  # where the route starts, the ARN of its target
+        if kind == "sns":
+            from moto.sns.models import sns_backends
+
+            for topics in [backend for account in list(sns_backends.values()) for backend in list(account.values())]:
+                ends += [(f"sns:{s.topic.name}", s.endpoint) for s in topics.subscriptions.values()]
+        else:
+            from moto.events.models import events_backends
+
+            for events in [backend for account in list(events_backends.values()) for backend in list(account.values())]:
+                for bus in events.event_buses.values():
+                    ends += [(f"events:{bus.name}", t["Arn"]) for r in bus.rules.values() for t in r.targets]
+        return any(
+            base(c.source) == start if target(arn)[0] == "lambda" else _reads(c, arn)
+            for start, arn in ends
+            for c in self.story._consumers
+        )
+
     def _from_queues(self) -> list[Message]:
         """What is new in the queues that have a consumer. What somebody else took out is not waiting any more."""
         story = self.story
-        names = [c.source[4:] for c in story._consumers if c.source.startswith("sqs:")]
-        if "sqs" not in story.kit.moto or not names:
+        wanted = [(c.source[4:], c.queue_arn) for c in story._consumers if c.source.startswith("sqs:")]
+        if "sqs" not in story.kit.moto or not wanted:
             return []
         from . import moto_queue
 
@@ -186,7 +217,7 @@ class Router:
             for m, c in story._waiting.visible + story._waiting.hidden:
                 if m.queued and not moto_queue.holds(m):
                     story._waiting.remove(m, c)
-            return [from_queue(queue, held, story.kit.clock) for queue, held in moto_queue.new(names)]
+            return [from_queue(queue, held, story.kit.clock) for queue, held in moto_queue.new(wanted)]
 
     # -- SNS -----------------------------------------------------------------------------------------------------
     def _patch_sns(self) -> None:
@@ -203,7 +234,14 @@ class Router:
             return wrapper
 
         def deliver(original: Any) -> Any:
-            return lambda sub, *args, **kw: None if sub.protocol == "lambda" else original(sub, *args, **kw)
+            def wrapper(sub: Any, *args: Any, **kwargs: Any) -> None:
+                if sub.protocol == "sqs":  # moto looks for the queue in the topic's account
+                    sub = copy.copy(sub)
+                    sub.account_id = sub.endpoint.split(":")[4]
+                if sub.protocol != "lambda":
+                    original(sub, *args, **kwargs)
+
+            return wrapper
 
         self._patch(models.Topic, "publish", publish)
         self._patch(models.Subscription, "publish", deliver)
@@ -231,7 +269,8 @@ class Router:
             text = sub._parse_message_structure(message, sub.protocol) if message_structure == "json" else message
             scope = matcher.filter_policy_scope if matcher else ""
             rule = f"filter policy of {kind}:{name} ({scope}): {json.dumps(sub._filter_policy)}"
-            routes.append(Route(kind, name, accepts, rule, event(text, sub.arn) if kind == "lambda" else None))
+            what = event(text, sub.arn) if kind == "lambda" else None
+            routes.append(Route(kind, name, sub.endpoint, accepts, rule, what))
         text = message
         if message_structure == "json":
             per = json.loads(message)
@@ -294,7 +333,8 @@ class Router:
             for t in rule.targets:
                 kind, name = target(t["Arn"])
                 what = _target_event(t, event) if kind == "lambda" and accepts else None
-                routes.append(Route(kind, name, accepts, f"rule {rule.name!r} to {kind}:{name}: {pattern}", what))
+                said = f"rule {rule.name!r} to {kind}:{name}: {pattern}"
+                routes.append(Route(kind, name, t["Arn"], accepts, said, what))
         facts = f"    the event: source {event['source']!r}, detail-type {event['detail-type']!r}, bus {bus!r}"
         message = Message(f"events:{bus}/{event['detail-type']}", event, entry["Detail"])
         self._arrived(Arrival(message, routes, _functions(routes), facts))
@@ -306,7 +346,7 @@ class Router:
         whole = {k: v for k, v in event.items() if k != "ingestion-time"}
         whole["time"] = iso_seconds(event["time"])
         mine = [t for t in rule.targets if target(t["Arn"])[0] == "lambda"]
-        routes = [Route("lambda", target(t["Arn"])[1], True, "", _target_event(t, whole)) for t in mine]
+        routes = [Route("lambda", target(t["Arn"])[1], t["Arn"], True, "", _target_event(t, whole)) for t in mine]
         if routes:
             rules = events_backends[rule.account_id][rule.region_name].event_buses[rule.event_bus_name].rules.values()
             names = [target(t["Arn"]) for r in rules for t in r.targets]
@@ -410,9 +450,9 @@ class Router:
             rule = f"notification to {kind}:{name}: {', '.join([*n.events, *filters])}"
             accepts = n.matches(event_name, key.name)
             event = notifications._get_s3_event(event_name, bucket, key, n.id) if accepts else None
-            routes.append(Route(kind, name, accepts, rule, event))
+            routes.append(Route(kind, name, n.arn, accepts, rule, event))
         if config is not None and config.event_bridge is not None:
-            routes.append(Route("events", "default", True, "", None))
+            routes.append(Route("events", "default", "", True, "", None))
         whole = self._local.s3_event
         if whole is None and not any(r.accepts for r in routes):
             return
@@ -423,6 +463,10 @@ class Router:
         if whole is None:  # a tag or an ACL: only for a function whose notification asks for it
             routes = [r for r in routes if r.accepts]
         self._arrived(Arrival(Message(f"s3:{place}", event, place), routes, functions, facts, direct=whole is not None))
+
+
+def _reads(c: Consumer, queue_arn: str) -> bool:
+    return c.source == f"sqs:{target(queue_arn)[1]}" and c.queue_arn in (None, queue_arn)
 
 
 def _functions(routes: list[Route]) -> list[str]:

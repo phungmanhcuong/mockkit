@@ -178,6 +178,8 @@ These are made before your test starts, and they are gone when it ends. Making t
 your test.
 
 The last three decide who gets a message in a flow: see [routing](flows.md#routing-subscriptions-rules-and-notifications).
+They are made where the things they connect are: a subscription in the Region and account of its topic, a rule (and its
+bus) in those of its queues, a bucket in the Region its notifications go to.
 
 Versioned buckets, an empty table with a number key, and anything else: make them in Python with the
 [moto helpers](flows.md#moto) or boto3. For a service that the file's `resources` do not use, name it on the

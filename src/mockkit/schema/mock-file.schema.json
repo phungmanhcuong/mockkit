@@ -513,7 +513,7 @@
           }
         },
         "subscriptions": {
-          "description": "SNS subscriptions.",
+          "description": "SNS subscriptions, made in the Region and account of their topic.",
           "type": "array",
           "items": {
             "type": "object",
@@ -548,7 +548,7 @@
           }
         },
         "rules": {
-          "description": "EventBridge rules: rule name -> its pattern and targets.",
+          "description": "EventBridge rules: rule name -> its pattern and targets. Made in the Region and account of its queues.",
           "type": "object",
           "additionalProperties": {
             "type": "object",
@@ -587,7 +587,7 @@
           }
         },
         "notifications": {
-          "description": "S3 event notifications.",
+          "description": "S3 event notifications. The bucket is made in the Region they go to.",
           "type": "array",
           "items": {
             "type": "object",

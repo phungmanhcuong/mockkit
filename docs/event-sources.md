@@ -20,8 +20,8 @@ from mockkit import sources
 | S3 test event | `mockkit.invoke(fn, sources.s3_test_event("invoices"))` | an event with no `Records` | [docs](../tests/aws_samples/docs-S3TestEvent.json) |
 
 A builder returns a plain dict, so change any field before you use it. Where the samples come from:
-[tests/aws_samples](../tests/aws_samples/README.md). SQS, SNS, EventBridge events and S3 `PutObject` need no builder:
-[a flow](flows.md) makes them from the calls of your code.
+[tests/aws_samples](../tests/aws_samples/README.md). SQS, SNS, EventBridge and S3 events need no builder in
+[a flow](flows.md), which makes them from the calls of your code: uploads, copies and deletes.
 
 ## A request and its answer
 
@@ -111,5 +111,4 @@ are [filled in](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-
   stream has both images; with the other view types it still arrives.
 - `on_failure` takes a queue name. SNS topics, S3 buckets, record age, batching windows, tumbling windows, parallel
   batches per shard and event filters are not simulated.
-- `sources.s3` builds the events of copies, multipart uploads and deletes; in a flow only `PutObject` makes one.
 - The object of a `DeleteMarkerCreated` event has no `eTag` here: AWS publishes no sample of it.

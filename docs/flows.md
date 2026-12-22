@@ -91,14 +91,18 @@ def test_only_orders_reach_the_warehouse(story, mockkit):
 | `story.on("sns:orders", ..., function_name="mailer")` | what the subscription of the function `mailer` accepts |
 | `story.on("events:shop", ..., function_name="react")` | the events a rule with this function as target matches (its `Input`, `InputPath` or `InputTransformer` applied) |
 | `story.on("s3:files", ..., function_name="scan")` | the events and keys a notification to this function lists |
-| one of the last three, and no function is subscribed, a target or notified | every message sent there, as with stubs |
+| one of the last three, and the topic, bus or bucket calls no function at all | every message sent there, as with stubs |
 
-- `function_name` is a name or an ARN. Without it, the handler's own name counts, or the only function there is; if
-  that is not clear, the test fails and lists the functions. moto's own Lambda (docker) is not used.
+- `function_name` is a name or an ARN. Without it, the handler's own name counts, or the only function and handler left.
+  If that is not clear, or a handler is left over because its function is not subscribed, the test fails and lists the
+  functions. moto's own Lambda (docker) is not used.
+- A queue that exists in two Regions or accounts needs its ARN: `story.on("arn:aws:sqs:eu-west-1:123456789012:pack", ...)`.
 - moto's matchers decide. A disabled rule, and a rule that has only a schedule, match no event.
 - Permissions are not checked: on AWS the queue policy must allow SNS, EventBridge or S3 to send.
 
-**A message nobody accepts fails the test**, if the test has a consumer that was waiting behind such a route:
+**A message nobody accepts fails the test**, if the test has a consumer behind the route that refused it. So does a
+message to a topic with no subscription, or an event to a bus with no fitting rule, when a consumer of the test sits
+behind any other subscription or rule: it often went to the wrong place.
 
 ```text
 no subscription accepted this message: 'sns:sales' (sent in: Ann orders): {"id": 1}

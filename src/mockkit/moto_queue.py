@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from .events import Message
+from .spec import MockError
 
 
 def _queue(m: Message, name: str | None = None) -> Any:
@@ -27,15 +28,24 @@ def _held(m: Message) -> tuple[Any, Any]:
     return (queue, found[0]) if found else (None, None)
 
 
-def new(names: list[str]) -> list[tuple[Any, Any]]:
-    """The messages in the queues of these names, in any account and Region, that no flow has seen: (queue, message).
+def new(wanted: list[tuple[str, str | None]]) -> list[tuple[Any, Any]]:
+    """The messages no flow has seen, as (queue, message), in the `wanted` queues: (name, ARN). Without an ARN it is the
+    only queue of that name in any account and Region; if there are two, the consumer has to say which.
     A message carries the queue it was seen in, so one that somebody moves to another queue is new there."""
     from moto.sqs.models import sqs_backends
 
     regions = [backend for account in list(sqs_backends.values()) for backend in list(account.values())]
-    queues = [backend.queues[name] for backend in regions for name in names if name in backend.queues]
+    named = [(name, arn, [b.queues[name] for b in regions if name in b.queues]) for name, arn in wanted]
+    queues = [q for _, arn, found in named for q in found if arn in (None, q.queue_arn)]
     held: list[tuple[Any, Any]] = [(q, x) for q in queues for x in list(q._messages)]
     found = [(q, x) for q, x in held if getattr(x, "mockkit_seen", None) != q.queue_arn]
+    for name, arn, same in named:
+        if arn is None and len(same) > 1 and any(q in same for q, _ in found):
+            arns = [q.queue_arn for q in same]
+            raise MockError(
+                f"moto holds {len(same)} queues with the name {name!r}: {', '.join(arns)}. A function reads one queue: "
+                f"say which one with story.on({arns[0]!r}, ...)"
+            )
     for queue, x in found:
         x.mockkit_seen = queue.queue_arn
     return found
@@ -64,10 +74,18 @@ def delay_seconds(m: Message) -> int:
 
 
 def receive(m: Message) -> str:
-    """The message is in flight; returns its new receipt handle (the last one if it was deleted, "" if never held)."""
+    """The message is in flight; returns its new receipt handle ("" if moto never held it). A message that was deleted
+    and is delivered once more is a second copy in the queue: "you might get that message copy again when you receive
+    messages" (https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues-at-least-once-delivery.html).
+    So its new handle works, and it stays in the queue if this delivery fails."""
     queue, held = _held(m)
     if held is None:
-        return m.receipt
+        queue = _queue(m)
+        if queue is None or m.held is None:
+            return m.receipt
+        held = m.held
+        queue._messages.append(held)
+    m.held = held
     queue.pending_messages.add(held)
     held.mark_received(visibility_timeout=queue.visibility_timeout)
     return str(held.receipt_handle)

@@ -34,7 +34,7 @@ import pytest
 
 from . import Kit
 from .clock import Clock
-from .events import Message, listens, to_queue
+from .events import Message, listens, queue_source, to_queue
 from .flow import (
     ASYNC_WAITS,
     DEDUPLICATION_SECONDS,
@@ -298,9 +298,10 @@ class Story:
         bisect_on_error: bool | None = None,
         events: list[str] | None = None,
     ) -> None:
-        """`handler(event, context)` is run for each message from `source`, as its own step: "pack" (an SQS queue),
-        "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/", "lambda:tax" (`Invoke` with InvocationType
-        "Event"), "schedule:nightly" (see `tick`), "dynamodb:table" or "kinesis:stream". See docs/flows.md.
+        """`handler(event, context)` is run for each message from `source`, as its own step: "pack" (an SQS queue,
+        or its ARN), "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/", "lambda:tax" (`Invoke` with
+        InvocationType "Event"), "schedule:nightly" (see `tick`), "dynamodb:table" or "kinesis:stream". See
+        docs/flows.md.
 
         A stream has the options `batch_size` (default 100), `retries` (default: no limit), `on_failure`,
         `bisect_on_error`, `report_batch_item_failures`, `timeout` and `function_name`; see docs/event-sources.md.
@@ -327,7 +328,7 @@ class Story:
         When moto holds the topic, bus or bucket and it calls functions, `function_name` (a name or ARN) says which of
         them the handler is; its subscription, rule or notification then decides what it gets (see docs/flows.md).
         `events=["ObjectCreated:*"]` names the S3 event types the handler is for; the default is all."""
-        wanted = source if ":" in source else f"sqs:{source}"
+        wanted, queue_arn = queue_source(source)
         self._follow_moto()
         if function_name is not None and ":function:" in function_name:
             function_name = function_name.rpartition(":function:")[2].partition(":")[0]
@@ -370,7 +371,8 @@ class Story:
         if bisect_on_error is not None:
             raise TypeError(f"story.on({source!r}): bisect_on_error is for dynamodb: and kinesis: streams")
         sqs = wanted.startswith("sqs:")
-        if sqs and any(c.source == wanted for c in self._consumers):
+        same = [c.queue_arn for c in self._consumers if c.source == wanted]
+        if sqs and same and (queue_arn is None or None in same or queue_arn in same):
             raise TypeError(f"story.on({source!r}): a queue gives each message to one consumer; it already has one")
         if mode is not None and mode not in MODES:
             raise ValueError(f"story.on({source!r}): mode is one of {', '.join(MODES)}, not {mode!r}")
@@ -437,6 +439,7 @@ class Story:
                 wall_timeout=timeout is not None,
                 function_name=function_name or str(getattr(handler, "__name__", "function")),
                 named=function_name is not None,
+                queue_arn=queue_arn,
                 events=types,
                 runtime=poller or runtime,
                 retries=retries or 0,
@@ -465,11 +468,12 @@ class Story:
         """The bodies of the messages that a filter policy, a rule's pattern or a notification's filter kept from a
         consumer, in order. `source` is where they were sent ("sns:orders": no subscription accepted them) or the
         consumer's own ("pack"). A message you asked for this way is meant to be dropped and does not fail the test."""
-        wanted = source if ":" in source else f"sqs:{source}"
+        wanted, arn = queue_source(source)
         found = [
             r
             for r in self._refusals
-            if (not r.accepted and listens(wanted, r.message.source)) or any(c.source == wanted for c in r.consumers)
+            if (not r.accepted and listens(wanted, r.message.source))
+            or any(c.source == wanted and arn in (None, c.queue_arn) for c in r.consumers)
         ]
         for r in found:
             r.looked = True
@@ -495,8 +499,9 @@ class Story:
         if times < 1:
             raise ValueError(f"times must be at least 1, not {times}")
         self.check_results()  # an earlier error explains a missing message
-        wanted = source if ":" in source else f"sqs:{source}"
+        wanted, arn = queue_source(source)
         waiting = [(m, c) for m, c in self._waiting.visible if c.source == wanted or m.source == wanted]
+        waiting = [(m, c) for m, c in waiting if arn in (None, m.record.get("eventSourceARN"))]
         poller = next((c for _, c in waiting if c.poller), None)
         if poller is not None:
             batch = self._waiting.take(poller, poller.batch_size)
@@ -588,7 +593,7 @@ class Story:
                 return
             now, key = (
                 self.kit.clock.timestamp(),
-                (message.source, message.record["attributes"]["MessageDeduplicationId"]),
+                (message.record["eventSourceARN"], message.record["attributes"]["MessageDeduplicationId"]),
             )
             if now - self._deduplicated.get(key, -DEDUPLICATION_SECONDS) < DEDUPLICATION_SECONDS:
                 self._moto(message, "delete")  # accepted, and not delivered
@@ -972,7 +977,7 @@ class Story:
         if c.source.startswith("sqs:") and self._unheard:
             line += (
                 f"\n  a message went to {self._unheard[0]!r}, which no story.on takes. Is the queue subscribed to it? "
-                "Stubs do not say so: let moto hold both, and mockkit.subscription, rule or notification connect them"
+                "Stubs cannot say so: let moto hold both and connect them (mockkit.subscription, rule, notification)"
             )
         return line
 
