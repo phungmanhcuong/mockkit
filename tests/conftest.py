@@ -10,16 +10,16 @@ pytest_plugins = ["pytester"]
 
 def pytest_sessionfinish(session, exitstatus):
     """CI sets MOCKKIT_NO_SKIPS=1: a skipped test (a missing optional package, a skip mark added to get green) fails
-    the run. Locally a skip stays a skip."""
+    the run, and so does an xfailed one (`xfail(run=False)` never runs the test). Locally both stay what they are."""
     import os
 
     if not os.environ.get("MOCKKIT_NO_SKIPS"):
         return
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-    skipped = len(reporter.stats.get("skipped", [])) if reporter else 0
-    if skipped and session.exitstatus == 0:
+    skipped, xfailed = (len(reporter.stats.get(k, [])) if reporter else 0 for k in ("skipped", "xfailed"))
+    if (skipped or xfailed) and session.exitstatus == 0:
         session.exitstatus = 1
-        print(f"\nMOCKKIT_NO_SKIPS: {skipped} test(s) were skipped; in CI a skip is a failure")
+        print(f"\nMOCKKIT_NO_SKIPS: {skipped} test(s) were skipped, {xfailed} xfailed; in CI both are failures")
 
 
 @pytest.fixture(autouse=True, scope="session")
