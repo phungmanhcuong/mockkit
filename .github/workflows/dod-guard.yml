@@ -1,0 +1,38 @@
+# A pull request that touches the definition of done fails until a code owner sets the label `dod-change`.
+#
+# pull_request_target: this file, tools/dod_guard.py and the freeze list come from the default branch, so a pull request
+# cannot edit its own judge. That event has access to the base repository, therefore: no step checks out, fetches or
+# runs anything of the pull request, the token can only read, and no secret is used. Keep it that way.
+# https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target
+#
+# GitHub blocks pull_request_target in public repositories unless a policy allows it (since 2 December 2026): the owner
+# creates the policy once from .github/actions-policy-dod-guard.json. Until then the run ends as a start-up failure.
+# Steps and links: docs/definition-of-done.md.
+name: dod-guard
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]  # edited: the base branch can change
+
+permissions: {}
+
+concurrency:
+  group: dod-guard-${{ github.event.pull_request.number }}
+
+jobs:
+  dod-guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Frozen paths need the label dod-change from a code owner
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I tools/dod_guard.py
