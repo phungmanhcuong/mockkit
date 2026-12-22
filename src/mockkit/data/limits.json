@@ -590,7 +590,10 @@
    "MessageAttributes.*.StringValue",
    "MessageAttributes.*.BinaryValue"
   ],
-  "raised_by": "TopicArn"
+  "raised_by": [
+   "TopicArn",
+   "TargetArn"
+  ]
  },
  {
   "service": "sns",
@@ -621,7 +624,9 @@
    "PublishBatchRequestEntries.[].MessageAttributes.*.BinaryValue"
   ],
   "max": 262144,
-  "raised_by": "TopicArn",
+  "raised_by": [
+   "TopicArn"
+  ],
   "says": "{max} bytes for all entries together, bodies and message attributes (a topic's `MaximumMessageSize` changes it)",
   "error": {
    "code": "BatchRequestTooLong",
@@ -681,7 +686,8 @@
   "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html",
   "checked": "2026-12-20",
   "verified_on_aws": "conformance/snapshots/aws/events.put-events.max-10.json",
-  "says": "10 entries"
+  "says": "10 entries",
+  "message_verified": false
  },
  {
   "service": "events",
@@ -725,7 +731,8 @@
   },
   "source": "https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEventsResultEntry.html",
   "checked": "2026-12-22",
-  "verified_on_aws": "conformance/snapshots/aws/events.put-events.malformed-detail.json"
+  "verified_on_aws": "conformance/snapshots/aws/events.put-events.malformed-detail.json",
+  "message_source": "https://github.com/localstack/localstack/blob/main/tests/aws/services/events/test_events.snapshot.json"
  },
  {
   "service": "kinesis",

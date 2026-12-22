@@ -3,8 +3,8 @@
   "date": "2026-12-22",
   "modules": {
     "src/mockkit/limits.py": {
-      "killed": 684,
-      "total": 687,
+      "killed": 771,
+      "total": 774,
       "equivalent_survivors": [
         "x__number_size__mutmut_20: strip(\"XX0XX\") on digits is strip(\"0\")",
         "x__update_size__mutmut_33: an update without an expression assigns nothing, whatever the default text",

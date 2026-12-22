@@ -437,7 +437,8 @@ def _weather(item: Any, value: Any = None, seed: int | None = None) -> Weather:
 
 def _limits(config: pytest.Config) -> bool | str:
     text = str(config.getini("mockkit_limits")).strip().lower()
-    return mode({"true": True, "false": False}.get(text, text), "ini mockkit_limits")
+    words = {**dict.fromkeys(("1", "yes", "true", "on"), True), **dict.fromkeys(("0", "no", "false", "off"), False)}
+    return mode(words.get(text, text), "ini mockkit_limits")  # the words pytest takes for its own on/off options
 
 
 def own_file(node: Any) -> Path | None:
