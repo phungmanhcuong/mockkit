@@ -7,7 +7,7 @@ three modes on every change.
 | Mode | equal | differs | n.a. | waiting | rules |
 |---|---|---|---|---|---|
 | moto | 31 | 5 | 9 | 10 | 55 |
-| stub | 11 | 9 | 30 | 5 | 55 |
+| stub | 14 | 6 | 30 | 5 | 55 |
 | flow | 3 | 4 | 36 | 12 | 55 |
 
 55 rules: 36 recorded on AWS, 0 of these with the request ids AWS gave, 19 waiting for AWS.
@@ -53,12 +53,12 @@ three modes on every change.
 | [`lambda.sqs.batch-item-failures`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html) | waiting for AWS |  | n.a. | n.a. | waiting |
 | [`lambda.sqs.batch-of-several-records`](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html) | waiting for AWS |  | n.a. | n.a. | waiting |
 | [`lambda.sqs.whole-batch-returns`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) | waiting for AWS |  | n.a. | n.a. | waiting |
-| [`s3.delete-object.missing-key-succeeds`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html) | 2026-12-20, 1.43.74 | no request id | equal | **differs**: `delete.status` | n.a. |
+| [`s3.delete-object.missing-key-succeeds`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`s3.event.copy`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`s3.event.delete`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`s3.event.key-encoding`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`s3.event.multipart-upload`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting |
-| [`s3.get-object.missing-key`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) | 2026-12-20, 1.43.74 | no request id | equal | **differs**: `head.status` | n.a. |
+| [`s3.get-object.missing-key`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`s3.list-objects.truncated`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
 | [`s3.multipart.part-too-small`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
 | [`sns.delivery.envelope-in-sqs-body`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | **differs**: `envelope_keys`, `message`, `messages`, `type` |
@@ -75,7 +75,7 @@ three modes on every change.
 | [`sqs.fifo.dedup-in-5-minutes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
 | [`sqs.fifo.group-blocked-while-in-flight`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) | waiting for AWS |  | waiting | n.a. | waiting |
 | [`sqs.message.max-bytes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sqs.queue.missing`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html) | 2026-12-20, 1.43.74 | no request id | equal | **differs**: `get_url` | n.a. |
+| [`sqs.queue.missing`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`sqs.receipt-handle.of-an-earlier-receive`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessage.html) | waiting for AWS |  | waiting | n.a. | n.a. |
 | [`sqs.receive.max-number`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`sqs.receive.wait-max-20`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
@@ -102,9 +102,6 @@ one that changed and on one that is gone.
 | `events.put-events.malformed-detail` | stub | `failed_entry_count` | a stub that says success is believed; AWS fails the entry | stub mode does not check that Detail is JSON | @phungmanhcuong | 2026-12-22 |
 | `events.put-events.malformed-detail` | stub | `error_codes` | a stub that says success is believed; AWS answers MalformedDetail | stub mode does not check that Detail is JSON | @phungmanhcuong | 2026-12-22 |
 | `events.put-events.malformed-detail` | stub | `ids_present` | a stub that says success is believed; AWS gives the failed entry no id | stub mode does not check that Detail is JSON | @phungmanhcuong | 2026-12-22 |
-| `s3.delete-object.missing-key-succeeds` | stub | `delete.status` | a stubbed success is always 200; AWS answers 204 | mockkit does not read the operation's responseCode from the service model | @phungmanhcuong | 2026-12-22 |
-| `s3.get-object.missing-key` | stub | `head.status` | an error stub with the code 404 and no status gives 400; AWS answers 404 | mockkit takes a status from the model or a short list, not from a numeric code | @phungmanhcuong | 2026-12-22 |
-| `sqs.queue.missing` | stub | `get_url` | the code the caller sees is the model's name, QueueDoesNotExist; AWS sends AWS.SimpleQueueService.NonExistentQueue | mockkit accepts only the model's name (or `unmodeled`) and passes it on as it is | @phungmanhcuong | 2026-12-22 |
 | `sqs.region.other-region-client` | stub | `other_region` | mockkit fails the test and names the Region; AWS answers NonExistentQueue | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
 | `sqs.region.other-region-client` | stub | `other_region_send` | mockkit fails the test and names the Region; AWS answers NonExistentQueue | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
 | `sns.delivery.envelope-in-sqs-body` | flow | `envelope_keys` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
@@ -138,15 +135,15 @@ compared. A test changes each value in the snapshot and checks that the comparis
 | `lambda.invoke.event-is-202` | `status`, `payload_bytes`, `function_error` | waiting |
 | `lambda.invoke.function-error-is-200` | `status`, `function_error`, `error_type`, `error_message`, `error_keys` | waiting |
 | `lambda.invoke.sync-max-6mb` | `six_million.status`, `six_mib.status`, `six_mib_and_one.outcome`, `six_mib_and_one.status` | waiting |
-| `s3.delete-object.missing-key-succeeds` | `delete.outcome`, `delete.status` | differs |
-| `s3.get-object.missing-key` | `get.status`, `head.status` | differs |
+| `s3.delete-object.missing-key-succeeds` | `delete.outcome`, `delete.status` | equal |
+| `s3.get-object.missing-key` | `get.status`, `head.status` | equal |
 | `s3.multipart.part-too-small` | `complete.status` | n.a. (the rule; the status is compared) |
 | `sns.publish-batch.max-10` | `batch_of_10.outcome`, `batch_of_10.status`, `batch_of_11` | equal |
 | `sns.publish.max-bytes` | `at_limit.outcome`, `at_limit.status`, `one_over` | equal |
 | `sqs.batch.max-entries` | `batch_of_10.outcome`, `batch_of_10.status`, `batch_of_11` | equal |
 | `sqs.delay.max-900` | `delay_900.outcome`, `delay_900.status`, `delay_901` | equal |
 | `sqs.message.max-bytes` | `at_limit.outcome`, `at_limit.status`, `one_over` | equal |
-| `sqs.queue.missing` | `get_url` | differs |
+| `sqs.queue.missing` | `get_url` | equal |
 | `sqs.receive.max-number` | `receive_10.outcome`, `receive_10.status`, `receive_11` | equal |
 | `sqs.receive.wait-max-20` | `wait_21` | equal |
 | `sqs.region.other-region-client` | `same_region.outcome`, `same_region.status`, `other_region`, `other_region_send` | differs |

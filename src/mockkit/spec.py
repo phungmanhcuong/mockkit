@@ -33,6 +33,9 @@ AWS_KEYS = {
     "name",
     "open_enums",
     "region",
+    "complete",
+    "partial",
+    "strict_pages",
     "idempotent",
     "paged",
 }
@@ -210,10 +213,11 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         check_bulk_errors(e, src)
     if "region" in e and not (isinstance(e["region"], str) and re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]", e["region"])):
         raise MockError(f"{src}: `region` must be a Region name like 'us-east-1', got {e['region']!r}")
-    if "open_enums" in e and not isinstance(e["open_enums"], bool):
-        raise MockError(f"{src}: `open_enums` must be true or false, got {e['open_enums']!r}")
-    if "lenient" in e and not isinstance(e["lenient"], bool):
-        raise MockError(f"{src}: `lenient` must be true or false, got {e['lenient']!r}")
+    for key in ("open_enums", "lenient", "complete", "partial", "strict_pages"):
+        if key in e and not isinstance(e[key], bool):
+            raise MockError(f"{src}: `{key}` must be true or false, got {e[key]!r}")
+    if "complete" in e and "partial" in e:
+        raise MockError(f"{src}: `complete` and `partial` say the opposite of each other; keep one")
     if "name" in e:
         if not isinstance(e["name"], str) or not e["name"].strip():
             raise MockError(f"{src}: `name` must be a non-empty string, got {e['name']!r}")

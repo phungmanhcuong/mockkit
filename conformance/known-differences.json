@@ -176,26 +176,6 @@
     "since": "2026-12-22"
   },
   {
-    "rule": "s3.delete-object.missing-key-succeeds",
-    "target": "mockkit-stub",
-    "observation": "delete.status",
-    "sees": 200,
-    "differs": "a stubbed success is always 200; AWS answers 204",
-    "reason": "mockkit does not read the operation's responseCode from the service model",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
-    "rule": "s3.get-object.missing-key",
-    "target": "mockkit-stub",
-    "observation": "head.status",
-    "sees": 400,
-    "differs": "an error stub with the code 404 and no status gives 400; AWS answers 404",
-    "reason": "mockkit takes a status from the model or a short list, not from a numeric code",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
     "rule": "sns.delivery.envelope-in-sqs-body",
     "target": "mockkit-flow",
     "observation": "envelope_keys",
@@ -262,20 +242,6 @@
     "sees": [],
     "differs": "the message published to the topic does not reach the consumer of the subscribed queue",
     "reason": "routing not in flows yet",
-    "owner": "@phungmanhcuong",
-    "since": "2026-12-22"
-  },
-  {
-    "rule": "sqs.queue.missing",
-    "target": "mockkit-stub",
-    "observation": "get_url",
-    "sees": {
-      "outcome": "error",
-      "code": "QueueDoesNotExist",
-      "status": 400
-    },
-    "differs": "the code the caller sees is the model's name, QueueDoesNotExist; AWS sends AWS.SimpleQueueService.NonExistentQueue",
-    "reason": "mockkit accepts only the model's name (or `unmodeled`) and passes it on as it is",
     "owner": "@phungmanhcuong",
     "since": "2026-12-22"
   },

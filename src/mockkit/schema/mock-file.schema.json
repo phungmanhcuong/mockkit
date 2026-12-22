@@ -74,6 +74,18 @@
             "type": "string",
             "description": "Answer only calls from a client in this Region; from another Region AWS says the resource does not exist"
           },
+          "complete": {
+            "type": "boolean",
+            "description": "Refuse this stub at load when its answer leaves out a member the botocore model calls required (ini mockkit_complete_answers says it for every stub)"
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "With mockkit_complete_answers: this answer is short on purpose"
+          },
+          "strict_pages": {
+            "type": "boolean",
+            "description": "This stub is one page of a listing: the next strict_pages stub answers only the token this one returned"
+          },
           "idempotent": {
             "type": "string",
             "description": "The request parameter that makes a start idempotent (ClientRequestToken): the same value gets the same answer again, not counted for times; with other parameters it is IdempotentParameterMismatchException"

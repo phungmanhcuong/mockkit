@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
@@ -14,6 +15,12 @@ from .spec import env_flag
 from .story import Story
 
 
+def _days(text: str) -> int:
+    if not text.isdigit():  # `--mockkit-strict-age tests/`: argparse would take the path for the number
+        raise argparse.ArgumentTypeError(f"write --mockkit-strict-age=DAYS, with a whole number; got {text!r}")
+    return int(text)
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.getgroup("mockkit").addoption(
         "--mockkit-fill",
@@ -24,6 +31,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--mockkit-record",
         action="store_true",
         help="send AWS calls to real AWS and write them into the test's mock file",
+    )
+    parser.getgroup("mockkit").addoption(
+        "--mockkit-strict-age",
+        nargs="?",
+        type=_days,
+        const=True,
+        default=False,
+        metavar="DAYS",
+        help="fail a test whose recording was made with a botocore far from the installed one (without this it is "
+        "a note at the end), or, with =DAYS, more than DAYS days ago",
     )
     parser.getgroup("mockkit").addoption(
         "--mockkit-stories",
@@ -54,6 +71,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "`story` and HTTP stubs still work",
         type="bool",
         default=True,
+    )
+    parser.addini(
+        "mockkit_complete_answers",
+        "AWS stubs must hold every output member the botocore model calls required; `partial` in a stub lets it out",
+        type="bool",
+        default=False,
     )
     parser.addini(
         "mockkit_auto",
@@ -307,6 +330,8 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         apply_env=False,  # through monkeypatch below
         aws=aws,
         tls=tls,
+        complete_answers=bool(request.config.getini("mockkit_complete_answers")),
+        strict_age=request.config.getoption("mockkit_strict_age"),
         **server,
     )
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
@@ -329,6 +354,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
             kit.__exit__(AssertionError if failed else None, None, None)
         finally:
             del request.node.stash[_KIT]  # a rerun of the test must not see this kit
+            request.node.user_properties += [(_NOTE, n) for n in kit.notes()]
             if fill:  # after the end-of-test wait, so a late call from another thread is included
                 _fill(request, kit)
 
@@ -530,18 +556,27 @@ def _todo_in(path: Path) -> int:
 
 
 _FILL = "mockkit-fill"
+_NOTE = "mockkit-note"  # with the report, like _FILL: pytest-xdist workers send it, and no warning is raised
 
 
 def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if report.when == "teardown":
+        _SEEN.update(dict.fromkeys(str(v) for k, v in report.user_properties if k == _NOTE))
     notes = [str(v) for k, v in report.user_properties if k == _FILL]
     if notes and report.when == "teardown":
         _NOTES.extend(notes)
 
 
 _NOTES: list[str] = []
+_SEEN: dict[str, None] = {}  # each note once, in the order of the tests
 
 
 def pytest_terminal_summary(terminalreporter: Any) -> None:
+    if _SEEN:
+        terminalreporter.write_sep("-", "mockkit notes")
+        for note in _SEEN:
+            terminalreporter.write_line(note)
+        _SEEN.clear()
     if not _NOTES:
         return
     terminalreporter.write_sep("-", "mockkit fill")
@@ -622,7 +657,13 @@ class CaseItem(pytest.Item):
     def runtest(self) -> None:
         from . import cases
 
-        cases.run(self.case, settle=float(self.config.getini("mockkit_settle")))
+        notes = cases.run(
+            self.case,
+            settle=float(self.config.getini("mockkit_settle")),
+            complete_answers=bool(self.config.getini("mockkit_complete_answers")),
+            strict_age=self.config.getoption("mockkit_strict_age"),
+        )
+        self.user_properties += [(_NOTE, n) for n in notes]
 
     def reportinfo(self) -> tuple[Path, int, str]:
         return self.path, 0, f"case: {self.case.name}"

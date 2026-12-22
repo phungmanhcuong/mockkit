@@ -26,8 +26,8 @@ allowed ones, and a key given twice in one object fails with its place (JSON rea
 | `service` | string | boto3 service name: `dynamodb`, `lambda`, `s3`, `textract`, … |
 | `operation` | string | API operation: `GetItem`, `Invoke`, … (did-you-mean on a typo) |
 | `match` | object | Partial match on the request parameters (see [matching](#matching)) |
-| `response` | object | The parsed response as JSON. Only the fields your code reads are needed; a wrong type or an unknown field is refused. Timestamps as ISO strings, blobs as base64 or inline JSON, streams (Lambda `Payload`, S3 `Body`) as JSON, text, or `{"$b64": …}`. An event stream (Bedrock `stream`, S3 Select `Payload`) is a list of events, each an object with one key; an event that is an error is raised when the code reaches it |
-| `error` | object | `code`, `message`, `status` (default 400), `extra` (modeled fields such as `Item`), `unmodeled: true` for real codes the model lacks |
+| `response` | object | The parsed response as JSON. Only the fields your code reads are needed; a wrong type or an unknown field is refused. Timestamps as ISO strings, blobs as base64 or inline JSON, streams (Lambda `Payload`, S3 `Body`) as JSON, text, or `{"$b64": …}`; `{"$b64": …}` gives bytes in every other blob field too. An event stream (Bedrock `stream`, S3 Select `Payload`) is a list of events, each an object with one key; an event that is an error is raised when the code reaches it |
+| `error` | object | `code`, `message`, `status` (default: the one AWS documents, [below](#the-status-of-an-error)), `extra` (modeled fields such as `Item`), `unmodeled: true` for real codes the model lacks |
 | `plain` | bool | DynamoDB items, keys and values in plain JSON; `null` becomes `{"NULL": true}` |
 | `times` | int ≥ 1 | Serve at most N times; with file order this makes sequences |
 | `idempotent` | string | The request parameter that names a start, `"ClientRequestToken"`: a call with a value seen before gets the same answer again (not counted by `times`), and with other parameters the error `IdempotentParameterMismatchException`. For operations that have this error |
@@ -35,6 +35,11 @@ allowed ones, and a key given twice in one object fails with its place (JSON rea
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
 | `from_document` + `features` | path + list | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`, `GetDocumentTextDetection` built from a .docx or PDF |
 | `remember` | object | Name → path in the request; later stubs use `${name}` ([flows](flows.md#own-stubs)) |
+| `region` | string | Answer only calls from a client in this Region. For a global service (IAM, Route 53, CloudFront) that is the Region its requests are signed for, `us-east-1` outside China and GovCloud; any other fails at load |
+| `strict_pages` | bool | `true`: this stub is one page of a listing; see [pages](#pages) |
+| `open_enums` | bool | `true`: lets a value (or map key) through that the botocore model's list for that field lacks, because the service added it later |
+| `complete` | bool | `true`: the stub does not load while its answer leaves out a member the botocore model calls required; the message lists them |
+| `partial` | bool | With ini `mockkit_complete_answers`: `true` says this answer is short on purpose |
 | `lenient` | bool | `true`: the stub may stay unused; `times` still applies ([Mockito](mockito.md#lenient-and-name)) |
 | `name` | string | Shown in messages and `mockkit.calls`; `verify(stub=name)`; unique in a test |
 | `description` | string | Free text |
@@ -48,8 +53,70 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 > [!NOTE]
 > A stubbed error goes through botocore's own retry decision (all three retry modes). Throttle-then-success ends in
 > success after two calls, as against AWS; the backoff sleep is skipped, and `mockkit.calls` keeps how long it would have
-> been (`.waited`). On async clients (aiobotocore, aioboto3) stubbed
-> errors are raised without the retry step.
+> been (`.waited`).
+
+> [!NOTE]
+> Clients of aiobotocore and aioboto3 use the same stubs. An S3 `Body` or a Lambda `Payload` is aiobotocore's own body
+> (`await body.read()`, `async with`, `async for`), and stubbed errors go through its retry decision too.
+
+### Pages
+
+`"strict_pages": true` on every page of a listing ties each page to the token the page before it returned:
+
+```json
+{"aws": [
+  {"service": "dynamodb", "operation": "Query", "plain": true, "strict_pages": true,
+   "response": {"Items": [{"pk": "o-1"}], "LastEvaluatedKey": {"pk": "o-1"}}},
+  {"service": "dynamodb", "operation": "Query", "plain": true, "strict_pages": true,
+   "response": {"Items": [{"pk": "o-2"}]}}
+]}
+```
+
+| The code | Gets |
+|---|---|
+| sends the token page 1 returned (here as `ExclusiveStartKey`) | page 2 |
+| calls again without it | no page: the test fails and the message shows the token that was dropped |
+| sends another token | no page |
+| starts again after the last page, or asks for a page twice with the same token | the page |
+
+The names of the tokens come from botocore's paginators, so it works for every operation that has one, also with
+several tokens (Route 53); without a paginator, `NextToken` counts (Textract `GetDocumentAnalysis`). A page whose
+answer holds no token ends the listing; the next `strict_pages` stub starts a new one. While a listing is open, a second
+one that the same `match` fits counts as a dropped token: give the two a `match` that tells them apart.
+
+### Lambda `Invoke`
+
+| The call | Answer |
+|---|---|
+| `InvocationType` `RequestResponse` (the default) | the stub's `Payload`; the return value of a function given with `kit.answer` |
+| `Event` | 202 and an empty payload; a function given with `kit.answer` runs |
+| `DryRun` | 204 and an empty payload; the function does not run |
+| a function given with `kit.answer` raises | 200, `FunctionError: "Unhandled"`, and `errorMessage`, `errorType`, `stackTrace` as payload |
+
+A stub whose `match` says `Event` or `DryRun` and whose response has a `Payload` does not load: AWS never sends one.
+
+### The status of an error
+
+The SDK retries by code and status, so an `error` with no `status` gets the one AWS gives it. The first row that fits
+decides:
+
+| The code | Status |
+|---|---|
+| is a number (`"404"`, what boto3 shows for an S3 `HeadObject` answer) | that number |
+| is an exception of the service with a status in the botocore model | the model's |
+| is an exception the model marks as the service's own fault (`KMSInternalException`) | 500 |
+| is in a table from the AWS documentation: S3, EC2, services that speak AWS JSON, common errors | the table's: S3 `InternalError` 500, `SlowDown` 503, `PreconditionFailed` 412; `AccessDeniedException` 400 for AWS JSON, else 403 |
+| is anything else | 400 |
+
+A code the botocore model does not have (S3 `InternalError`) needs `"unmodeled": true`. The tables, with the page of
+each, are in [`error-status.json`](../src/mockkit/data/error-status.json).
+
+`code` may be the exception's name or the code AWS sends; the caller sees what AWS sends. For SQS `QueueDoesNotExist` that
+is `AWS.SimpleQueueService.NonExistentQueue`, and `client.exceptions.QueueDoesNotExist` still catches it.
+
+A code that belongs to the service but that the called operation does not declare (`ConditionalCheckFailedException` for
+`GetItem`) still loads. `mockkit check FILE` and the end of the pytest run list it under "mockkit notes"; no warning is
+raised, so `filterwarnings = error` is not affected. `"unmodeled": true` in the error silences the note.
 
 ## HTTP stubs (`"http": [...]`)
 
@@ -104,6 +171,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)` |
+| ini `mockkit_complete_answers` | `true`: every AWS stub must hold the members the botocore model calls required (default `false`: a stub needs only the fields your code reads). `"partial": true` lets one stub out |
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
 | `env={"PAY_URL": "{url}"}` on the marker | Environment variables for the test; `{url}` is replaced with the HTTP server's address. The closest marker wins; the old values come back after the test |
 | `tls=True` on the marker (`HttpMock(tls=True)`) | The HTTP server speaks HTTPS with a certificate for `127.0.0.1` and `localhost`, signed by a throwaway CA. `{ca}` in `env=` (or `mockkit.http.ca_cert`) is the CA's PEM file; give it to the client so it checks the certificate ([OpenSearch guide](opensearch.md#https-and-tls)) |
@@ -111,6 +179,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_offline` | `true`: fake AWS keys and a fake account id, no AWS profile or other credential source, and any AWS call to a host that is not local is refused, from before the root `conftest.py` is imported. Off with `--mockkit-record` |
 | `--mockkit-fill` | At the end of each test, write a stub to start from for every call no stub answered into the test's first mock file (created if missing). Stubs already there are never changed; see [setup](setup.md) |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
+| `--mockkit-strict-age[=DAYS]` | A recording made with a botocore far from the installed one fails its test (without the option it is a note at the end of the run); with `=DAYS`, also one older than that ([recording](recording.md#old-recordings)) |
 
 ## Python API
 
@@ -118,12 +187,13 @@ fails with the first difference for each candidate stub.
 |---|---|
 | `AwsMock(entries, record=False)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
-| `Kit(*files, base=".", record=False, strict=True, settle=1.0)` | Both, from files; `verify()` with no arguments runs the teardown checks |
+| `Kit(*files, base=".", record=False, strict=True, settle=1.0, complete_answers=False, strict_age=False)` | Both, from files; `verify()` with no arguments runs the teardown checks |
 | `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order. An SDK's own retries are calls too: `.attempt` is 1, 2, 3, …, and `.waited` the seconds the SDK would have slept so far. "Gave up after 3 attempts, about 3 seconds": `kit.calls[-1].attempt == 3 and kit.calls[-1].waited <= 3` |
 | `kit.clock` | The clock of the test: `.now()`, `.advance(minutes=15)`, `.set(datetime)`, `with .frozen(using=None):` for the code under test ([time](flows.md#time)) |
 | `kit.verify(target, *, stub=None, times=None, at_least=None, at_most=None, match=None, plain=False, timeout=None, after=None)` | How often a call happened; no count = exactly once; returns the calls ([Mockito](mockito.md#verify-how-often)) |
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
+| `kit.expect_no_stub(target=None, *, any_thread=False)` | `with` block for a test that calls AWS without a stub on purpose; any other such call fails the test at the end. Counts the calls of the thread that entered the block; `target` (`"sqs.SendMessage"`) names the operation; the block fails when there was no such call |
 | `kit.mysql` | The MySQL server: `.committed`, `.rolled_back`, `.failover()`, `.drop_connections()`, `.down()`, `.reader` ([MySQL](mysql.md)) |
 | `kit.invoke(handler, event, *, function_name=None, timeout=3.0)` | Call a Lambda handler as AWS does; an HTTP request gives a checked `Response` ([requests](event-sources.md#a-request-and-its-answer)) |
 | `mockkit.sources` | Events for a handler: `rest_api`, `http_api`, `function_url`, `alb`, `dynamodb_stream`, `kinesis`, `s3`, `s3_test_event`, `scheduled_rule`, `scheduler` ([table](event-sources.md)) |
@@ -176,9 +246,10 @@ holds `$todo` does not load. A failed test shows the stub for an HTTP call nothi
 
 | Command | Does |
 |---|---|
-| `mockkit check FILE [--spec SPEC]` | AWS stubs against botocore models; HTTP stubs against the contract |
+| `mockkit check FILE [--spec SPEC]` | AWS stubs against botocore models, with a note for an error code the operation does not declare; HTTP stubs against the contract |
 | `mockkit openapi SPEC -o FILE [--seed N]` | One HTTP stub per operation: the spec's example, else seeded values |
 | `mockkit fake SCHEMA [--pointer P] --count N --cache FILE [--hint H] [--model M] [--refresh]` | Records from OpenAI, cached ([fake data](fake-data.md)) |
+| `mockkit doctor [PATH]` | The recordings under PATH by age, and which to record again |
 | `mockkit schema` | Print the JSON Schema of mock files |
 
 ## Editor help

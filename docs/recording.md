@@ -31,6 +31,22 @@ AWS_PROFILE=sandbox uv run pytest tests/test_x.py::test_y --mockkit-record
 - A test that fails, errors or is skipped never writes its recording.
 - Record mode accepts exactly one mock file per test.
 
+## Old recordings
+
+A recording says when it was made and with which botocore (`recorded` in the file). A service may answer differently
+today, so mockkit compares that with what is installed:
+
+| Where | What it says |
+|---|---|
+| End of the pytest run, "mockkit notes" | Recordings made with a botocore more than 100 releases, or more than one minor version (1.41 and 1.43), from the installed one. A note only: the test passes |
+| `--mockkit-strict-age` | Those fail the test instead |
+| `--mockkit-strict-age=90` | Also those made more than 90 days ago |
+| `mockkit doctor [PATH]` | Every mock file with AWS stubs, oldest first, and which to record again |
+
+A file without the header was written by hand or recorded before 0.11: its age is unknown. `mockkit doctor` and
+`--mockkit-strict-age` say so, and it does not fail. A version number does not show how many releases an earlier minor
+version had, so across two minor versions mockkit counts the least there can be.
+
 ## HTTP recording
 
 mockkit records AWS calls only. For third-party HTTP APIs, use
