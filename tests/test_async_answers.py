@@ -3,11 +3,13 @@
 import asyncio
 import json
 
+import boto3
 import pytest
 from aiobotocore.config import AioConfig
 from aiobotocore.endpoint import AioEndpoint
 from aiobotocore.response import StreamingBody
 from aiobotocore.session import get_session
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 from mockkit import AwsMock, Kit
@@ -144,3 +146,23 @@ def test_the_call_log_shows_each_try_and_the_backoff_not_slept():
         assert [c.attempt for c in kit.calls] == [1, 2, 3]
         waited = [c.waited for c in kit.calls]
         assert waited[0] == 0 < waited[1] < waited[2]
+
+
+@pytest.mark.parametrize("retries", MODES, ids=lambda r: r["mode"])
+@pytest.mark.parametrize("client", ["async", "boto3"])
+def test_a_backoff_of_no_seconds_is_still_a_retry(retries, client, monkeypatch):
+    """The backoff is a random part of a longest wait and can be 0: that means "again, now", not "do not retry"."""
+    monkeypatch.setattr("random.random", lambda: 0.0)  # legacy mode (not for DynamoDB, whose backoff is fixed)
+    monkeypatch.setattr("botocore.retries.standard.ExponentialBackoff.delay_amount", lambda self, context: 0.0)
+    throttle = {"service": "sqs", "operation": "ListQueues", "error": {"code": "ThrottlingException"}, "times": 1}
+    stubs = [throttle, {"service": "sqs", "operation": "ListQueues", "response": {}}]
+    if client == "async":
+
+        async def call(sqs):
+            return await sqs.list_queues()
+
+        assert run(stubs, "sqs", call, retries=retries)[1] == 2
+        return
+    with AwsMock(stubs) as m:
+        boto3.client("sqs", region_name=R, config=Config(retries=retries)).list_queues()
+    assert len(m.calls) == 2

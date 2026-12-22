@@ -62,6 +62,17 @@ def test_times_1_on_the_first_page_does_not_hide_the_dropped_token():
         orders(send_token=False)
 
 
+def test_a_dropped_token_does_not_get_the_first_page_of_the_next_listing():
+    """The same match, no `times`: the second listing would answer the call, and the code would read wrong items."""
+    kit = Kit(settle=0, strict=False)
+    kit.load_doc(
+        {"aws": [*QUERY, S("dynamodb", "Query", {"Items": [{"pk": "x"}]}, plain=True, match={"TableName": "t"})]}
+    )
+    with kit, kit.expect_no_stub(), pytest.raises(MockError) as e:
+        orders(send_token=False)
+    assert "inline#aws[2]: not looked at: the token of an earlier listing was dropped" in str(e.value)
+
+
 def test_another_token_gets_no_page():
     with AwsMock(QUERY):
         assert "LastEvaluatedKey" in table().query(KeyConditionExpression="pk = :p")

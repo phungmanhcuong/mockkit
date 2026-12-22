@@ -86,3 +86,29 @@ def test_the_limits_layer_raises_the_modeled_class():
 def test_a_code_that_is_neither_still_fails_at_load():
     with pytest.raises(MockError, match="not an error of sqs"):
         AwsMock([{"service": "sqs", "operation": "GetQueueUrl", "error": {"code": "NonExistentQueue"}}])
+
+
+def test_an_error_answer_does_not_get_the_entries_of_a_batch_that_was_refused_in_part():
+    """`Detail` that is not JSON fails its entry of a call that succeeds; a call that fails has no entries at all."""
+    entry = {"Source": "s", "DetailType": "d", "Detail": "{broken"}
+    stub = {"service": "events", "operation": "PutEvents", "error": {"code": "InternalException", "status": 400}}
+    with AwsMock([stub]), pytest.raises(ClientError) as e:
+        boto3.client("events", region_name=R).put_events(Entries=[entry])
+    assert set(e.value.response) == {"Error", "ResponseMetadata"}
+
+
+def test_an_event_stream_is_over_after_its_error():
+    """Code that catches the error and reads on gets nothing more, as from botocore's own stream."""
+    from botocore.exceptions import EventStreamError
+
+    text = {"contentBlockDelta": {"delta": {"text": "x"}, "contentBlockIndex": 0}}
+    stub = {
+        "service": "bedrock-runtime",
+        "operation": "ConverseStream",
+        "response": {"stream": [text, {"throttlingException": {"message": "slow"}}, text]},
+    }
+    with AwsMock([stub]):
+        stream = boto3.client("bedrock-runtime", region_name=R).converse_stream(modelId="m")["stream"]
+        with pytest.raises(EventStreamError):
+            list(stream)
+        assert list(stream) == []
