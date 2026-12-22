@@ -1,7 +1,8 @@
 """The parts of a mock file that start a test and check it at the end.
 
 `env`        environment variables for the test
-`resources`  moto tables (with items), queues, topics and buckets (with objects), made when the test starts
+`resources`  moto tables (with items), queues, topics, buckets (with objects), and what connects them: subscriptions,
+             rules and notifications; made when the test starts
 `expect`     what must be true when the test ends: queue contents, table contents, bucket contents, call counts
 
 All three are checked when the file is loaded: a misspelled key is an error, never a check that is skipped."""
@@ -21,9 +22,26 @@ if TYPE_CHECKING:
     from . import Kit
 
 KEYS = ("env", "resources", "expect")
-SERVICES = {"tables": "dynamodb", "queues": "sqs", "topics": "sns", "buckets": "s3"}
+SERVICES = {
+    "tables": "dynamodb",
+    "queues": "sqs",
+    "topics": "sns",
+    "buckets": "s3",
+    "subscriptions": "sns",
+    "rules": "events",
+    "notifications": "s3",
+}
+RESOURCE_KEYS = {  # the keys of one table, queue, ...; those of the last three and the queue are the helpers' options
+    "tables": {"key", "sort", "items", "gsi", "lsi", "stream", "ttl"},
+    "queues": {
+        *("name", "visibility_timeout", "delay_seconds", "dead_letter", "max_receive_count"),
+        "content_based_deduplication",
+    },
+    "subscriptions": {"topic", "to", "filter_policy", "filter_scope", "raw"},
+    "rules": {"pattern", "to", "bus", "enabled"},
+    "notifications": {"bucket", "to", "events", "prefix", "suffix"},
+}
 EXPECT = ("queues", "tables", "buckets", "calls")
-TABLE_KEYS = {"key", "sort", "items"}
 PLACE = re.compile(r"\{(queue|topic)\.([^{}\s]+)\}")
 OPERATORS = ({"$regex"}, {"$exists"}, {"$json"}, {"$unordered"})
 MAX_MESSAGES = 10_000
@@ -142,9 +160,12 @@ class Scene:
     def __init__(self) -> None:
         self.env: dict[str, str] = {}
         self.tables: dict[str, dict] = {}
-        self.queues: list[str] = []
+        self.queues: dict[str, dict] = {}  # name -> its options
         self.topics: list[str] = []
         self.buckets: dict[str, dict[str, bytes]] = {}
+        self.subscriptions: list[dict] = []
+        self.rules: dict[str, dict] = {}
+        self.notifications: list[dict] = []
         self.expect: dict[str, dict] = {k: {} for k in EXPECT}
         self.names: dict[str, str] = {}  # "queue.ship" -> its URL, "topic.x" -> its ARN, once created
         self.checked = False  # the end checks ran (once, also when the plugin ran them before the mocks stop)
@@ -177,10 +198,23 @@ class Scene:
                 res.get("tables", {}), dict, f"{name}: resources.tables", "an object of table names"
             ).items()
         }
-        queues = _only(res.get("queues", []), list, f"{name}: resources.queues", 'a list of names, e.g. ["jobs"]')
+        queue_list = _only(res.get("queues", []), list, f"{name}: resources.queues", 'a list of names, e.g. ["jobs"]')
+        queue_options = [self._queue(q, f"{name}: resources.queues") for q in queue_list]
+        queues = [q["name"] for q in queue_options]
         topics = _only(res.get("topics", []), list, f"{name}: resources.topics", 'a list of names, e.g. ["news"]')
         for n in [*queues, *topics]:
             _only(n, str, f"{name}: a queue or topic name", "text")
+        connections = {
+            part: [
+                self._connection(c, needed, part, f"{name}: resources.{part}[{i}]")
+                for i, c in enumerate(_only(res.get(part, []), list, f"{name}: resources.{part}", "a list of objects"))
+            ]
+            for part, needed in (("subscriptions", "topic"), ("notifications", "bucket"))
+        }
+        rules = {
+            n: self._connection(r, "pattern", "rules", f"{name}: resources.rules.{n}")
+            for n, r in _only(res.get("rules", {}), dict, f"{name}: resources.rules", "an object of rule names").items()
+        }
         buckets: dict[str, dict[str, bytes]] = {}
         for b, objects in _only(
             res.get("buckets", {}), dict, f"{name}: resources.buckets", "an object of bucket names"
@@ -212,6 +246,7 @@ class Scene:
             + [f"queue {n}" for n in queues if n in self.queues or queues.count(n) > 1]
             + [f"topic {n}" for n in topics if n in self.topics or topics.count(n) > 1]
             + [f"bucket {n}" for n in buckets if n in self.buckets]
+            + [f"rule {n}" for n in rules if n in self.rules]
             + [f"expect.{k}.{n}" for k in EXPECT for n in checks[k] if n in self.expect[k]]
         )
         if twice:
@@ -219,11 +254,35 @@ class Scene:
         for k, v in env.items():
             self.env.setdefault(k, v)
         self.tables.update(tables)
-        self.queues += queues
+        self.queues.update({q.pop("name"): q for q in queue_options})
+        self.subscriptions += connections["subscriptions"]
+        self.notifications += connections["notifications"]
+        self.rules.update(rules)
         self.topics += topics
         self.buckets.update(buckets)
         for k in EXPECT:
             self.expect[k].update(checks[k])
+
+    @staticmethod
+    def _queue(q: Any, what: str) -> dict:
+        """A name, or an object with the name and the options of `mockkit.queue`."""
+        if isinstance(q, str):
+            return {"name": q}
+        _only(q, (str, dict), f"{what}: a queue", 'a name or an object like {"name": "jobs", "delay_seconds": 5}')
+        _keys(q, RESOURCE_KEYS["queues"], what)
+        if not isinstance(q.get("name"), str):
+            raise MockError(f"{what}: a queue needs a name; got {q!r}")
+        return dict(q)
+
+    @staticmethod
+    def _connection(c: Any, needed: str, part: str, what: str) -> dict:
+        """A subscription, rule or notification: what it is for, and where it sends."""
+        _only(c, dict, what, f"an object with {needed!r} and 'to'")
+        _keys(c, RESOURCE_KEYS[part], what)
+        for k in (needed, "to"):
+            if k not in c:
+                raise MockError(f"{what} needs {k!r}")
+        return dict(c)
 
     @staticmethod
     def _table(n: str, t: Any, name: str) -> dict:
@@ -231,8 +290,8 @@ class Scene:
         if isinstance(t, list):
             t = {"items": t}
         _only(t, dict, what, 'a list of items, or {"key": "pk", "sort": "sk", "items": [...]}')
-        _keys(t, TABLE_KEYS, what)
-        out = {"key": t.get("key", "pk"), "sort": t.get("sort"), "items": t.get("items", [])}
+        _keys(t, RESOURCE_KEYS["tables"], what)
+        out = {**t, "key": t.get("key", "pk"), "sort": t.get("sort"), "items": t.get("items", [])}
         _only(out["key"], str, f"{what}.key", "the name of the partition key")
         if out["sort"] is not None:
             _only(out["sort"], str, f"{what}.sort", "the name of the sort key")
@@ -254,8 +313,7 @@ class Scene:
 
     def services(self) -> tuple[str, ...]:
         """The moto services the declared resources need."""
-        used = {"tables": self.tables, "queues": self.queues, "topics": self.topics, "buckets": self.buckets}
-        return tuple(sorted(SERVICES[k] for k, v in used.items() if v))
+        return tuple(sorted({service for part, service in SERVICES.items() if getattr(self, part)}))
 
     # -- start ---------------------------------------------------------------------------------------------
     def create(self, kit: Kit) -> None:
@@ -273,9 +331,15 @@ class Scene:
 
             self._region = boto3.session.Session().region_name  # the test's code may switch region later
         for n, t in self.tables.items():
-            kit.table(n, *t["items"], key=t["key"], sort=t["sort"])
-        for n in self.queues:
-            self.names[f"queue.{n}"] = kit.queue(n)
+            kit.table(n, *t["items"], **{k: v for k, v in t.items() if k != "items"})
+        policy = ("dead_letter", "max_receive_count")
+        for n, options in self.queues.items():
+            whole = any(k in options for k in policy) and not all(k in options for k in policy)
+            own = options if whole else {k: v for k, v in options.items() if k not in policy}
+            self.names[f"queue.{n}"] = kit.queue(n, **own)
+        for n, options in self.queues.items():  # when every queue is there, in whatever order the file has them
+            if "dead_letter" in options:
+                moto_backend.redrive(n, options["dead_letter"], options["max_receive_count"], None)
         for n in self.topics:
             self.names[f"topic.{n}"] = kit.topic(n)
         if self.buckets:
@@ -287,6 +351,12 @@ class Scene:
                     s3 = boto3.client("s3")
                     for key, body in objects.items():
                         s3.put_object(Bucket=b, Key=key, Body=body)
+        for s in self.subscriptions:
+            kit.subscription(**s)
+        for n, r in self.rules.items():
+            kit.rule(n, **r)
+        for one in self.notifications:  # after the first objects: they were there before the test
+            kit.notification(**one)
 
     def expand(self, name: str, text: str) -> str:
         """`{queue.NAME}` -> the queue's URL, `{topic.NAME}` -> the topic's ARN. Other braces are left alone."""

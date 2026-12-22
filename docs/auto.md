@@ -110,7 +110,7 @@ API calls ([getting started](getting-started.md)):
 | Section | When | What it does |
 |---|---|---|
 | `env` | start | Sets environment variables for the test |
-| `resources` | start | Makes tables, queues, topics and buckets in [moto](flows.md#moto), with their first content |
+| `resources` | start | Makes tables, queues, topics and buckets in [moto](flows.md#moto), with their first content, and the subscriptions, rules and notifications between them |
 | `expect` | end | Checks what the queues, tables and buckets hold, and how often calls happened |
 
 <!-- file: examples/auto/mocks/test_orders/test_ship.json -->
@@ -161,17 +161,24 @@ services by what it declares.
 |---|---|---|
 | `tables` | `"orders": [{"pk": "o-1"}]` | A list of items. The key is `pk`. `[]` makes an empty table |
 | | `"prices": {"key": "sku", "sort": "day", "items": [...]}` | Your own key names. `sort` (a sort key) and `items` can be left out. A key is text unless the first item gives it a number |
+| | `"orders": {"gsi": {"by-status": {"key": "status", "sort": "day"}}, "lsi": {"by-day": {"sort": "day"}}, "ttl": "expires", "stream": true}` | Indexes with their keys (all attributes are in them), the TTL attribute, a stream |
 | `queues` | `["ship", "jobs.fifo"]` | A name that ends in `.fifo` makes a FIFO queue |
+| | `[{"name": "ship", "dead_letter": "ship-dead", "max_receive_count": 3}, "ship-dead"]` | Also `visibility_timeout`, `delay_seconds`, `content_based_deduplication` |
 | `topics` | `["news"]` | |
 | `buckets` | `"labels": {"o-1.txt": "LBL-1"}` | Key to text |
 | | `"files": {"logo.png": {"file": "logo.png"}}` | A file next to the mock file |
 | | `"files": {"raw": {"$b64": "AAH/"}}` | Bytes as base64 |
 | | `"out": {}` | An empty bucket |
+| `subscriptions` | `[{"topic": "news", "to": "ship", "filter_policy": {"kind": ["order"]}}]` | `to` is a queue, or a function: `"lambda:mailer"`. Also `"filter_scope": "body"`, `"raw": true` |
+| `rules` | `{"placed": {"pattern": {"source": ["shop"]}, "to": ["ship", "lambda:react"]}}` | Also `"bus": "shop"`, `"enabled": false` |
+| `notifications` | `[{"bucket": "files", "to": "lambda:scan", "prefix": "in/"}]` | Also `suffix`, `events` (default `["ObjectCreated:*"]`). The first objects of the bucket send nothing |
 
 These are made before your test starts, and they are gone when it ends. Making them is not counted as a call of
 your test.
 
-Indexes, versioned buckets, an empty table with a number key, and anything else: make them in Python with the
+The last three decide who gets a message in a flow: see [routing](flows.md#routing-subscriptions-rules-and-notifications).
+
+Versioned buckets, an empty table with a number key, and anything else: make them in Python with the
 [moto helpers](flows.md#moto) or boto3. For a service that the file's `resources` do not use, name it on the
 marker, such as `@pytest.mark.mockkit(moto=["dynamodb"])`. `expect` can only check what `resources` declares;
 check the rest in the test.

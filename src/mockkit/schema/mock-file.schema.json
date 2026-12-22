@@ -272,7 +272,7 @@
       "additionalProperties": false,
       "properties": {
         "tables": {
-          "description": "DynamoDB tables: a list of items (key \"pk\"), or {key, sort, items}.",
+          "description": "DynamoDB tables: a list of items (key \"pk\"), or {key, sort, items, gsi, lsi, stream, ttl}.",
           "type": "object",
           "additionalProperties": {
             "anyOf": [
@@ -297,6 +297,52 @@
                     "items": {
                       "type": "object"
                     }
+                  },
+                  "gsi": {
+                    "description": "Global secondary indexes: name -> its keys. All attributes are projected.",
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "key"
+                      ],
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "sort": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "lsi": {
+                    "description": "Local secondary indexes: name -> its sort key.",
+                    "type": "object",
+                    "additionalProperties": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "sort"
+                      ],
+                      "properties": {
+                        "sort": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "stream": {
+                    "description": "true (NEW_AND_OLD_IMAGES) or a StreamViewType: later writes go to the table's stream.",
+                    "type": [
+                      "boolean",
+                      "string"
+                    ]
+                  },
+                  "ttl": {
+                    "description": "The attribute with the expiry time.",
+                    "type": "string"
                   }
                 }
               }
@@ -304,10 +350,47 @@
           }
         },
         "queues": {
-          "description": "SQS queue names; a name ending in .fifo makes a FIFO queue.",
+          "description": "SQS queues: a name, or an object with the name and its attributes; a name ending in .fifo makes a FIFO queue.",
           "type": "array",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "visibility_timeout": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 43200
+                  },
+                  "delay_seconds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 900
+                  },
+                  "dead_letter": {
+                    "description": "The name of another declared queue; goes with max_receive_count.",
+                    "type": "string"
+                  },
+                  "max_receive_count": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "content_based_deduplication": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            ]
           }
         },
         "topics": {
@@ -353,6 +436,114 @@
                   "additionalProperties": false
                 }
               ]
+            }
+          }
+        },
+        "subscriptions": {
+          "description": "SNS subscriptions.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "topic",
+              "to"
+            ],
+            "properties": {
+              "topic": {
+                "type": "string"
+              },
+              "to": {
+                "description": "A queue (\"pack\") or a function (\"lambda:mailer\").",
+                "type": "string"
+              },
+              "filter_policy": {
+                "type": "object"
+              },
+              "filter_scope": {
+                "description": "What the filter policy looks at (default: attributes).",
+                "enum": [
+                  "attributes",
+                  "body"
+                ]
+              },
+              "raw": {
+                "description": "Raw message delivery: no SNS envelope in the queue.",
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "rules": {
+          "description": "EventBridge rules: rule name -> its pattern and targets.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "pattern",
+              "to"
+            ],
+            "properties": {
+              "pattern": {
+                "type": "object"
+              },
+              "to": {
+                "description": "Queues (\"audit\") and functions (\"lambda:react\").",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
+                  }
+                ]
+              },
+              "bus": {
+                "description": "Made if it is not there (default: the default bus).",
+                "type": "string"
+              },
+              "enabled": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "notifications": {
+          "description": "S3 event notifications.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "bucket",
+              "to"
+            ],
+            "properties": {
+              "bucket": {
+                "type": "string"
+              },
+              "to": {
+                "description": "A queue (\"scan\"), a function (\"lambda:scan\") or a topic (\"sns:files\").",
+                "type": "string"
+              },
+              "events": {
+                "description": "Event types (default: [\"ObjectCreated:*\"]).",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "prefix": {
+                "type": "string"
+              },
+              "suffix": {
+                "type": "string"
+              }
             }
           }
         }
