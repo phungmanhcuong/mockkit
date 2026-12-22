@@ -426,6 +426,17 @@ class Kit:
 
         return moto_backend.table(name, items, key, sort, region)
 
+    def invoke(
+        self, handler: Callable[..., Any], event: dict, *, function_name: str | None = None, timeout: float = 3.0
+    ) -> Any:
+        """Call a Lambda handler as AWS does: a copy of the event, a context object, AWS_LAMBDA_FUNCTION_NAME and
+        AWS_REGION set. For an HTTP request (`sources.rest_api`, `http_api`, `function_url`, `alb`) the answer is
+        checked against the format AWS documents and returned as a `sources.Response` (`.status`, `.headers`,
+        `.json()`); for any other event the handler's own value is returned. An error of the handler is raised."""
+        from . import sources
+
+        return sources.invoke(self, handler, event, function_name=function_name, timeout=timeout)
+
     def queue(self, name: str, region: str | None = None) -> str:
         """With moto: create an SQS queue and return its URL."""
         self._needs_moto("sqs")
