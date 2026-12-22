@@ -170,19 +170,46 @@ The mock file is the same file you would put on a Python test (see [getting star
 | `input` | case | A list is the positional arguments. An object with only `args` and `kwargs` gives both. Any other object is the keyword arguments |
 | `input_file` | case | A JSON file with the input, in the same forms |
 | `event`, `event_file`, `context` | Lambda case | The event (inline or from a file), and context fields to set (`function_name`, `timeout`, anything else) |
-| `output` | case | The value the function must return, compared exactly: no extra keys, same list length, `true` is not `1` |
+| `output` | case | The value the function must return, compared exactly: no extra keys, same list length, `true` is not `1`. Numbers compare by value: `1` equals `1.0` |
 | `output_file` | case | The same, read from a JSON file |
-| `raises` | case | `{"type": "KeyError", "match": "regex"}` instead of `output`: the function must raise it (the type is matched by name, also on a parent class) |
-| `partial` | case | `true`: extra keys in returned objects are fine |
+| `raises` | case | `{"type": "KeyError", "match": "regex"}` instead of `output`: the function must raise it ([errors](#an-expected-error)) |
+| `partial` | case | `true`: extra keys in returned objects are fine, at every level and inside `$json` and `$unordered`. An `output` of `{}` with `partial` is refused: any object passes it |
 | `mocks` | case | The mock file, relative to the cases file. No `mocks`: any AWS call fails the case |
 
 Exactly one of `output`, `output_file`, `raises` per case. A case with none of them is an error, not a pass.
 
 ## Operators in `output`
 
-The match language of the mock files works anywhere in the expected output, so ids and times need no exact value:
-`{"$regex": "^2026-"}` (a string), `{"$json": {...}}` (a string that holds JSON, matched as JSON),
-`{"$unordered": [...]}` (a list, any order), and `{"$exists": false}` as the value of a key that must be absent.
+The operators of the mock files work anywhere in the expected output, so ids and times need no exact value:
+
+| Operator | The returned value must be |
+|---|---|
+| `{"$regex": "^2026-"}` | text in which the pattern is found, anywhere unless you write `^` and `$` ([details](reference.md#matching)) |
+| `{"$json": {...}}` | text that holds this JSON, exactly. An object that is not text fails |
+| `{"$unordered": [...]}` | a list with exactly these items, in any order |
+| `{"$exists": false}` | absent (as the value of a key). `true`: there, whatever its value, also `null` |
+
+In a stub's `match`, `$json` and `$unordered` allow extra keys, because a stub matches a part of the request. In `output`
+they do not, unless the case says `"partial": true`.
+
+## An expected error
+
+| You write | It passes for |
+|---|---|
+| `"type": "KeyError"` | an error whose class, or a parent class, has this name |
+| `"type": "botocore.exceptions.ClientError"` | the same, and the class must come from this module |
+| `"type": "ClientError", "match": "\\(ThrottlingException\\)"` | an AWS error with this code: botocore puts the code in the message, in brackets |
+| `"type": "ConditionalCheckFailedException"` | an AWS error that has its own class in boto3 |
+
+`match` is searched anywhere in the message. `Exception`, `BaseException` and `object` need a `match`, because any error,
+also a bug, would pass. A `TypeError` because the `input` does not fit the function's parameters (a misspelled key) fails
+the case as an input mistake; it never counts as the expected error.
+
+## How often a call may happen
+
+A stub answers every call that matches it, so a function that sends a message three times passes with one stub. Say how
+often in the mock file: `"expect": {"calls": {"sqs.SendMessage": 1}}` is exact, and `"times": 1` on the stub makes a
+second call fail.
 
 ## What fails, and what it says
 
@@ -196,10 +223,13 @@ ship.cases.json: case 'a paid order is queued'
   actual:   {...}
 ```
 
-A mistake in the file (unknown key, missing file, two outputs, a duplicate name, a bad `call`) is a collection error with
-the reason, before any case runs. Editors can complete and check the file: `mockkit schema --cases > cases.schema.json`
+A mistake in the file (unknown key, a key given twice, missing file, two outputs, a duplicate name, a bad `call`, an
+operator that cannot check anything such as `"$exists": "false"`) is a collection error with the reason, before any case
+runs. Editors can complete and check the file: `mockkit schema --cases > cases.schema.json`
 and point `$schema` at it.
 
+An `async def` function is awaited, and its result is the output.
+
 Not in cases files: `--mockkit-fill` and `--mockkit-record` (write the mock file by hand or with a Python test first),
-async functions, and calls to your own HTTP server (a case calls a function; an `http` stub still answers what that
+and calls to your own HTTP server (a case calls a function; an `http` stub still answers what that
 function sends out).

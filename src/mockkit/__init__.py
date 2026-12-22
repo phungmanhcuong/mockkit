@@ -13,7 +13,7 @@ from .http import HttpMock, SigV4Credentials
 from .mysql import MysqlMock
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
-from .spec import MockError, load, prepare_doc
+from .spec import MockError, check_operators, load, prepare_doc
 from .tlsutil import TlsMaterial
 
 __all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "Call", "load"]
@@ -90,12 +90,10 @@ class Kit:
     def _load_skipping_todo(p: Path) -> dict:
         """--mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the
         test. Another test that shares the file (pytest-xdist) may have just added it."""
-        import json
-
-        from .spec import unfinished
+        from .spec import read_file, unfinished
 
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            raw = read_file(p)
         except (OSError, ValueError) as e:
             raise MockError(f"mock file {p}: {e}") from None
         if isinstance(raw, dict):
@@ -664,6 +662,7 @@ class Kit:
 
         if match is not None and not isinstance(match, dict):
             raise MockError(f"{label}: match must be an object, e.g. {{'json': {{'amount': 3000}}}}; got {match!r}")
+        check_operators(match, f"{label}: match")  # `"$exists": "false"` would make times=0 pass
         text = json.dumps(match, default=repr) if match is not None else ""
         unknown = sorted(set(REF.findall(text)) - self.memory.names)
         if unknown:  # a misspelt name would be compared as plain text, and times=0 would pass

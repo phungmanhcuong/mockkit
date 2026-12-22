@@ -15,7 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .spec import MockError, matches
+from .spec import MockError, check_operators, matches
 
 if TYPE_CHECKING:
     from . import Kit
@@ -107,7 +107,7 @@ def same(expected: Any, actual: Any) -> bool:
         absent = {k for k, v in expected.items() if v == {"$exists": False}}
         if set(expected) - absent != set(actual):
             return False
-        return all(same(v, actual[k]) for k, v in expected.items() if k not in absent)
+        return all(v == {"$exists": True} or same(v, actual[k]) for k, v in expected.items() if k not in absent)
     if isinstance(expected, list) and isinstance(actual, AnyOrder):
         return same_items(expected, list(actual))
     if isinstance(expected, list):
@@ -168,6 +168,9 @@ class Scene:
         _keys(res, SERVICES, f"{name}: resources")
         exp = _only(doc.get("expect", {}), dict, f"{name}: `expect`", "an object")
         _keys(exp, EXPECT, f"{name}: expect")
+        for what, part in [("expect", doc.get("expect")), *((f"expect.{k}", v) for k, v in exp.items())]:
+            if part == {}:
+                raise MockError(f"{name}: `{what}` is empty, so it checks nothing; say what must be true, or delete it")
         tables = {
             n: self._table(n, t, name)
             for n, t in _only(
@@ -187,10 +190,12 @@ class Scene:
         checks: dict[str, dict] = {k: _only(exp.get(k, {}), dict, f"{name}: expect.{k}", "an object") for k in EXPECT}
         for q, want in checks["queues"].items():
             _only(want, list, f"{name}: expect.queues.{q}", "the list of messages the queue must hold")
+            check_operators(want, f"{name}: expect.queues.{q}")
         for t, want in checks["tables"].items():
             _only(want, list, f"{name}: expect.tables.{t}", "the list of items the table must hold")
             for item in want:
                 _only(item, dict, f"{name}: expect.tables.{t}: an item", "an object")
+            check_operators(want, f"{name}: expect.tables.{t}")
         held: dict[str, dict[str, bytes]] = {}
         for b, want in checks["buckets"].items():
             _only(want, dict, f"{name}: expect.buckets.{b}", "an object of keys to content")
