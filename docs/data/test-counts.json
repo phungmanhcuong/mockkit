@@ -130,7 +130,7 @@
   "tests/test_weather.py": 28,
   "tests/test_weather_docs.py": 11,
   "tests/test_weather_plugin.py": 12,
-  "tests/test_weather_rules.py": 79,
+  "tests/test_weather_rules.py": 92,
   "tests/test_wire_answers.py": 17
  }
 }
