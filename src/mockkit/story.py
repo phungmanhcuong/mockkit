@@ -672,6 +672,9 @@ class Story:
         if result._error is not None and not result._checked:
             self._fail(result._step, result._error)
             raise result._error
+        clean = [message] if result._error is None and not result._step.detail else []  # not one that is tried again
+        for m in self.kit.weather.again(self._delivery, c, clean):
+            self._run_now(m, c)
 
     def _after_when(self) -> None:
         __tracebackhide__ = True
@@ -688,7 +691,7 @@ class Story:
         """Hand over messages until none is left that may go now."""
         __tracebackhide__ = True
         while (item := self._waiting.next(only)) is not None:
-            message, c = item
+            message, c = self.kit.weather.reorder(self._waiting, item)
             if c.poller:
                 self._poll(c, self._waiting.take(c, c.batch_size))
                 continue
@@ -741,7 +744,7 @@ class Story:
 
             return sources.deliver(self, c, batch, times)
         result, handled = self._receive(c, batch)
-        again = handled if self._delivery == "twice" else []
+        again = handled if self._delivery == "twice" else self.kit.weather.again(self._delivery, c, handled)
         for _ in range(times - 1):
             batch = [
                 m for m in batch if m in handled or self._waiting.remove(m, c)
@@ -1004,6 +1007,7 @@ class Story:
 
     # -- bookkeeping --------------------------------------------------------------------------------------------
     def _start(self, keyword: str, text: str) -> Step:
+        self.kit.weather.resting = keyword != "When"  # what prepares or checks is not the code under test
         step = Step(keyword, text, marks=(len(self.kit.http.contract_violations), len(self.kit.http.unmatched)))
         self.steps.append(step)
         return step

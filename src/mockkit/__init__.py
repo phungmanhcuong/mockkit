@@ -18,6 +18,7 @@ from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
 from .spec import MockError, check_operators, load, prepare_doc
 from .tlsutil import TlsMaterial
+from .weather import Weather
 
 __all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "Call", "load"]
 
@@ -46,6 +47,8 @@ class Kit:
         strict_age: bool | int = False,
         deny: list[dict] | None = None,
         policy: dict | str | Path | None = None,
+        weather: str | list[str] | Weather | None = None,
+        seed: int | None = None,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -68,6 +71,8 @@ class Kit:
         self.moto, self._moto = tuple(moto), None
         self._stoppers: list[Callable[[], None]] = []  # run before moto stops
         self.aws = AwsMock(record=record, limits=limits, complete_answers=complete_answers)
+        # what AWS is allowed to do to the code: "rough", or effects by name (see weather.py)
+        self.weather = self.aws.weather = weather if isinstance(weather, Weather) else Weather(weather, seed)
         self.clock = self.aws.clock  # one clock: event times, S3 sequencers, SQS delays (see clock.py)
         self.aws.moto = self.moto
         self.http = HttpMock(
@@ -177,6 +182,8 @@ class Kit:
             self._add_access(doc, name, folder)  # checked when the document was prepared
             if "limits" in doc and not self._file_limits:
                 self.aws.limits, self._file_limits = doc["limits"], True
+            if "weather" in doc:
+                self.weather.choose(doc["weather"], name)
             return doc
         except BaseException:  # a file that fails to load leaves nothing behind
             del self.aws.entries[n_aws:]

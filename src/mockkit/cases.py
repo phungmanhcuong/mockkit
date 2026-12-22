@@ -442,6 +442,7 @@ def run(
     limits: bool | str = True,
     complete_answers: bool = False,
     strict_age: bool | int = False,
+    weather: Any = None,
 ) -> list[str]:
     """Run one case: mocks on, call, compare. Raises CaseFailed (or MockError for a mock problem) when it fails;
     returns the notes about its mock file."""
@@ -455,6 +456,7 @@ def run(
         limits=limits,
         complete_answers=complete_answers,
         strict_age=strict_age,
+        weather=weather,
     )
     kit.where, kit.expects_error = f"{c.file.name}: case {c.name!r}", c.raises is not None
     problem: str | None = None

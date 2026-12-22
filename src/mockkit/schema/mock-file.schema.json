@@ -38,6 +38,19 @@
         {"type": "object", "required": ["Statement"], "properties": {"Statement": {"type": ["array", "object"]}}}
       ]
     },
+    "weather": {
+      "description": "What AWS is allowed to do to the code: calm (nothing), rough (everything), or effects by name (docs/weather.md). Wins over --mockkit-weather; the marker wins over it.",
+      "anyOf": [
+        {"enum": ["calm", "rough"]},
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "enum": ["duplicate", "reorder", "stale_read", "partial_batch", "throttle", "fewer_messages", "empty_page"]
+          }
+        }
+      ]
+    },
     "recorded": {
       "description": "Written by --mockkit-record: when, with which botocore and mockkit, and in which Regions.",
       "type": "object",
