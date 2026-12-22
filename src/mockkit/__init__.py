@@ -846,11 +846,16 @@ class Kit:
             if ident != self._thread or kind in ("answer", "no stub")  # these count in any thread, caught or not
         ]
 
-    def expect_no_stub(self) -> _ExpectNoStub:
+    def expect_no_stub(self, target: str | None = None, *, any_thread: bool = False) -> _ExpectNoStub:
         """`with kit.expect_no_stub():` for a test that calls AWS without a stub on purpose (and catches the
         MockError). A no-stub call anywhere else fails the test at the end, even when the code under test caught
-        the error; here it is expected, and the block fails if no such call happens."""
-        return _ExpectNoStub(self)
+        the error; here it is expected, and the block fails if no such call happens. Only calls of the thread that
+        entered the block count, unless `any_thread=True`; `target`, such as "sqs.SendMessage", names the operation."""
+        if target is not None:
+            kind, target, _ = parse_target(target)
+            if kind != "aws":
+                raise MockError(f"{target!r}: expect_no_stub takes an AWS target, e.g. 'sqs.SendMessage'")
+        return _ExpectNoStub(self, target, any_thread)
 
     def notes(self) -> list[str]:
         """What looks wrong in the loaded files but is no error. The pytest plugin prints it at the end of the run: a
@@ -875,23 +880,39 @@ class Kit:
 
 
 class _ExpectNoStub:
-    """The calls with no stub made inside the block are expected: they leave the end-of-test problems."""
+    """The calls with no stub made inside the block are expected: they leave the end-of-test problems. They are kept
+    in `aws.expected`, so that an enclosing block sees them too."""
 
-    def __init__(self, kit: Kit) -> None:
-        self.kit = kit
+    def __init__(self, kit: Kit, target: str | None, any_thread: bool) -> None:
+        self.kit, self.target, self.any_thread = kit, target, any_thread
 
     def __enter__(self) -> _ExpectNoStub:
+        import threading
+
+        self.thread = threading.get_ident()
         with self.kit.aws._lock:
-            self.start = len(self.kit.aws.errors)
+            self.before = self.kit.aws.errors + self.kit.aws.expected
         return self
 
+    def _fits(self, error: tuple) -> bool:
+        (thread, _), target, _, _ = error
+        return (self.any_thread or thread == self.thread) and self.target in (None, target)
+
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
-        with self.kit.aws._lock:
-            errors = self.kit.aws.errors
-            seen = [e for e in errors[self.start :] if e[2] == "no stub"]
-            errors[self.start :] = [e for e in errors[self.start :] if e[2] != "no stub"]
+        aws, before = self.kit.aws, {id(e) for e in self.before}
+        with aws._lock:
+            new = [e for e in aws.errors + aws.expected if id(e) not in before and e[2] == "no stub"]
+            seen = [e for e in new if self._fits(e)]
+            taken = {id(e) for e in seen}
+            aws.expected += [e for e in aws.errors if id(e) in taken]
+            aws.errors[:] = [e for e in aws.errors if id(e) not in taken]
         if exc_type is None and not seen:
-            raise MockError("expected a call with no stub inside kit.expect_no_stub(), but there was none")
+            what = f" to {self.target}" if self.target else ""
+            others = ", ".join(dict.fromkeys(f"{target} in thread {name}" for (_, name), target, _, _ in new))
+            raise MockError(
+                f"expected a call with no stub{what} inside kit.expect_no_stub(), but there was none"
+                + (f"; other calls with no stub: {others} (any_thread=True counts every thread)" if others else "")
+            )
 
 
 def _wants_mysql(stubs: Any) -> bool:

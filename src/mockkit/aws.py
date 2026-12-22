@@ -1119,6 +1119,7 @@ class AwsMock:
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures
+        self.expected: list[tuple[tuple[int, str], str, str, str]] = []  # those a kit.expect_no_stub() block took
         self.busy = 0  # answers being worked out right now (answer functions run outside every lock)
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
         self._lock = threading.Lock()
