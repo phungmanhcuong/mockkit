@@ -67,6 +67,7 @@ show_missing = true
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+respect-gitignore = false  # a line in .gitignore must not take a file out of the check; .venv is excluded by default
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
@@ -82,7 +83,14 @@ disallow_any_generics = false   # mock files are free-form JSON: plain dict/list
 warn_return_any = false
 
 [tool.mutmut]
-# Mutation testing on a schedule, not on every push (roadmap 3.3): `uv run --with mutmut mutmut run`.
-source_paths = ["src/mockkit/limits.py"]
-pytest_add_cli_args_test_selection = ["tests/test_limits.py"]
-also_copy = ["src", "tests", "conformance"]
+# Mutation testing on a schedule, not on every push (roadmap 3.3): `uv run --with mutmut==3.10.0 mutmut run`.
+# Each module has an entry in docs/data/mutation-score.json (tools/mutation_ratchet.py).
+source_paths = ["src/mockkit/limits.py", "src/mockkit/spec.py", "src/mockkit/events.py", "src/mockkit/cases.py"]
+pytest_add_cli_args_test_selection = [
+    "tests/test_limits.py",
+    "tests/test_cases.py",
+    "tests/test_flow.py",
+    "tests/test_clock.py",
+    "tests/test_opensearch.py",
+]
+also_copy = ["src", "tests", "conformance", "docs", "examples"]

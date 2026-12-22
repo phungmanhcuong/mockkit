@@ -1,14 +1,41 @@
 # The definition of done. A change to these paths needs the owner's review (ruleset: require code-owner review).
+# Equal to tools/freeze-list.json, which the guard and the local lock read; tests/test_dod_freeze_list.py compares them.
 /tests/                         @phungmanhcuong
 /examples/                      @phungmanhcuong
 /conformance/                   @phungmanhcuong
 /fidelity/                      @phungmanhcuong
 /tools/                         @phungmanhcuong
 /.github/                       @phungmanhcuong
+/.gitignore                     @phungmanhcuong
 /pyproject.toml                 @phungmanhcuong
 /uv.lock                        @phungmanhcuong
 /sonar-project.properties       @phungmanhcuong
 /CONTRIBUTING.md                @phungmanhcuong
+/docs/definition-of-done.md     @phungmanhcuong
 /docs/services.md               @phungmanhcuong
 /docs/data/                     @phungmanhcuong
+
+# Product code and data that can change what the checks see: reviewed, not frozen.
 /src/mockkit/pytest_plugin.py   @phungmanhcuong
+/src/mockkit/data/              @phungmanhcuong
+/src/mockkit/schema/            @phungmanhcuong
+
+# Settings files that pytest, coverage, ruff, mypy, uv or Python load on their own, anywhere in the tree.
+conftest.py                     @phungmanhcuong
+pytest.ini                      @phungmanhcuong
+.pytest.ini                     @phungmanhcuong
+pytest.toml                     @phungmanhcuong
+.pytest.toml                    @phungmanhcuong
+tox.ini                         @phungmanhcuong
+setup.cfg                       @phungmanhcuong
+.coveragerc                     @phungmanhcuong
+.coveragerc.toml                @phungmanhcuong
+mypy.ini                        @phungmanhcuong
+.mypy.ini                       @phungmanhcuong
+ruff.toml                       @phungmanhcuong
+.ruff.toml                      @phungmanhcuong
+uv.toml                         @phungmanhcuong
+pyproject.toml                  @phungmanhcuong
+sitecustomize.py                @phungmanhcuong
+usercustomize.py                @phungmanhcuong
+*.pth                           @phungmanhcuong

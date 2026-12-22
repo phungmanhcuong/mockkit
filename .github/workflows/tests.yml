@@ -16,11 +16,21 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: ${{ matrix.python-version }}
+      # The next steps close ways to get green without right code: docs/definition-of-done.md
+      - name: No settings file or stray module where none belongs
+        run: python3 -I tools/dod_paths.py --all
       - name: Install
         run: uv sync --all-extras --locked
       - name: Lint and types
-        run: uv run ruff check . && uv run ruff format --check . && uv run mypy src
+        run: uv run ruff check --config pyproject.toml . && uv run ruff format --check --config pyproject.toml . && uv run mypy --config-file pyproject.toml src
       - name: "Test (no AWS, no network, no OpenAI key needed)"
         env:
           MOCKKIT_NO_SKIPS: "1"
-        run: uv run coverage run -m pytest -q -c pyproject.toml && uv run coverage report
+        run: >-
+          uv run coverage run --rcfile=pyproject.toml -m pytest -q -c pyproject.toml
+          --junitxml="$RUNNER_TEMP/junit.xml" -o junit_family=xunit1
+          && uv run coverage report --rcfile=pyproject.toml
+      - name: Every test ran and passed, read from outside pytest
+        run: python3 -I tools/run_proof.py junit "$RUNNER_TEMP/junit.xml"
+      - name: A test that must fail does fail
+        run: uv run python -I tools/run_proof.py canary
