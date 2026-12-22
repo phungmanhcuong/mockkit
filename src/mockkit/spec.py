@@ -74,9 +74,9 @@ TOP_KEYS = {
     "expect",
     "recorded",
     "limits",
-    "weather",
     "deny",
     "policy",
+    "weather",
     "require_sigv4",
     "sigv4_credentials",
     "opensearch",
@@ -163,14 +163,14 @@ def prepare_doc(doc: Any, name: str, base: Path) -> dict:
         from .limits import mode
 
         mode(doc["limits"], name)
-    if "weather" in doc:
-        from .weather import effects
-
-        effects(doc["weather"], name)
     if doc.keys() & {"deny", "policy"}:
         from .access import rules
 
         rules(doc, name, base)
+    if "weather" in doc:
+        from .weather import effects
+
+        effects(doc["weather"], name)
     if "mysql_server" in doc:
         from .mysql import check_server
 

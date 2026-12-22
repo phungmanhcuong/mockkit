@@ -26,8 +26,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any, Generic, ParamSpec, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Generic, ParamSpec, TypeVar, overload
 
 import pytest
 
@@ -52,6 +53,9 @@ from .flow import (
 from .flow import Consumer as Consumer  # also imported from here (cases.py)
 from .flow import LambdaContext as LambdaContext
 from .spec import MockError
+
+if TYPE_CHECKING:
+    from .router import Refusal, Router
 
 _PASS_THROUGH = (pytest.skip.Exception, pytest.xfail.Exception, KeyboardInterrupt, SystemExit)  # outcomes, not failures
 
@@ -146,6 +150,11 @@ class Result(Generic[T]):
 DELIVERIES = ("after", "at_once", "twice", "manual")
 MODES = ("direct", "poller")
 KINDS = ("sqs", "sns", "events", "s3", "lambda", "dynamodb", "kinesis", "schedule", "scheduler")  # of a source
+NOBODY = {  # a message nobody accepted, by the kind of its source
+    "sns": "no subscription accepted this message",
+    "events": "no rule matched this event",
+    "s3": "no notification of the bucket matched this event",
+}
 MAX_DELIVERIES = 50  # to one consumer, of one message or in one chain of messages: a flow that never ends
 
 
@@ -168,7 +177,10 @@ class Story:
         self._dead: dict[str, list[Message]] = {}
         self._requests = itertools.count(1)
         self._deduplicated: dict[tuple[str, str], float] = {}  # FIFO queue and id: when it was first sent
-        kit.aws.listeners.append(self._sent)
+        self._router: Router | None = None  # what moto delivers; from the first consumer on
+        self._refusals: list[Refusal] = []
+        self._unheard: list[str] = []  # topics, buses and buckets a message went to, and no consumer is there
+        kit.aws.listeners.append(self._requested)
         kit.aws.watchers.append(self._called)
         kit.clock.listeners.append(self._release)
 
@@ -284,6 +296,7 @@ class Story:
         retry_waits: bool = False,
         on_failure: str | None = None,
         bisect_on_error: bool | None = None,
+        events: list[str] | None = None,
     ) -> None:
         """`handler(event, context)` is run for each message from `source`, as its own step: "pack" (an SQS queue),
         "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/", "lambda:tax" (`Invoke` with InvocationType
@@ -309,11 +322,26 @@ class Story:
         `get_remaining_time_in_millis()` and so on, and Lambda's environment variables are set while it runs.
         `mode="direct"` is the default without these options: one record per call, no context, an error is an error.
 
-        `delay_seconds` is the DelaySeconds attribute of the queue; a queue in moto brings its own."""
+        `delay_seconds` is the DelaySeconds attribute of the queue; a queue in moto brings its own.
+
+        When moto holds the topic, bus or bucket and it calls functions, `function_name` (a name or ARN) says which of
+        them the handler is; its subscription, rule or notification then decides what it gets (see docs/flows.md).
+        `events=["ObjectCreated:*"]` names the S3 event types the handler is for; the default is all."""
         wanted = source if ":" in source else f"sqs:{source}"
+        self._follow_moto()
+        if function_name is not None and ":function:" in function_name:
+            function_name = function_name.rpartition(":function:")[2].partition(":")[0]
         if wanted.partition(":")[0] not in KINDS:
             others = ", ".join(f"{k}:..." for k in KINDS[1:-1])
             raise TypeError(f"story.on({source!r}): use a queue name, {others} or {KINDS[-1]}:...")
+        types = tuple(e.removeprefix("s3:") for e in events or ())
+        if events is not None and not wanted.startswith("s3:"):
+            raise TypeError(f"story.on({source!r}): events is for an s3: source")
+        for e in types:
+            from .sources import S3_EVENTS
+
+            if not any(fnmatchcase(name, e) for name in S3_EVENTS):
+                raise ValueError(f"story.on({source!r}): events: {e!r} is none of {', '.join(S3_EVENTS)}")
         if wanted.startswith(("dynamodb:", "kinesis:")):
             queue_only = (mode, max_receive_count, dead_letter, visibility_timeout, delay_seconds)
             if retry_waits or any(o is not None for o in queue_only):
@@ -408,6 +436,8 @@ class Story:
                 timeout=timeout or DEFAULT_TIMEOUT,
                 wall_timeout=timeout is not None,
                 function_name=function_name or str(getattr(handler, "__name__", "function")),
+                named=function_name is not None,
+                events=types,
                 runtime=poller or runtime,
                 retries=retries or 0,
                 retry_waits=retry_waits,
@@ -430,6 +460,20 @@ class Story:
     def dead_letters(self, queue: str) -> list[str]:
         """The bodies of the messages that reached the dead-letter queue or on-failure queue `queue`, in order."""
         return [m.preview for m in self._dead.get(queue, [])]
+
+    def dropped(self, source: str) -> list[str]:
+        """The bodies of the messages that a filter policy, a rule's pattern or a notification's filter kept from a
+        consumer, in order. `source` is where they were sent ("sns:orders": no subscription accepted them) or the
+        consumer's own ("pack"). A message you asked for this way is meant to be dropped and does not fail the test."""
+        wanted = source if ":" in source else f"sqs:{source}"
+        found = [
+            r
+            for r in self._refusals
+            if (not r.accepted and listens(wanted, r.message.source)) or any(c.source == wanted for c in r.consumers)
+        ]
+        for r in found:
+            r.looked = True
+        return [r.message.preview for r in found]
 
     @property
     def delivery(self) -> str:
@@ -491,7 +535,8 @@ class Story:
         lines = [
             f"\n  waiting: {m.source} (sent in: {m.producer}): {_short(m.preview)}" for m, _ in self._waiting.visible
         ]
-        return "".join(lines + [f"\n  {self._hidden(m)}" for m, _ in self._waiting.hidden])
+        lines += [f"\n  {self._hidden(m)}" for m, _ in self._waiting.hidden]
+        return "".join(lines + [f"\n  {self._refusal(r)}" for r in self._refusals if not r.looked])
 
     def _hidden(self, m: Message) -> str:
         """Which message the clock has not reached, and how far it is."""
@@ -502,6 +547,35 @@ class Story:
             f"hidden until {Clock(until).iso()} and the clock is at {self.kit.clock.iso()}: "
             f"clock.advance(seconds={wait:g}) delivers it"
         )
+
+    def _follow_moto(self) -> None:
+        """From the first consumer on, moto's deliveries are followed until the kit ends."""
+        if self._router is None and self.kit.moto_runs:
+            from .router import Router
+
+            self._router = Router(self)
+            self._router.start()
+            self.kit.on_stop(self._router.stop)
+
+    def _refused(self, refusal: Refusal) -> None:
+        refusal.message.producer = self._sender()[0]
+        self._refusals.append(refusal)
+
+    def _refusal(self, r: Refusal) -> str:
+        kind = r.message.source.partition(":")[0]
+        what = NOBODY[kind] if not r.accepted else f"{r.consumers[0].source!r} did not get this message"
+        ask = r.message.source if not r.accepted else r.consumers[0].source
+        ask = ask if kind != "s3" or r.accepted else ask.partition("/")[0]
+        return (
+            f"{what}: {r.message.source!r} (sent in: {r.message.producer}): {_short(r.message.preview)}\n{r.text}\n"
+            f"    if it is meant to be dropped, say so after the step: assert story.dropped({ask!r}) == [...]"
+        )
+
+    def _requested(self, message: Message) -> None:
+        """A message as the request says it. When moto took the request, what moto delivered counts instead."""
+        followed = message.source.partition(":")[0] in {"sqs", "sns", "events", "s3"} & set(self.kit.moto)
+        if self._router is None or not (message.moto and followed):
+            self._sent(message)
 
     def _sent(self, message: Message) -> None:
         """A successful call put a message on its way."""
@@ -522,17 +596,22 @@ class Story:
             self._deduplicated[key] = now
         self._send(message)
 
-    def _send(self, message: Message) -> None:
-        """The message goes to every consumer of its source: now, after this step, or when the clock gets there."""
+    def _sender(self) -> tuple[str, tuple[Consumer, ...], Step | None]:
+        """The step this thread is in: its text, the consumers up to it, the step."""
         stack = self._stack.__dict__.get("steps", [])
         sender = stack[-1] if stack else self._outer
-        message.producer = sender.text if sender else "the test"
-        message.trail = sender.trail if sender else ()
-        message.group = next(self._groups)
+        return (sender.text, sender.trail, sender) if sender else ("the test", (), None)
+
+    def _send(self, message: Message, to: list[Consumer] | None = None) -> None:
+        """The one place where a message enters the flow, whoever sent it. It goes to the consumers `to` (the router
+        knows them), or to every consumer of its source: now, after this step, or when the clock gets there."""
+        message.producer, message.trail, sender = self._sender()
+        message.group = message.group or next(self._groups)
         now = self.kit.clock.timestamp()
-        for c in self._consumers:
-            if not listens(c.source, message.source):
-                continue
+        takers = [c for c in self._consumers if c.wants(message)] if to is None else to
+        if not takers and to is None and message.source.startswith(("sns:", "events:", "s3:")):
+            self._unheard.append(message.source)
+        for c in takers:
             one = replace(message)
             if one.delay is None and one.record:
                 one.visible_at = now + (
@@ -553,6 +632,15 @@ class Story:
                     self._broken = e
 
     def _called(self, service: str, operation: str, p: dict, answer: dict) -> None:
+        """After every successful call: what moto delivered because of it, and what a handler did to its message."""
+        self._own_backoff(service, operation, p, answer)
+        if self._router is not None:
+            try:
+                self._router.collect()
+            except MockError as e:  # the sender must not see it
+                self._broken = self._broken or e
+
+    def _own_backoff(self, service: str, operation: str, p: dict, answer: dict) -> None:
         """A handler that deletes a message itself, or changes its visibility (its own backoff), as many workers do."""
         if service != "sqs" or not operation.startswith(("DeleteMessage", "ChangeMessageVisibility")):
             return
@@ -590,6 +678,7 @@ class Story:
 
     def _after_when(self) -> None:
         __tracebackhide__ = True
+        self._called("", "", {}, {})  # what the queues already held when their consumer was registered
         if self._broken is not None:
             broken, self._broken = self._broken, None
             raise broken
@@ -716,7 +805,8 @@ class Story:
             if isinstance(c, StreamConsumer):  # they stay in their shard (sources.py)
                 continue
             if not m.backoff:
-                m.visible_at = received + (c.visibility_timeout or 0)
+                own = self._moto(m, "visibility_timeout") if c.visibility_timeout is None else c.visibility_timeout
+                m.visible_at = received + (own or 0)
             self._back_or_dead(m, c, step)
         return result, handled
 
@@ -767,13 +857,15 @@ class Story:
                     )
 
     def _back_or_dead(self, m: Message, c: Consumer, step: Step) -> None:
-        limit = c.max_receive_count or (None if c.dead_letter else DEFAULT_MAX_RECEIVES)
+        policy = self._moto(m, "redrive") if c.max_receive_count is None else None  # the queue's own, in moto
+        dead_letter, own_limit = policy or (c.dead_letter, c.max_receive_count)
+        limit = own_limit or (None if dead_letter else DEFAULT_MAX_RECEIVES)
         if limit is None or m.receives < limit:
             self._waiting.add(m, c, self.kit.clock.timestamp())  # visible again, now or later
             if m.visible_at <= self.kit.clock.timestamp():
                 self._moto(m, "give_back")
             return
-        if c.dead_letter is None:
+        if dead_letter is None:
             err = MockError(
                 f"a message from {m.source!r} failed {m.receives} times and the poller has no dead-letter queue "
                 "(give story.on(..., dead_letter=..., max_receive_count=...)):\n  " + "\n  ".join(m.history)
@@ -783,19 +875,20 @@ class Story:
         dead = replace(
             m,
             history=list(m.history),
-            source=f"sqs:{c.dead_letter}",
+            source=f"sqs:{dead_letter}",
             receives=0,
             first_receive=None,
             receipt="",
             delay=0,
             visible_at=0,
+            group=0,
         )
         dead.event = json.loads(json.dumps(m.event))
-        dead.record["eventSourceARN"] = dead.record["eventSourceARN"].rsplit(":", 1)[0] + f":{c.dead_letter}"
+        dead.record["eventSourceARN"] = dead.record["eventSourceARN"].rsplit(":", 1)[0] + f":{dead_letter}"
         if dead.fifo_group is not None:  # "For FIFO queues, the enqueue timestamp resets" (sqs-dead-letter-queues.html)
             dead.record["attributes"]["SentTimestamp"] = str(self.kit.clock.millis())
-        self._moto(m, "move", c.dead_letter)
-        self._dead.setdefault(c.dead_letter, []).append(dead)
+        dead.queued = bool(self._moto(m, "move", dead_letter))
+        self._dead.setdefault(dead_letter, []).append(dead)
         with self._inside(step):
             self._send(dead)
 
@@ -861,13 +954,27 @@ class Story:
 
     def check_flow(self) -> None:
         """At the end of the story: a consumer no message reached, or a message nobody was given."""
-        problems = [f"no message from {c.source!r} reached: {c.text}" for c in self._consumers if not c.delivered]
+        lost = [r for r in self._refusals if r.lost]
+        problems = [self._refusal(r) for r in lost]
+        told = [c for r in self._refusals if r.lost or r.looked for c in r.consumers]
+        problems += [self._missed(c) for c in self._consumers if not c.delivered and c not in told]
         problems += [
             f"a message from {m.source!r} was never delivered (sent in: {m.producer})" for m, _ in self._waiting.visible
         ]
         problems += [self._hidden(m) for m, _ in self._waiting.hidden]
         if problems:
             raise MockError("\n".join(problems))
+
+    def _missed(self, c: Consumer) -> str:
+        """Why no message reached this consumer, as far as mockkit can tell."""
+        line = f"no message from {c.source!r} reached: {c.text}"
+        line += "".join(f"\n  {self._refusal(r)}" for r in self._refusals if c in r.consumers)
+        if c.source.startswith("sqs:") and self._unheard:
+            line += (
+                f"\n  a message went to {self._unheard[0]!r}, which no story.on takes. Is the queue subscribed to it? "
+                "Stubs do not say so: let moto hold both, and mockkit.subscription, rule or notification connect them"
+            )
+        return line
 
     # -- then ---------------------------------------------------------------------------------------------------
     @contextmanager
@@ -887,6 +994,9 @@ class Story:
                 self._broke(owner)
                 raise
             self._fail(step, e)
+            if hasattr(e, "add_note"):  # a message that was filtered away is often why
+                for refusal in (r for r in self._refusals if r.lost):
+                    e.add_note(f"[mockkit story] {self._refusal(refusal)}")
             unchecked = next((r for r in self._results if r._error is not None and not r._checked), None)
             if unchecked is not None and isinstance(e, Exception) and e.__cause__ is None:
                 unchecked._checked = True  # shown here as the cause; not raised again at the end

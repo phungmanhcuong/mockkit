@@ -128,9 +128,9 @@ def test_the_compare_run_fails_when_a_snapshot_value_is_edited():
     assert differences(c, edited, seen) != []
 
 
-@pytest.mark.parametrize("target", MODES)
+@pytest.mark.parametrize("target", [m for m in MODES if known_differences(target=m)])  # flow mode has none left
 def test_the_known_differences_excuse_only_what_they_list(target):
-    """Must-fail check of the list, in each mode: an unlisted difference, a changed one and one that is gone."""
+    """Must-fail check of the list, in each mode that has one: an unlisted, a changed and a gone difference."""
     k = known_differences(target=target)[0]
     rule, name = k["rule"], k["observation"]
     listed = {x["observation"]: ("AWS", x["sees"]) for x in known_differences(rule, target)}

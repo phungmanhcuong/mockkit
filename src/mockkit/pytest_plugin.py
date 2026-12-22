@@ -321,10 +321,10 @@ OPTIONS = (  # of the marker
     "require_sigv4",
     "sigv4_credentials",
     "opensearch",
-    "weather",
-    "seed",
     "deny",
     "policy",
+    "weather",
+    "seed",
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()

@@ -18,9 +18,9 @@ allowed ones, and a key given twice in one object fails with its place (JSON rea
 | `env` | object | Environment variables for the test; `{url}`, `{queue.NAME}`, `{topic.NAME}` are filled in ([start and end](auto.md#env)) |
 | `resources` | object | `tables`, `queues`, `topics`, `buckets` made in moto when the test starts ([start and end](auto.md#resources)) |
 | `limits` | bool or `"warn"` | `false`: requests over documented AWS limits are answered; `"warn"`: answered with a warning ([limits](limits.md#switches)) |
-| `weather` | string or list | What AWS is allowed to do to the code: `"calm"`, `"rough"`, or effects by name, `["duplicate", "stale_read"]` ([weather](weather.md)) |
 | `deny` | list | IAM actions the code may not do: `action`, `resource` (default `"*"`), `lenient` ([permissions](permissions.md#deny)) |
 | `policy` | object or path | An IAM policy document; what it does not allow gets the service's access-denied error ([permissions](permissions.md#policy)) |
+| `weather` | string or list | What AWS is allowed to do to the code: `"calm"`, `"rough"`, or effects by name, `["duplicate", "stale_read"]` ([weather](weather.md)) |
 | `expect` | object | `queues`, `tables`, `buckets`, `calls` checked when the test body has passed ([start and end](auto.md#expect)). An empty one is refused: it checks nothing |
 
 ## AWS stubs (`"aws": [...]`)
@@ -174,7 +174,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
 | ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
-| `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)` |
+| `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)`, and between them `.subscription(...)`, `.rule(...)`, `.notification(...)` ([routing](flows.md#routing-subscriptions-rules-and-notifications)) |
 | ini `mockkit_complete_answers` | `true`: every AWS stub must hold the members the botocore model calls required (default `false`: a stub needs only the fields your code reads). `"partial": true` lets one stub out |
 | ini `mockkit_limits` | `true` (default): a request over a documented AWS limit gets AWS's error. `warn`: only a warning. `false`: not checked. A `limits` key in a mock file wins ([limits](limits.md)) |
 | `--mockkit-weather=rough`, marker `weather=` | Messages come twice or out of order, reads are stale, batches done in part, calls throttled: what AWS documents it may do. `calm` (default), `rough`, or effects by name. The marker wins, then a `weather` key in a mock file ([weather](weather.md)) |

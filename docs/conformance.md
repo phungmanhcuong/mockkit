@@ -8,7 +8,7 @@ three modes on every change.
 |---|---|---|---|---|---|
 | moto | 31 | 5 | 9 | 10 | 55 |
 | stub | 18 | 2 | 30 | 5 | 55 |
-| flow | 3 | 4 | 36 | 12 | 55 |
+| flow | 7 | 0 | 36 | 12 | 55 |
 
 55 rules: 36 recorded on AWS, 0 of these with the request ids AWS gave, 19 waiting for AWS.
 
@@ -61,11 +61,11 @@ three modes on every change.
 | [`s3.get-object.missing-key`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`s3.list-objects.truncated`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
 | [`s3.multipart.part-too-small`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`sns.delivery.envelope-in-sqs-body`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | **differs**: `envelope_keys`, `message`, `messages`, `type` |
-| [`sns.delivery.raw-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | **differs**: `bodies` |
-| [`sns.filter-policy.drops-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | **differs**: `delivered` |
+| [`sns.delivery.envelope-in-sqs-body`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
+| [`sns.delivery.raw-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
+| [`sns.filter-policy.drops-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
 | [`sns.publish-batch.max-10`](https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sns.publish-batch.reaches-subscribers`](https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | **differs**: `delivered` |
+| [`sns.publish-batch.reaches-subscribers`](https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
 | [`sns.publish.max-bytes`](https://docs.aws.amazon.com/sns/latest/api/API_Publish.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
 | [`sqs.batch.max-entries`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) | 2026-12-20, 1.43.74 | no request id | **differs**: `batch_of_10` | equal | n.a. |
 | [`sqs.batch.partial-failure`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessageBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
@@ -98,13 +98,6 @@ one that changed and on one that is gone.
 | `dynamodb.region.other-region-client` | stub | `other_region` | mockkit fails the test and names the Region; AWS answers ResourceNotFoundException | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
 | `sqs.region.other-region-client` | stub | `other_region` | mockkit fails the test and names the Region; AWS answers NonExistentQueue | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
 | `sqs.region.other-region-client` | stub | `other_region_send` | mockkit fails the test and names the Region; AWS answers NonExistentQueue | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
-| `sns.delivery.envelope-in-sqs-body` | flow | `envelope_keys` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
-| `sns.delivery.envelope-in-sqs-body` | flow | `message` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
-| `sns.delivery.envelope-in-sqs-body` | flow | `messages` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
-| `sns.delivery.envelope-in-sqs-body` | flow | `type` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
-| `sns.delivery.raw-message` | flow | `bodies` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
-| `sns.filter-policy.drops-message` | flow | `delivered` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
-| `sns.publish-batch.reaches-subscribers` | flow | `delivered` | the message published to the topic does not reach the consumer of the subscribed queue | routing not in flows yet | @phungmanhcuong | 2026-12-22 |
 
 ## What stub mode compares
 
@@ -165,8 +158,8 @@ them.
 | Rule | The case ran against | Look at |
 |---|---|---|
 | `dynamodb.query.empty-page-with-key` | moto |  |
-| `events.rule.disabled-does-not-deliver` | moto, flow | moto delivers while the rule is disabled: expect a difference in moto mode; nothing reaches a flow consumer yet: routing not in flows yet |
-| `events.rule.pattern-selects` | moto, flow | nothing reaches a flow consumer yet: routing not in flows yet |
+| `events.rule.disabled-does-not-deliver` | moto, flow | moto delivers while the rule is disabled: expect a difference in moto mode; in a flow mockkit corrects this |
+| `events.rule.pattern-selects` | moto, flow | in a flow, moto routes and the consumer gets what moto delivered |
 | `lambda.context.fields` | flow | a flow's context has no identity and no client_context: compare the fields |
 | `lambda.invoke.async-max-1mb` | stub | mockkit refuses it from the documented limit (docs/limits.md): compare the error code, users report RequestEntityTooLargeException |
 | `lambda.invoke.dry-run-is-204` | stub | seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot) |
@@ -176,10 +169,10 @@ them.
 | `lambda.sqs.batch-item-failures` | flow | seen on AWS by hand on 2026-12-20 (docs/flows.md, no snapshot): only the listed message came back |
 | `lambda.sqs.batch-of-several-records` | flow | seen on AWS by hand on 2026-12-20 (docs/flows.md, no snapshot): which messages share a batch varies, because AWS polls in parallel |
 | `lambda.sqs.whole-batch-returns` | flow | not observed on AWS so far (docs/flows.md: that run ended first) |
-| `s3.event.copy` | moto, flow | nothing reaches a flow consumer yet: routing not in flows yet |
-| `s3.event.delete` | moto, flow | moto's removed event has a size and an eTag, and no sequencer: compare with what AWS sends; nothing reaches a flow consumer yet: routing not in flows yet |
-| `s3.event.key-encoding` | moto, flow | moto encodes the slash as %2F: compare with what AWS sends; nothing reaches a flow consumer yet: routing not in flows yet |
-| `s3.event.multipart-upload` | moto, flow | moto sends a second event, ObjectCreated:Put: expect a difference in moto mode; nothing reaches a flow consumer yet: routing not in flows yet |
+| `s3.event.copy` | moto, flow | in a flow, moto routes and the consumer gets what moto delivered |
+| `s3.event.delete` | moto, flow | moto's removed event has a size and an eTag, and no sequencer: compare with what AWS sends; in a flow mockkit corrects this |
+| `s3.event.key-encoding` | moto, flow | moto encodes the slash as %2F: compare with what AWS sends; in a flow mockkit corrects this |
+| `s3.event.multipart-upload` | moto, flow | moto sends a second event, ObjectCreated:Put: expect a difference in moto mode; in a flow mockkit corrects this |
 | `sqs.delay.hides-message` | moto, flow |  |
 | `sqs.fifo.group-blocked-while-in-flight` | moto, flow | a flow hands over g2 while g1 is still in flight: expect a difference in flow mode |
 | `sqs.receipt-handle.of-an-earlier-receive` | moto | moto deletes the message with the old handle; AWS documents that it might not be deleted |

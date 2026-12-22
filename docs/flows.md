@@ -32,6 +32,7 @@ You call only the first step. mockkit takes the messages it sends and runs the n
 ## Contents
 
 - [Connect the steps](#connect-the-steps)
+- [Routing: subscriptions, rules and notifications](#routing-subscriptions-rules-and-notifications)
 - [When messages arrive](#when-messages-arrive)
 - [An SQS poller: batches, retries, dead-letter queue](#an-sqs-poller-batches-retries-dead-letter-queue)
 - [Functions called asynchronously](#functions-called-asynchronously)
@@ -47,9 +48,9 @@ You call only the first step. mockkit takes the messages it sends and runs the n
 | Source | The handler gets a message when the code calls | Example |
 |---|---|---|
 | `"pack"` or `"sqs:pack"` | SQS `SendMessage`, `SendMessageBatch` | queue named `pack` |
-| `"sns:orders"` | SNS `Publish` | topic named `orders` |
+| `"sns:orders"` | SNS `Publish`, `PublishBatch` | topic named `orders` |
 | `"events:default/OrderPlaced"` | EventBridge `PutEvents` | one detail type; `"events:default"` takes all |
-| `"s3:invoices/in/"` | S3 `PutObject` | keys that start with `in/`; `"s3:invoices"` takes all |
+| `"s3:invoices/in/"` | S3 `PutObject`, `CopyObject`, `CompleteMultipartUpload`, `DeleteObject(s)` | keys that start with `in/`; `"s3:invoices"` takes all. `events=["ObjectCreated:*"]` leaves out the deletes |
 | `"lambda:tax"` | Lambda `Invoke` with `InvocationType="Event"` | function named `tax`; the payload is the event |
 | `"dynamodb:orders"`, `"kinesis:clicks"` | A DynamoDB write (moto), Kinesis `PutRecord(s)` | [streams](event-sources.md#streams) |
 | `"schedule:nightly"` | nothing: the test calls `story.tick("nightly")` | [schedules](event-sources.md#schedules) |
@@ -60,6 +61,71 @@ The handler is called with one message, `handler(event, None)`, unless you ask f
 [a poller](#an-sqs-poller-batches-retries-dead-letter-queue) or, with `timeout=` or `function_name=`, for the
 [context](#the-context-and-the-environment). The event has the fields and types of the sample events AWS publishes with SAM CLI; a test compares them. A message the service refused (an error, or a failed entry of
 a batch) is not delivered. A queue has one handler; a topic, bus or bucket can have several.
+
+This table is for stubs. When moto holds the queue, topic, bus or bucket, its subscriptions, rules and notifications
+decide who gets a message: see [routing](#routing-subscriptions-rules-and-notifications).
+
+## Routing: subscriptions, rules and notifications
+
+With moto a message goes where your infrastructure sends it:
+
+<!-- function: examples/events/test_order_routing.py::test_only_orders_reach_the_warehouse -->
+```python
+@pytest.mark.mockkit(moto=["sns", "sqs"])
+def test_only_orders_reach_the_warehouse(story, mockkit):
+    """The warehouse packs orders. A refund on the same topic is not for it."""
+    topic, packed = mockkit.topic("sales"), []
+    mockkit.queue("pack")
+    mockkit.subscription("sales", "pack", filter_policy={"kind": ["order"]})
+    story.on("pack", "the warehouse packs", lambda event, context: packed.append(sns_message(event)))
+    story.when("Ann orders", publish, topic, "order", {"id": 1})
+    story.when("Bob returns a kettle", publish, topic, "refund", {"id": 2})
+    with story.then("only the order is packed"):
+        assert packed == [{"id": 1}]
+        assert story.dropped("sns:sales") == ['{"id": 2}']
+```
+
+| Consumer | Gets |
+|---|---|
+| `story.on("pack", ...)` | what moto put into the queue, whoever sent it: `SendMessage`, a topic (in the SNS envelope, or bare with raw delivery), a rule, a bucket, a redrive. Also a message that was there before |
+| `story.on("sns:orders", ..., function_name="mailer")` | what the subscription of the function `mailer` accepts |
+| `story.on("events:shop", ..., function_name="react")` | the events a rule with this function as target matches (its `Input`, `InputPath` or `InputTransformer` applied) |
+| `story.on("s3:files", ..., function_name="scan")` | the events and keys a notification to this function lists |
+| one of the last three, and no function is subscribed, a target or notified | every message sent there, as with stubs |
+
+- `function_name` is a name or an ARN. Without it, the handler's own name counts, or the only function there is; if
+  that is not clear, the test fails and lists the functions. moto's own Lambda (docker) is not used.
+- moto's matchers decide. A disabled rule, and a rule that has only a schedule, match no event.
+- Permissions are not checked: on AWS the queue policy must allow SNS, EventBridge or S3 to send.
+
+**A message nobody accepts fails the test**, if the test has a consumer that was waiting behind such a route:
+
+```text
+no subscription accepted this message: 'sns:sales' (sent in: Ann orders): {"id": 1}
+    its attributes: {"kind": "oder"}
+    filter policy of sqs:pack (MessageAttributes): {"kind": ["order"]}
+    if it is meant to be dropped, say so after the step: assert story.dropped('sns:sales') == [...]
+```
+
+`story.dropped(source)` returns the bodies of such messages, in order, and tells mockkit that you know of them. `source`
+is where they were sent (`"sns:sales"`, `"events:default/OrderPlaced"`, `"s3:files"`), or a consumer's own (`"pack"`) for
+the messages its route refused, also when another one took them. For S3 it is a failure only while the consumer has
+had nothing: other keys in a bucket are normal.
+
+The set-up is boto3, or these helpers. What they make was there before the test, so they send no `s3:TestEvent`; a
+`put_bucket_notification_configuration` of your own does, as S3 does.
+
+| Helper | Makes |
+|---|---|
+| `mockkit.subscription(topic, to, filter_policy=None, filter_scope="attributes", raw=False)` | An SNS subscription. `filter_scope="body"` looks at the message, not at its attributes |
+| `mockkit.rule(name, pattern, to, bus="default", enabled=True)` | An EventBridge rule with its targets, `to="audit"` or `to=["audit", "lambda:react"]`. The bus is made if it is not there |
+| `mockkit.notification(bucket, to, events=["ObjectCreated:*"], prefix="", suffix="")` | One more notification of the bucket |
+
+`to` is written as in `story.on`: `"pack"` a queue, `"lambda:mailer"` a function, `"sns:files"` a topic (notifications only).
+A function need not exist. In a mock file: [`resources`](auto.md#resources).
+
+With stubs only, nothing says which queue is subscribed to what, so routing is not evaluated: a consumer gets the
+messages sent to its own source, by the table above.
 
 ## When messages arrive
 
@@ -100,8 +166,8 @@ Between a queue and a Lambda function sits a poller with rules of its own (AWS: 
 |---|---|---|
 | `batch_size=5` | 10 | Up to so many waiting messages arrive in one event, as several `Records` |
 | `report_batch_item_failures=True` | off | The handler's `{"batchItemFailures": [{"itemIdentifier": messageId}]}` says which messages go back |
-| `max_receive_count=3`, `dead_letter="orders-dlq"` | none | After three receives a message moves there; `dead_letter` needs the count. Read it with `story.dead_letters("orders-dlq")` or handle it with `story.on("orders-dlq", ...)` |
-| `visibility_timeout=30` | at once | A message that goes back is visible again when `mockkit.clock` is 30 seconds after its receive. It must not be shorter than `timeout`; Lambda refuses that |
+| `max_receive_count=3`, `dead_letter="orders-dlq"` | the redrive policy of a queue in moto, else none | After three receives a message moves there; `dead_letter` needs the count. Read it with `story.dead_letters("orders-dlq")` or handle it with `story.on("orders-dlq", ...)` |
+| `visibility_timeout=30` | that of `mockkit.queue(..., visibility_timeout=30)`, else at once | A message that goes back is visible again when `mockkit.clock` is 30 seconds after its receive. It must not be shorter than `timeout`; Lambda refuses that |
 | `timeout=30` | 3 | Seconds the function may run, at most 1,800; see [the context](#the-context-and-the-environment) |
 | `function_name="worker"` | the handler's name | In the context and the environment |
 
@@ -269,11 +335,12 @@ stub fails. Stubs still come first, so a stub with `"times": 1` can throttle one
 
 | Helper | Creates | Returns |
 |---|---|---|
-| `mockkit.table(name, *items, key="pk", sort=None, stream=False)` | DynamoDB table with these items | boto3 `Table` |
-| `mockkit.queue(name)` | SQS queue | its URL |
+| `mockkit.table(name, *items, key="pk", sort=None, stream=False, gsi=None, lsi=None, ttl=None)` | DynamoDB table with these items. Indexes: `gsi={"by-status": {"key": "status", "sort": "created"}}`, `lsi={"by-date": {"sort": "created"}}`, with all attributes. `ttl` names an attribute | boto3 `Table` |
+| `mockkit.queue(name, visibility_timeout=None, delay_seconds=None, dead_letter=None, max_receive_count=None, content_based_deduplication=False)` | SQS queue; its dead-letter queue is made too if it is not there | its URL |
 | `mockkit.bucket(name)` | S3 bucket | its name |
 | `mockkit.topic(name)` | SNS topic | its ARN |
 | `mockkit.stream(name, shards=1)` | Kinesis stream | its name |
+| `mockkit.subscription`, `.rule`, `.notification` | what connects them | see [routing](#routing-subscriptions-rules-and-notifications) |
 
 Name the service in `moto=[...]` first. Set `AWS_DEFAULT_REGION` to the region your code uses, or pass `region=`.
 
@@ -336,7 +403,10 @@ name. Example: [examples/flows](../examples/flows).
 - Without the options of [a poller](#an-sqs-poller-batches-retries-dead-letter-queue) each message is handled alone, and
   a handler's error fails the test, except with `"manual"`, where a Then can check it. AWS would try again.
 - A poller hands over what is waiting; there is no batching window, and only one batch is handled at a time.
-- An event is built from the call your code made. Subscriptions, filter policies and event rules are not looked at.
+- With stubs an event is built from the call your code made; [routing](#routing-subscriptions-rules-and-notifications)
+  needs moto. The size of a copied object or an upload in parts is 0 then: the calls do not say it.
+- moto sends the events of a rule to queues, buses and log groups; of the others, mockkit adds functions only. A rule with an
+  SNS topic as target still fails in moto.
 - `dead_letter` and `on_failure` take an SQS queue, not a topic, bucket, bus or function.
 - `at_once` is one possible timing. It does not prove the code works for every timing.
 - `at_once` cannot show a handler that runs while the sender is still working in another thread.

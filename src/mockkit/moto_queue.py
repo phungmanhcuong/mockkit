@@ -27,6 +27,36 @@ def _held(m: Message) -> tuple[Any, Any]:
     return (queue, found[0]) if found else (None, None)
 
 
+def new(names: list[str]) -> list[tuple[Any, Any]]:
+    """The messages in the queues of these names, in any account and Region, that no flow has seen: (queue, message).
+    A message carries the queue it was seen in, so one that somebody moves to another queue is new there."""
+    from moto.sqs.models import sqs_backends
+
+    regions = [backend for account in list(sqs_backends.values()) for backend in list(account.values())]
+    queues = [backend.queues[name] for backend in regions for name in names if name in backend.queues]
+    held: list[tuple[Any, Any]] = [(q, x) for q in queues for x in list(q._messages)]
+    found = [(q, x) for q, x in held if getattr(x, "mockkit_seen", None) != q.queue_arn]
+    for queue, x in found:
+        x.mockkit_seen = queue.queue_arn
+    return found
+
+
+def holds(m: Message) -> bool:
+    return _held(m)[1] is not None
+
+
+def redrive(m: Message) -> tuple[str, int] | None:
+    """The queue's RedrivePolicy: the name of its dead-letter queue and maxReceiveCount."""
+    queue = _queue(m)
+    policy = getattr(queue, "redrive_policy", None)
+    return (policy["deadLetterTargetArn"].rsplit(":", 1)[-1], int(policy["maxReceiveCount"])) if policy else None
+
+
+def visibility_timeout(m: Message) -> int:
+    """The VisibilityTimeout given to `mockkit.queue`. SQS's own default (30) does not hold a message back in a flow."""
+    return int(getattr(_queue(m), "mockkit_visibility", None) or 0)
+
+
 def delay_seconds(m: Message) -> int:
     """The queue attribute DelaySeconds."""
     queue = _queue(m)
@@ -59,8 +89,8 @@ def delete(m: Message) -> None:
         queue._messages.remove(held)
 
 
-def move(m: Message, dead_letter: str) -> None:
-    """To the dead-letter queue, if moto has it."""
+def move(m: Message, dead_letter: str) -> bool:
+    """To the dead-letter queue, if moto has it. The flow hands it to that queue's consumer itself, so it is seen."""
     queue, held = _held(m)
     target = _queue(m, dead_letter)
     if held is not None:
@@ -68,7 +98,9 @@ def move(m: Message, dead_letter: str) -> None:
         queue._messages.remove(held)
         if target is not None:
             held.approximate_receive_count = 0
+            held.mockkit_seen = target.queue_arn
             target._messages.append(held)
+    return held is not None and target is not None
 
 
 def put(m: Message) -> None:
@@ -78,10 +110,11 @@ def put(m: Message) -> None:
         return
     from moto.sqs.models import Message as Held
 
-    held = Held(m.record["messageId"], m.preview)
+    held: Any = Held(m.record["messageId"], m.preview)
     held.message_attributes = {
         k: {"DataType": a["dataType"], "StringValue": a["stringValue"]}
         for k, a in m.record["messageAttributes"].items()
     }
     held.mark_sent()
+    held.mockkit_seen = queue.queue_arn
     queue._messages.append(held)

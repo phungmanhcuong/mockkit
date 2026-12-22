@@ -45,10 +45,10 @@ class Kit:
         opensearch: dict | None = None,
         complete_answers: bool = False,
         strict_age: bool | int = False,
-        weather: str | list[str] | Weather | None = None,
-        seed: int | None = None,
         deny: list[dict] | None = None,
         policy: dict | str | Path | None = None,
+        weather: str | list[str] | Weather | None = None,
+        seed: int | None = None,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -69,6 +69,7 @@ class Kit:
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
         self._gave_up = False  # a drain already timed out
         self.moto, self._moto = tuple(moto), None
+        self._stoppers: list[Callable[[], None]] = []  # run before moto stops
         self.aws = AwsMock(record=record, limits=limits, complete_answers=complete_answers)
         # what AWS is allowed to do to the code: "rough", or effects by name (see weather.py)
         self.weather = self.aws.weather = weather if isinstance(weather, Weather) else Weather(weather, seed)
@@ -479,7 +480,17 @@ class Kit:
             if problems:
                 raise MockError("\n".join(problems))
 
+    @property
+    def moto_runs(self) -> bool:
+        return self._moto is not None
+
+    def on_stop(self, fn: Callable[[], None]) -> None:
+        """`fn` runs when the kit ends, before moto stops."""
+        self._stoppers.append(fn)
+
     def _stop_moto(self) -> None:
+        while self._stoppers:
+            self._stoppers.pop()()
         if self._moto is not None:
             self._moto.stop()
             self._moto = None
@@ -492,13 +503,18 @@ class Kit:
         sort: str | None = None,
         region: str | None = None,
         stream: bool | str = False,
+        gsi: dict[str, dict[str, str]] | None = None,
+        lsi: dict[str, dict[str, str]] | None = None,
+        ttl: str | None = None,
     ) -> Any:
         """With moto: create a DynamoDB table holding these items; returns the boto3 Table. `stream=True` turns its
-        stream on for later writes (NEW_AND_OLD_IMAGES; or name another StreamViewType)."""
+        stream on for later writes (NEW_AND_OLD_IMAGES; or name another StreamViewType). Indexes, with all attributes:
+        `gsi={"by-status": {"key": "status", "sort": "created"}}`, `lsi={"by-date": {"sort": "created"}}`. `ttl` names
+        the attribute with the expiry time."""
         self._needs_moto("dynamodb")
         from . import moto_backend
 
-        return moto_backend.table(name, items, key, sort, region, stream)
+        return moto_backend.table(name, items, key, sort, region, stream, gsi, lsi, ttl)
 
     def stream(self, name: str, *, shards: int = 1, region: str | None = None) -> str:
         """With moto: create a Kinesis data stream and return its name."""
@@ -518,12 +534,83 @@ class Kit:
 
         return sources.invoke(self, handler, event, function_name=function_name, timeout=timeout)
 
-    def queue(self, name: str, region: str | None = None) -> str:
-        """With moto: create an SQS queue and return its URL."""
+    def queue(
+        self,
+        name: str,
+        region: str | None = None,
+        *,
+        visibility_timeout: int | None = None,
+        delay_seconds: int | None = None,
+        dead_letter: str | None = None,
+        max_receive_count: int | None = None,
+        content_based_deduplication: bool = False,
+    ) -> str:
+        """With moto: create an SQS queue and return its URL. `dead_letter` (a queue, made too if it is not there) and
+        `max_receive_count` are its redrive policy; a poller of `story.on` that names none itself follows them."""
         self._needs_moto("sqs")
         from . import moto_backend
 
-        return moto_backend.queue(name, region)
+        return moto_backend.queue(
+            name,
+            region,
+            visibility_timeout,
+            delay_seconds,
+            dead_letter,
+            max_receive_count,
+            content_based_deduplication,
+        )
+
+    def subscription(
+        self,
+        topic: str,
+        to: str,
+        *,
+        filter_policy: dict | None = None,
+        filter_scope: str = "attributes",
+        raw: bool = False,
+        region: str | None = None,
+    ) -> str:
+        """With moto: subscribe a queue ("pack") or a function ("lambda:mailer") to a topic; returns the subscription's
+        ARN. `filter_scope` "attributes" or "body" says what the filter policy looks at; `raw` leaves out the SNS
+        envelope."""
+        self._needs_moto("sns")
+        from . import moto_backend
+
+        return moto_backend.subscription(topic, to, filter_policy, filter_scope, raw, region)
+
+    def rule(
+        self,
+        name: str,
+        pattern: dict,
+        to: str | list[str],
+        *,
+        bus: str = "default",
+        enabled: bool = True,
+        region: str | None = None,
+    ) -> str:
+        """With moto: create an EventBridge rule that sends the events its pattern matches to queues ("audit") and
+        functions ("lambda:react"); returns its name. A `bus` that is not there is made."""
+        self._needs_moto("events")
+        from . import moto_backend
+
+        return moto_backend.rule(name, pattern, [to] if isinstance(to, str) else to, bus, enabled, region)
+
+    def notification(
+        self,
+        bucket: str,
+        to: str,
+        *,
+        events: list[str] | None = None,
+        prefix: str = "",
+        suffix: str = "",
+        region: str | None = None,
+    ) -> None:
+        """With moto: the bucket tells a queue ("scan"), a topic ("sns:files") or a function ("lambda:scan") of its
+        `events` (default: ["ObjectCreated:*"]) on keys with this prefix and suffix."""
+        self._needs_moto("s3")
+        from . import moto_backend
+
+        moto_backend.notification(bucket, to, events or ["ObjectCreated:*"], prefix, suffix, region)
 
     def write_suggestions(self) -> tuple[int, int]:
         """--mockkit-fill: add a stub to start from for every call no stub answered to the first mock file.
