@@ -125,7 +125,8 @@ def _sigv4_unsigned(parts: dict[str, str], service: str, heads: dict[str, str]) 
         return "the host header is not signed (SignedHeaders must list host)"
     loose = [h for h in sorted(heads) if h.startswith("x-amz-") and h not in names]
     if service not in NEEDS_CONTENT_HASH and "x-amz-content-sha256" in loose:
-        # opensearch-py before 3.2 adds it after signing, and domains take that; its value is in the signature anyway
+        # opensearch-py before 3.2 adds it after signing, so refusing it would fail clients in wide use; its value is
+        # the last line of the canonical request, so the signature covers it anyway
         loose.remove("x-amz-content-sha256")
     if loose:
         return f"header {loose[0]} was sent but is not signed (SignedHeaders must list every x-amz-* header)"

@@ -115,6 +115,14 @@ def test_the_mock_file_and_a_signed_client(tmp_path):
         Kit().load_doc({"opensearch": {"serverless": "vector"}})
 
 
+def test_the_json_shown_in_the_guide_loads():
+    page = Path(__file__).resolve().parent.parent / "docs" / "opensearch.md"
+    blocks = re.findall(r"```json\n(.*?)```", page.read_text(encoding="utf-8"), re.S)
+    assert len(blocks) >= 3
+    for block in blocks:
+        Kit(settle=0).load_doc(json.loads(block))
+
+
 @pytest.mark.mockkit(opensearch={"serverless": True})
 def test_the_marker(mockkit):
     with pytest.raises(NotFoundError):

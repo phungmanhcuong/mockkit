@@ -302,7 +302,7 @@ def test_the_async_signer_passes(service):
 
 
 def test_a_domain_takes_the_content_hash_header_unsigned():
-    """opensearch-py before 3.2 adds x-amz-content-sha256 after signing; a managed domain accepts it."""
+    """opensearch-py before 3.2 adds x-amz-content-sha256 after signing, and is in wide use against domains."""
     with anything("es") as m:
         heads = dict(signed(f"{m.url}/p").headers) | {"X-Amz-Content-SHA256": hashlib.sha256(b"").hexdigest()}
         assert requests.get(f"{m.url}/p", headers=heads, timeout=5).status_code == 200

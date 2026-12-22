@@ -10,6 +10,9 @@ allowed ones.
 | `aws` | list | AWS stubs, tried in order |
 | `http` | list | HTTP stubs, tried in order |
 | `openapi` | path | Contract for the `http` stubs (relative to the file): stub responses are checked on load, requests at teardown |
+| `require_sigv4` | string | A service signing name (`es`, `aoss`, `s3`): an HTTP request that is not signed for it gets a 403 and fails the test ([signatures](opensearch.md#verifying-the-signature)) |
+| `sigv4_credentials` | object | `access_key`, `secret_key` and optional `session_token` of the test: signatures and presigned URLs are verified with them |
+| `opensearch` | object | `serverless` (`true`, `search`, `timeseries`, `vectorsearch`): refuse what [OpenSearch Serverless](opensearch.md#opensearch-serverless) does not have. `store` (`true` or index → id → document): [keep documents](opensearch.md#a-store-for-versions-and-points-in-time), sequence numbers and points in time |
 | `description` | string | Free text |
 | `$schema` | string | For editors, see [editor help](#editor-help) |
 | `env` | object | Environment variables for the test; `{url}`, `{queue.NAME}`, `{topic.NAME}` are filled in ([start and end](auto.md#env)) |
@@ -58,6 +61,7 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 | `delay` | number | Seconds before answering (client timeouts) |
 | `fault` | string | `connection_reset` (TCP reset) or `empty_response`: the client sees a connection error |
 | `template` | bool | Fill `{{path.x}}`, `{{query.x}}`, `{{json.a.b}}` from the request; a string that is one placeholder keeps the value's type |
+| `bulk_errors` | list | For a `_bulk` stub without `items`, which mockkit [computes](opensearch.md#_bulk-and-_msearch): the actions that fail, `{"id": …}` or `{"at": 0}` with `status` and `error` |
 | `times`, `response_file` + `merge`, `remember`, `lenient`, `name`, `description` | | As for AWS stubs |
 
 Point your code at `mockkit.url` (from the fixture) through its configuration or environment. Gzip request bodies
@@ -98,6 +102,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
 | `env={"PAY_URL": "{url}"}` on the marker | Environment variables for the test; `{url}` is replaced with the HTTP server's address. The closest marker wins; the old values come back after the test |
 | `tls=True` on the marker (`HttpMock(tls=True)`) | The HTTP server speaks HTTPS with a certificate for `127.0.0.1` and `localhost`, signed by a throwaway CA. `{ca}` in `env=` (or `mockkit.http.ca_cert`) is the CA's PEM file; give it to the client so it checks the certificate ([OpenSearch guide](opensearch.md#https-and-tls)) |
+| `require_sigv4=`, `sigv4_credentials=`, `opensearch=` on the marker (also `Kit`, `HttpMock`) | The mock file's keys of the same name; the marker wins over a file |
 | ini `mockkit_offline` | `true`: fake AWS keys and a fake account id, no AWS profile or other credential source, and any AWS call to a host that is not local is refused, from before the root `conftest.py` is imported. Off with `--mockkit-record` |
 | `--mockkit-fill` | At the end of each test, write a stub to start from for every call no stub answered into the test's first mock file (created if missing). Stubs already there are never changed; see [setup](setup.md) |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
