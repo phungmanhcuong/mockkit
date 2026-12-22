@@ -8,6 +8,7 @@ import copy
 import gzip
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from werkzeug.wrappers import Request, Response
 from .calllog import CallLog
 from .clock import Clock
 from .memory import Memory, Unset, jsonable
+from .opensearch_state import Store, bulk_actions, check_opensearch, computes_bulk
 from .spec import MockError, available, matches, prepare, unused
 from .tlsutil import TlsMaterial
 
@@ -217,22 +219,15 @@ def sigv4_problem(req: dict, creds: SigV4Credentials | None, now: float | None =
     )
 
 
-def _bulk_mismatch(path: str, lines: Any, answer: Any) -> str | None:
+def _bulk_mismatch(req: dict, answer: Any) -> str | None:
     """A `_bulk` answer lists one item per action, in order. A stub that answers fewer or more hides lost documents:
     helpers.bulk reports the 1 success it was told about."""
-    if not path.rstrip("/").endswith("/_bulk") or not isinstance(lines, list) or not isinstance(answer, dict):
+    if not req["path"].rstrip("/").endswith("/_bulk") or not isinstance(answer, dict):
         return None
-    items = answer.get("items")
-    if not isinstance(items, list):
+    items, lines = answer.get("items"), bulk_actions(req)
+    if not isinstance(items, list) or lines is None:  # not a bulk body we understand: say nothing
         return None
-    actions, i = 0, 0
-    while i < len(lines):
-        line = lines[i]
-        op = next(iter(line)) if isinstance(line, dict) and len(line) == 1 else None
-        if op not in ("index", "create", "update", "delete"):
-            return None  # not a bulk body we understand: say nothing
-        actions += 1
-        i += 1 if op == "delete" else 2
+    actions = len(lines)
     if actions != len(items):
         return f"the stub answers {len(items)} item(s) for {actions} action(s); a _bulk answer has one item per action"
     return None
@@ -325,7 +320,7 @@ class _FastStopServer(HTTPServer):
         self.server.serve_forever(poll_interval=0.02)
 
 
-SETTINGS = ("require_sigv4", "sigv4_credentials")  # server-wide keys of a mock file
+SETTINGS = ("require_sigv4", "sigv4_credentials", "opensearch")  # server-wide keys of a mock file
 
 
 def check_settings(doc: dict, src: str) -> dict[str, Any]:
@@ -346,6 +341,8 @@ def check_settings(doc: dict, src: str) -> dict[str, Any]:
         if bad or len(values) not in (2, 3) or not all(isinstance(v, str) and v for v in values):
             raise MockError(f"{src}: `sigv4_credentials` needs access_key and secret_key (and may have session_token)")
         out["sigv4_credentials"] = tuple(values)
+    if "opensearch" in doc:
+        out["opensearch"] = check_opensearch(doc["opensearch"], src)
     return out
 
 
@@ -356,12 +353,15 @@ class HttpMock:
         tls: bool | TlsMaterial = False,
         sigv4_credentials: SigV4Credentials | None = None,
         require_sigv4: str | None = None,
+        opensearch: dict | None = None,
     ):
         self.sigv4_credentials: SigV4Credentials | None = None  # to verify signatures with; None: scope only
         self.require_sigv4: str | None = None  # a service name: every request must be signed for it, or is refused
+        self.store: Store | None = None  # documents and search contexts (`opensearch={"store": ...}`)
         self.clock: Clock | None = None  # the Kit's
         self._set_by: dict[str, tuple[str, Any]] = {}  # setting -> (who set it, value)
-        args = {"sigv4_credentials": sigv4_credentials, "require_sigv4": require_sigv4}
+        self._auto_ids = itertools.count(1)  # for documents a `_bulk` or the store gives an id
+        args = {"sigv4_credentials": sigv4_credentials, "require_sigv4": require_sigv4, "opensearch": opensearch}
         self.configure({k: v for k, v in args.items() if v is not None}, "")
         self.tls = bool(tls)  # serve HTTPS with a certificate from a throwaway CA (`ca_cert`)
         self._material: TlsMaterial | None = tls if isinstance(tls, TlsMaterial) else None
@@ -380,8 +380,8 @@ class HttpMock:
         self.add(entries or [])
 
     def configure(self, doc: dict, src: str) -> None:
-        """Take the server-wide settings of a mock file (`require_sigv4`, `sigv4_credentials`). One given as an
-        argument (Kit, marker) wins over a file's; two files that disagree are an error."""
+        """Take the server-wide settings of a mock file (`require_sigv4`, `sigv4_credentials`, `opensearch`). One given
+        as an argument (Kit, marker) wins over a file's; two files that disagree are an error."""
         new = {}
         for key, value in check_settings(doc, src or "HttpMock").items():
             by, old = self._set_by.get(key, (src, value))
@@ -391,7 +391,11 @@ class HttpMock:
                 new[key] = value
         for key, value in new.items():
             self._set_by = {**self._set_by, key: (src, value)}  # a new dict: a Kit can put the old one back
-            setattr(self, key, value)
+            if key == "opensearch":
+                if value["store"] is not None:
+                    self.store = Store(value["store"], self.now, self._auto_ids)
+            else:
+                setattr(self, key, value)
 
     def now(self) -> float:
         """Seconds since the epoch: the real time, or `kit.clock` when the test moved it. A clock that was only advanced
@@ -472,7 +476,13 @@ class HttpMock:
 
     def unused(self) -> list[str]:
         with self._lock:
-            return unused(self.entries)
+            return unused(self.entries) + [
+                f"{e['_src']}: bulk_errors[{i}] fits no action of the _bulk requests"
+                for e in self.entries
+                if e["_used"] and not e.get("lenient")
+                for i, err in enumerate(e.get("bulk_errors", []))
+                if "_hit" not in err
+            ]
 
     def _handle(self, r: Request) -> Response:
         wire = raw = r.get_data()
@@ -521,7 +531,8 @@ class HttpMock:
         with self._lock:  # numbered in the order stubs are matched (concurrent requests)
             logged = self.log.add("http", f"{r.method} {r.path}", req) if self.log is not None else None
             self.calls.append(req)
-            for e in self.entries:
+            fixed = self._before_stubs(req)
+            for e in self.entries if fixed is None else []:
                 if (
                     e.get("method", "GET").upper() == r.method
                     and self._path(e, r.path)
@@ -531,19 +542,34 @@ class HttpMock:
                     self._keep(e, req)
                     e["_used"] += 1
                     hit = {**e, **{k: self._fill(e[k], e) for k in ("json", "text") if k in e}}  # as known now
+                    if computes_bulk(hit):
+                        self._compute_bulk(hit, req)
+                    if self.store is not None:
+                        self.store.learn(req, hit.get("json"), int(hit.get("status", 200)))
                     if logged is not None and self.log is not None:
                         self.log.answered(logged, e.get("name", e["_src"]))
                     break
-            if hit is None:
+            reason = None
+            if hit is None and fixed is None and self.store is not None:
+                stored = self.store.answer(req)
+                if isinstance(stored, str):
+                    reason = f"  opensearch store: {stored}"
+                elif stored is not None:
+                    fixed = (*stored, "opensearch store")
+            if fixed is not None and logged is not None and self.log is not None:
+                self.log.answered(logged, fixed[2])
+            if hit is None and fixed is None:
                 self.why[id(req)] = [
                     f"  {e.get('name', e['_src'])}: {self._why_not(e, req)}"
                     for e in self.entries
                     if e.get("method", "GET").upper() == r.method and self._path(e, r.path)
-                ]
+                ] + ([reason] if reason else [])
                 self.unmatched.append(req)
                 if logged is not None and self.log is not None:
                     self.log.answered(logged, None)  # settled: no stub answered
             listing = [f"{e['_src']}: {e.get('method', 'GET')} {e['path']}" for e in self.entries]
+        if fixed is not None:
+            return Response(json.dumps(fixed[1]), status=fixed[0], content_type="application/json")
         if hit is None:
             return Response(
                 json.dumps(
@@ -563,7 +589,7 @@ class HttpMock:
             for problem in check_request(hit["_spec"], r.method, r.path, query, body):
                 with self._lock:
                     self.contract_violations.append(f"{r.method} {r.path} breaks the contract: {problem}")
-        bulk_problem = _bulk_mismatch(r.path, req["ndjson"], hit.get("json"))
+        bulk_problem = _bulk_mismatch(req, hit.get("json"))
         if bulk_problem:
             with self._lock:
                 self.contract_violations.append(f"{r.method} {r.path}: {bulk_problem}")
@@ -591,6 +617,22 @@ class HttpMock:
             if not has_type:
                 headers["Content-Type"] = "text/plain; charset=utf-8"
         return Response(data, status=int(hit.get("status", 200)), headers=headers)
+
+    def _before_stubs(self, req: dict) -> tuple[int, dict, str] | None:
+        """What OpenSearch refuses whatever the stubs say: a search on a point in time or scroll that is not open."""
+        if self.store is not None and (gone := self.store.refusal(req)):
+            return (*gone, "opensearch store")
+        return None
+
+    def _compute_bulk(self, hit: dict, req: dict) -> None:
+        """The answer of a `_bulk` stub without items: one item per action, in order, errors where the stub says."""
+        store = self.store or Store({}, self.now, self._auto_ids, assume=True)
+        answer = store.bulk(req, hit.get("bulk_errors", []))
+        if isinstance(answer, str):
+            raise MockError(f"{hit['_src']}: {answer}")
+        if answer is not None:
+            hit["status"], body = answer
+            hit["json"] = {**(hit.get("json") or {}), **body}
 
     @staticmethod
     def _fault(r: Request, fault: str) -> Response:

@@ -139,6 +139,36 @@
           "body_b64": {
             "type": "string"
           },
+          "bulk_errors": {
+            "type": "array",
+            "description": "For a _bulk stub without items (mockkit computes them): the actions that fail, by document id or by position (at, from 0)",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "status": {
+                  "type": "integer",
+                  "default": 400
+                },
+                "error": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ]
+                }
+              }
+            }
+          },
           "delay": {
             "type": "number"
           },
@@ -569,6 +599,30 @@
         "session_token": {
           "type": "string",
           "minLength": 1
+        }
+      }
+    },
+    "opensearch": {
+      "description": "store: keep documents, versions and points in time.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "store": {
+          "description": "true, or documents to start with: index -> id -> document",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object"
+                }
+              }
+            }
+          ]
         }
       }
     }

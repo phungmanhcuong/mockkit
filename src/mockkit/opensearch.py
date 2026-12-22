@@ -179,9 +179,8 @@ def index_not_found(index: str) -> dict:
     )
 
 
-def version_conflict(index: str, id: str) -> dict:
-    return error("version_conflict_engine_exception", f"[{id}]: version conflict, document already exists", 409,
-                 index=index)  # fmt: skip
+def version_conflict(index: str, id: str, why: str = "document already exists") -> dict:
+    return error("version_conflict_engine_exception", f"[{id}]: version conflict, {why}", 409, index=index)
 
 
 def rejected() -> dict:
@@ -244,8 +243,22 @@ def search_stub(index: str | None, response: dict, **match: Any) -> dict:
     return stub("POST", f"/{index}/_search" if index else "/_search", response, **match)
 
 
-def bulk_stub(response: dict, index: str | None = None, **match: Any) -> dict:
-    return stub("POST", f"/{index}/_bulk" if index else "/_bulk", response, **match)
+def bulk_stub(
+    response: dict | None = None, index: str | None = None, *, errors: dict[str | int, dict] | None = None, **match: Any
+) -> dict:
+    """`POST /_bulk`. Without a `response` mockkit computes it from the request: one item per action, in order.
+    `errors` makes actions fail: {document id, or position from 0: an `error(...)` body}."""
+    out = stub("POST", f"/{index}/_bulk" if index else "/_bulk", response, **match)
+    if errors:
+        out["bulk_errors"] = [
+            {
+                ("at" if isinstance(key, int) else "id"): key,
+                "status": body["status"],
+                "error": {k: v for k, v in body["error"].items() if k != "root_cause"},
+            }
+            for key, body in errors.items()
+        ]
+    return out
 
 
 def error_stub(method: str, path: str, body: dict, **match: Any) -> dict:
