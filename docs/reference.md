@@ -77,6 +77,17 @@ several tokens (Route 53); without a paginator, `NextToken` counts (Textract `Ge
 one. While a listing is open, a second one that the same `match` fits counts as a dropped token: give the two a
 `match` that tells them apart.
 
+### Lambda `Invoke`
+
+| The call | Answer |
+|---|---|
+| `InvocationType` `RequestResponse` (the default) | the stub's `Payload`; the return value of a function given with `kit.answer` |
+| `Event` | 202 and an empty payload; a function given with `kit.answer` runs |
+| `DryRun` | 204 and an empty payload; the function does not run |
+| a function given with `kit.answer` raises | 200, `FunctionError: "Unhandled"`, and `errorMessage`, `errorType`, `stackTrace` as payload |
+
+A stub whose `match` says `Event` or `DryRun` and whose response has a `Payload` does not load: AWS never sends one.
+
 ### The status of an error
 
 The SDK retries by code and status, so an `error` with no `status` gets the one AWS gives it. The first row that fits

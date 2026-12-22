@@ -17,6 +17,7 @@ import io
 import json
 import re
 import threading
+import traceback
 import weakref
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -692,6 +693,14 @@ def check_entry(e: dict) -> None:
     bad = set(e.get("match", {})) - members
     if bad:
         raise MockError(f"{e['_src']}: match key(s) {sorted(bad)} are not parameters of {model.name}")
+    kind = e.get("match", {}).get("InvocationType")
+    if (e["service"], e["operation"]) == ("lambda", "Invoke") and isinstance(kind, str) and kind in LAMBDA_NO_REPLY:
+        payload = e["response"].get("Payload") if isinstance(e.get("response"), dict) else None
+        if payload not in (None, "", {"$b64": ""}):
+            raise MockError(
+                f"{e['_src']}: an Invoke with InvocationType {kind} answers with an empty payload, the function's "
+                f"answer never comes back; remove `Payload` from the response"
+            )
     kinds = [k for k in ("response", "error", "from_document") if k in e]
     if len(kinds) > 1:
         raise MockError(f"{e['_src']}: use one of response / error / from_document, not {kinds}")
@@ -1257,7 +1266,13 @@ class AwsMock:
                 return {
                     "StatusCode": 200,
                     "FunctionError": "Unhandled",
-                    "Payload": {"errorMessage": str(err), "errorType": type(err).__name__},
+                    "Payload": {
+                        "errorMessage": str(err),
+                        "errorType": type(err).__name__,
+                        # as the Python runtime writes it (recorded: fidelity/recorded/aws/pricing_error.json), from
+                        # the function's own first frame on
+                        "stackTrace": traceback.format_list(traceback.extract_tb(err.__traceback__)[1:]),
+                    },
                 }
             text = f"{e['_label']} raised {type(err).__name__}: {err}"
             with self._lock:
@@ -1284,6 +1299,8 @@ class AwsMock:
             from .textract import build
 
             body = build(e, model.name, params)
+        elif "_answer" in e and kind == "DryRun":  # AWS checks the call and does not run the function
+            body = {}
         elif "_answer" in e:
             body = self._call_answer(e, model, params)
         else:
