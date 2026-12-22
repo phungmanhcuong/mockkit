@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import random
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from . import Kit, MockError
 from .limits import mode
 from .spec import env_flag
 from .story import Story
+from .weather import Weather, effects
 
 
 def _days(text: str) -> int:
@@ -48,6 +50,20 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="PATH",
         default=None,
         help="write the story scenarios (given/when/then) as a Markdown document, e.g. docs/stories.md",
+    )
+    parser.getgroup("mockkit").addoption(
+        "--mockkit-weather",
+        metavar="WEATHER",
+        default="calm",
+        help="what AWS is allowed to do to the code under test (docs/weather.md): calm (default), rough, or effects by "
+        "name with commas between them; the marker and a mock file win",
+    )
+    parser.getgroup("mockkit").addoption(
+        "--mockkit-seed",
+        type=int,
+        metavar="N",
+        default=None,
+        help="the seed of --mockkit-weather, to get the weather of an earlier run again (default: random)",
     )
     parser.addini(
         "mockkit_settle",
@@ -207,12 +223,19 @@ def pytest_configure(config: pytest.Config) -> None:
     ):
         config.add_cleanup(_offline())
         config.stash[_OFFLINE_ON] = True
+    try:
+        effects(config.getoption("mockkit_weather"), "--mockkit-weather")
+    except MockError as e:
+        raise pytest.UsageError(str(e)) from None
+    if config.getoption("mockkit_seed") is None:  # pytest-xdist: the workers take the controller's
+        sent = getattr(config, "workerinput", {}).get("mockkit_seed")
+        config.option.mockkit_seed = random.randrange(1_000_000) if sent is None else sent
     config.addinivalue_line(
         "markers",
         "mockkit(*files, strict=True, moto=[], env={}, aws=True, tls=False): mock files (paths relative to the "
         'test file), moto services, environment variables ("{url}" = the HTTP server, "{ca}" = its CA file with '
         "tls=True), aws=False leaves AWS to another tool, tls=True serves HTTPS; require_sigv4=, sigv4_credentials=, "
-        "opensearch= set the HTTP server up (docs/opensearch.md)",
+        "opensearch= set the HTTP server up (docs/opensearch.md); weather=, seed=: what AWS may do (docs/weather.md)",
     )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
     config.addinivalue_line("markers", "no_mockkit: with ini mockkit_auto, leave this test without the mocks")
@@ -230,12 +253,27 @@ def pytest_configure(config: pytest.Config) -> None:
         )
 
 
+def pytest_report_header(config: pytest.Config) -> str | None:
+    if not effects(config.getoption("mockkit_weather")):
+        return None
+    weather, seed = config.getoption("mockkit_weather"), config.getoption("mockkit_seed")
+    return f"mockkit weather: {weather}, seed {seed} (again: --mockkit-weather={weather} --mockkit-seed={seed})"
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: Any) -> None:
+    node.workerinput["mockkit_seed"] = node.config.getoption("mockkit_seed")
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) -> Generator[None, Any, None]:
     outcome: Any = yield
     rep = outcome.get_result()
     if rep.when in ("setup", "call") and not rep.passed:  # failed, skipped or xfailed: not a clean run
         item.stash[_FAILED] = True
+    weather = item.stash.get(_WEATHER, None)
+    if rep.failed and weather is not None and weather.effects:  # also at the end of the test: an unused stub
+        _section(rep, "mockkit weather", weather.report())
     kit = item.stash.get(_KIT, None)
     if rep.failed and rep.when in ("setup", "call") and kit is not None:
         kit.drain()  # an answer still running in another thread may be the cause
@@ -273,9 +311,21 @@ def _section(rep: pytest.TestReport, title: str, text: str) -> None:
 
 
 _FAILED = pytest.StashKey[bool]()
-OPTIONS = ("strict", "moto", "env", "aws", "tls", "require_sigv4", "sigv4_credentials", "opensearch")  # of the marker
+OPTIONS = (  # of the marker
+    "strict",
+    "moto",
+    "env",
+    "aws",
+    "tls",
+    "require_sigv4",
+    "sigv4_credentials",
+    "opensearch",
+    "weather",
+    "seed",
+)
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
+_WEATHER = pytest.StashKey[Weather]()
 
 
 @pytest.fixture(autouse=True)
@@ -325,6 +375,11 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
     settle = float(request.config.getini("mockkit_settle"))
     fill = bool(request.config.getoption("mockkit_fill"))
+    weather = _weather(
+        request.node,
+        next((m.kwargs["weather"] for m in _markers(request.node) if "weather" in m.kwargs), None),
+        next((m.kwargs["seed"] for m in _markers(request.node) if "seed" in m.kwargs), None),
+    )
     env = _env(request)  # checked before the mocks start, so a mistake cannot leave them on
     kit = Kit(
         *files,
@@ -340,6 +395,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         complete_answers=bool(request.config.getini("mockkit_complete_answers")),
         strict_age=request.config.getoption("mockkit_strict_age"),
         limits=_limits(request.config),
+        weather=weather,
         **server,
     )
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
@@ -365,6 +421,14 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
             request.node.user_properties += [(_NOTE, n) for n in kit.notes()]
             if fill:  # after the end-of-test wait, so a late call from another thread is included
                 _fill(request, kit)
+
+
+def _weather(item: Any, value: Any = None, seed: int | None = None) -> Weather:
+    """The weather of one test, kept with it for the report. The marker's `value` and `seed` win over the run's."""
+    run = item.config.getoption("mockkit_weather"), item.config.getoption("mockkit_seed")
+    seed = run[1] if seed is None else seed
+    item.stash[_WEATHER] = Weather(value, seed, default=run[0], node=item.nodeid, test_file=item.path)
+    return item.stash[_WEATHER]
 
 
 def _limits(config: pytest.Config) -> bool | str:
@@ -676,6 +740,7 @@ class CaseItem(pytest.Item):
             limits=_limits(self.config),
             complete_answers=bool(self.config.getini("mockkit_complete_answers")),
             strict_age=self.config.getoption("mockkit_strict_age"),
+            weather=_weather(self),
         )
         self.user_properties += [(_NOTE, n) for n in notes]
 
