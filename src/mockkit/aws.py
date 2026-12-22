@@ -324,6 +324,11 @@ _NUMBER = {"integer": (int,), "long": (int,), "float": (float, Decimal, int), "d
 ENUM_HINT = ' (a service may add values the model lacks: `"open_enums": true` in the stub lets one through)'
 
 
+def _filled_in_later(value: str) -> bool:
+    """One of mockkit's own placeholders: its value is not known when the file loads."""
+    return value in ("{mysql_host}", "{mysql_port}") or refers(value)
+
+
 def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[str]:
     """What is wrong with an answer: a wrong type or a field the service does not have. Nothing else.
     botocore's own validator is written for requests: it also wants every required field and checks lengths and
@@ -369,7 +374,7 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
         if not isinstance(value, str):
             return wrong("<class 'str'>")
         allowed = getattr(shape, "enum", None)
-        if allowed and value not in allowed and "{" not in value:  # a `{...}` is a placeholder filled in later
+        if allowed and value not in allowed and not _filled_in_later(value):
             return [f"{path}: {value!r} is not one of {list(allowed)}{ENUM_HINT}"]
         return []
     if t in _NUMBER:
