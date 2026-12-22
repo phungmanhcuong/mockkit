@@ -543,6 +543,34 @@
           ]
         }
       }
+    },
+    "require_sigv4": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Service signing name (es, aoss, s3): every HTTP request must be signed for it with SigV4, or gets a 403 and fails the test"
+    },
+    "sigv4_credentials": {
+      "description": "Test credentials; signatures and presigned URLs are verified with them. Never real ones.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "access_key",
+        "secret_key"
+      ],
+      "properties": {
+        "access_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secret_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_token": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     }
   }
 }

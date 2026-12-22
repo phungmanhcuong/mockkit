@@ -66,6 +66,8 @@ TOP_KEYS = {
     "resources",
     "expect",
     "recorded",
+    "require_sigv4",
+    "sigv4_credentials",
 }
 
 
@@ -118,6 +120,10 @@ def prepare_doc(doc: Any, name: str, base: Path) -> dict:
         from .mysql import check_server
 
         check_server(doc["mysql_server"], name)
+    if doc.keys() & {"require_sigv4", "sigv4_credentials"}:
+        from .http import check_settings
+
+        check_settings(doc, name)
     return doc
 
 

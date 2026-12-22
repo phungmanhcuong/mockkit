@@ -6,6 +6,8 @@ from __future__ import annotations
 import base64
 import copy
 import gzip
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -14,86 +16,205 @@ import socket
 import struct
 import threading
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
+from urllib.parse import parse_qsl, quote
 
+from botocore.utils import normalize_url_path
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
 
 from .calllog import CallLog
+from .clock import Clock
 from .memory import Memory, Unset, jsonable
 from .spec import MockError, available, matches, prepare, unused
 from .tlsutil import TlsMaterial
 
-SIGV4_SCOPE = re.compile(r"Credential=[^/]+/[0-9]{8}/([^/]+)/([^/]+)/aws4_request")
+SIGV4_SCOPE = re.compile(r"([^/\s=]+)/([0-9]{8})/([^/\s]+)/([^/\s]+)/aws4_request")
+S3_SIGNING_NAMES = {"s3", "s3express", "s3-outposts", "s3-object-lambda"}  # their path is encoded once, as sent
+# x-amz-content-sha256 is "required for all AWS Signature Version 4 requests" (opensearch-service developerguide,
+# serverless-clients.html#serverless-signing) and "required for Amazon S3 AWS requests" (reference_sigv-create-...).
+NEEDS_CONTENT_HASH = {"aoss", *S3_SIGNING_NAMES}
+HEADER_AGE, PRESIGNED_MAX = 900, 604800  # seconds; sigv4-query-string-auth.html: "minimum ... 1, ... maximum is 604800"
+SigV4Credentials = tuple[str, str] | tuple[str, str, str]  # access key, secret, and the session token of temporary ones
 
 
 def sigv4_scope(req: dict) -> tuple[str, str] | None:
-    """(region, service) a request is signed for: the Authorization header or a presigned URL; None if unsigned."""
-    cred = req["query"].get("X-Amz-Credential", "")
-    found = SIGV4_SCOPE.search(req["headers"].get("authorization", "") or f"Credential={cred}/aws4_request")
-    return (found.group(1), found.group(2)) if found else None
+    """(region, service) a request is signed for: the Authorization header or a presigned URL; None if unsigned.
+    A header of another kind (Bearer, Basic) names no scope, whatever text it holds."""
+    auth = req["headers"].get("authorization", "")
+    if auth:
+        found = re.match(r"AWS4-HMAC-SHA256\s+(?:.*[\s,])?Credential=" + SIGV4_SCOPE.pattern, auth)
+    else:
+        found = SIGV4_SCOPE.fullmatch(str(req["query"].get("X-Amz-Credential", "")))
+    return (found.group(3), found.group(4)) if found else None
 
 
-def sigv4_problem(req: dict, creds: tuple[str, str], now: float | None = None) -> str | None:
-    """Why a header-signed request's SigV4 signature is not the one `creds` (access key, secret) would make; None when
-    it is. Recomputed as AWS does (canonical request, string to sign, derived key). The request dict holds `_sig`:
-    the raw path, raw query string and raw body as they came. A presigned URL (signature in the query) and a request
-    with no signature are not checked here."""
-    import hashlib
-    import hmac
-    import time
-    from datetime import datetime, timezone
-    from urllib.parse import parse_qsl, quote
+def _sigv4_parts(req: dict) -> dict[str, str] | str:
+    """The parts of the signature (Credential, SignedHeaders, Signature, and Date, Expires ... of a presigned URL),
+    or in words why the request has none. Never quotes the header: it may hold a real token."""
+    auth = req["headers"].get("authorization", "")
+    if auth:
+        algorithm, _, rest = auth.partition(" ")
+        if algorithm != "AWS4-HMAC-SHA256":
+            return "the request is not signed: its Authorization header is not an AWS4-HMAC-SHA256 one"
+        pairs = [p.strip().partition("=") for p in rest.split(",")]
+        if not all(eq for _, eq, _ in pairs):
+            return "the Authorization header has a part that is not key=value"
+        need = ["Credential", "SignedHeaders", "Signature"]
+        parts = {k: v for k, _, v in pairs if k in need}
+        where = "the Authorization header"
+    else:
+        query = parse_qsl(req["_sig"]["query"], keep_blank_values=True) if "_sig" in req else []
+        parts = {k[len("X-Amz-") :]: v for k, v in query if k.startswith("X-Amz-")}
+        if not parts.keys() & {"Signature", "Credential", "Algorithm"}:
+            return "the request is not signed: no Authorization header and no X-Amz-Signature in the URL"
+        need = ["Algorithm", "Credential", "Date", "SignedHeaders", "Signature"]
+        where = "the presigned URL"
+        if parts.get("Algorithm", "AWS4-HMAC-SHA256") != "AWS4-HMAC-SHA256":
+            return "the presigned URL's X-Amz-Algorithm is not AWS4-HMAC-SHA256"
+        parts["presigned"] = "yes"
+    missing = [k for k in need if not parts.get(k)]
+    if missing:
+        return f"{where} has no {', '.join(missing)}"
+    if not SIGV4_SCOPE.fullmatch(parts["Credential"]):
+        return f"the Credential of {where} is not <access key>/<YYYYMMDD>/<region>/<service>/aws4_request"
+    if not re.fullmatch(r"[0-9a-f]{64}", parts["Signature"]):
+        return f"the Signature of {where} is not 64 lower-case hexadecimal characters"
+    return parts
 
-    heads = req["headers"]
-    auth = heads.get("authorization", "")
-    found = re.match(
-        r"AWS4-HMAC-SHA256 Credential=([^/]+)/([0-9]{8})/([^/]+)/([^/]+)/aws4_request, "
-        r"SignedHeaders=([^,]+), Signature=([0-9a-f]+)",
-        auth,
-    )
-    if not found:
-        return "the request is not signed with an Authorization header (AWS4-HMAC-SHA256)"
-    key_id, day, region, service, signed, signature = found.groups()
-    if key_id != creds[0]:
+
+def _sigv4_stamp(parts: dict[str, str], heads: dict[str, str]) -> str:
+    """When the request was signed, as YYYYMMDDTHHMMSSZ: X-Amz-Date of the URL or the x-amz-date header; "If we can't
+    find an x-amz-date header, then we look for a date header" (reference_sigv-signing-elements.html)."""
+    given = parts["Date"] if "presigned" in parts else heads.get("x-amz-date") or heads.get("date", "")
+    if re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", given):
+        return given
+    try:
+        return parsedate_to_datetime(given).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    except (TypeError, ValueError):
+        return ""
+
+
+def _sigv4_too_late(parts: dict[str, str], service: str, age: float) -> str | None:
+    """The time rules: 15 minutes for a header, the URL's own X-Amz-Expires for a presigned URL."""
+    if age < -300:
+        return f"the signature is dated {int(-age)} s in the future"
+    if "presigned" not in parts:
+        return f"the signature is too old ({int(age)} s; AWS accepts 15 minutes)" if age > HEADER_AGE else None
+    expires = parts.get("Expires")
+    if expires is None and service not in S3_SIGNING_NAMES:  # AWS's own EC2 example has none
+        expires = str(HEADER_AGE)
+    if expires is None or not expires.isascii() or not expires.isdigit() or not 1 <= int(expires) <= PRESIGNED_MAX:
+        return f"X-Amz-Expires of the presigned URL must be 1 to {PRESIGNED_MAX} seconds, got {expires!r}"
+    if age > int(expires):
+        return f"the presigned URL expired {int(age) - int(expires)} s ago (X-Amz-Expires={expires})"
+    return None
+
+
+def _sigv4_unsigned(parts: dict[str, str], service: str, heads: dict[str, str]) -> str | None:
+    """ "You must include the host header (HTTP/1.1) ..., and any x-amz-* headers in the signature"
+    (reference_sigv-create-signed-request.html)."""
+    names = parts["SignedHeaders"].split(";")
+    if names != sorted(names) or parts["SignedHeaders"] != parts["SignedHeaders"].lower():
+        return "SignedHeaders must be lower-case names in alphabetical order"
+    if "host" not in names:
+        return "the host header is not signed (SignedHeaders must list host)"
+    loose = [h for h in sorted(heads) if h.startswith("x-amz-") and h not in names]
+    if service not in NEEDS_CONTENT_HASH and "x-amz-content-sha256" in loose:
+        # opensearch-py before 3.2 adds it after signing, and domains take that; its value is in the signature anyway
+        loose.remove("x-amz-content-sha256")
+    if loose:
+        return f"header {loose[0]} was sent but is not signed (SignedHeaders must list every x-amz-* header)"
+    if service in NEEDS_CONTENT_HASH and "presigned" not in parts and "x-amz-content-sha256" not in heads:
+        return f"the x-amz-content-sha256 header is missing; {service} requires it"
+    return None
+
+
+def _sigv4_payload(parts: dict[str, str], service: str, heads: dict[str, str], body: bytes) -> tuple[str, str | None]:
+    """(last line of the canonical request, problem)."""
+    real = hashlib.sha256(body).hexdigest()
+    sent = heads.get("x-amz-content-sha256") or parts.get("Content-Sha256")
+    if sent is None:  # sigv4-query-string-auth.html: "you use a constant string UNSIGNED-PAYLOAD"
+        return ("UNSIGNED-PAYLOAD" if "presigned" in parts and service in S3_SIGNING_NAMES else real), None
+    s3_only = sent.startswith("STREAMING-") and service in S3_SIGNING_NAMES  # chunks sign themselves: not checked
+    if sent == real or s3_only or (sent == "UNSIGNED-PAYLOAD" and service != "aoss"):
+        return sent, None
+    if sent == "UNSIGNED-PAYLOAD":
+        return sent, "x-amz-content-sha256 is UNSIGNED-PAYLOAD; OpenSearch Serverless wants the SHA-256 of the body"
+    return sent, "the body does not match x-amz-content-sha256"
+
+
+def _sigv4_queries(query: str) -> list[str]:
+    """The canonical query string as the documentation has it (decoded, then encoded with %20), and as botocore signs
+    it (the text of the URL, sorted). They differ for a space sent as `+`, which is what opensearch-py sends."""
+    decoded = [(quote(k, safe="-_.~"), quote(v, safe="-_.~")) for k, v in parse_qsl(query, keep_blank_values=True)]
+    as_sent = [(k, v) for k, _, v in (p.partition("=") for p in query.split("&") if p)]
+    out = []
+    for pairs in (decoded, as_sent):
+        text = "&".join(f"{k}={v}" for k, v in sorted(pairs) if k != "X-Amz-Signature")
+        if text not in out:
+            out.append(text)
+    return out
+
+
+def sigv4_problem(req: dict, creds: SigV4Credentials | None, now: float | None = None) -> str | None:
+    """Why AWS would refuse this request's SigV4 signature (Authorization header or presigned URL); None when it is
+    the one `creds` (access key, secret, session token) make. Recomputed as AWS does (canonical request, string to
+    sign, derived key). The request dict holds `_sig`: the raw path, raw query string and raw body as they came.
+    With `creds` None everything is checked that needs no secret."""
+    parts = _sigv4_parts(req)
+    if isinstance(parts, str):
+        return parts
+    heads, raw = req["headers"], req["_sig"]
+    key_id, day, region, service, _ = parts["Credential"].split("/")
+    if creds is not None and key_id != creds[0]:
         return f"the access key is {key_id!r}, the test credentials are {creds[0]!r}"
-    stamp = heads.get("x-amz-date") or ""
+    stamp = _sigv4_stamp(parts, heads)
     try:
         made = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
     except ValueError:
-        return f"x-amz-date {stamp!r} is not a SigV4 timestamp"
-    age = (time.time() if now is None else now) - made
-    if age > 900:
-        return f"the signature is too old ({int(age)} s; AWS accepts 15 minutes)"
-    if age < -300:
-        return f"the signature is dated {int(-age)} s in the future"
-    raw = req["_sig"]
-    body_hash = hashlib.sha256(raw["body"]).hexdigest()
-    sent_hash = heads.get("x-amz-content-sha256")
-    if sent_hash and sent_hash != "UNSIGNED-PAYLOAD" and sent_hash != body_hash:
-        return "the body does not match x-amz-content-sha256"
-    payload = sent_hash or body_hash
-    path = raw["path"] if service == "s3" else quote(raw["path"], safe="/~")
-    pairs = sorted(
-        (quote(k, safe="-_.~"), quote(v, safe="-_.~")) for k, v in parse_qsl(raw["query"], keep_blank_values=True)
+        return "the request has no date AWS can read (x-amz-date as YYYYMMDDTHHMMSSZ, or an HTTP date header)"
+    if stamp[:8] != day:  # reference_sigv-troubleshooting.html, "Credential scope errors"
+        return f"the date in the credential scope ({day}) is not the day of the request ({stamp[:8]})"
+    payload, wrong_body = _sigv4_payload(parts, service, heads, raw["body"])
+    problem = (
+        _sigv4_too_late(parts, service, (time.time() if now is None else now) - made)
+        or _sigv4_unsigned(parts, service, heads)
+        or wrong_body
     )
-    names = signed.split(";")
+    if problem or creds is None:
+        return problem
+    if len(creds) > 2:  # temporary credentials
+        token = parts.get("Security-Token") if "presigned" in parts else heads.get("x-amz-security-token")
+        if token != creds[2]:
+            kind = "no session token" if not token else "another session token than the test credentials"
+            return f"the request has {kind} (x-amz-security-token)"
+    path = raw["path"]
+    if service not in S3_SIGNING_NAMES:  # normalised, and encoded once more than it was sent (botocore's SigV4Auth)
+        path = quote(normalize_url_path(path), safe="/~")
+    names = parts["SignedHeaders"].split(";")
     canon_heads = "".join(f"{n}:{' '.join(heads.get(n, '').split())}\n" for n in names)
-    canonical = "\n".join([req["method"], path, "&".join(f"{k}={v}" for k, v in pairs), canon_heads, signed, payload])
-    scope = f"{day}/{region}/{service}/aws4_request"
-    to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()])
 
     def mac(key: bytes, msg: str) -> bytes:
         return hmac.new(key, msg.encode(), hashlib.sha256).digest()
 
     key = mac(mac(mac(mac(("AWS4" + creds[1]).encode(), day), region), service), "aws4_request")
-    expected = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected, signature):
-        return (
-            "the signature is not the one the test credentials make for this request "
-            "(path, query, headers or secret differ)"
-        )
-    return None
+    signature = parts["Signature"]
+    for query in _sigv4_queries(raw["query"]):
+        canonical = "\n".join([req["method"], path, query, canon_heads, parts["SignedHeaders"], payload])
+        scope = f"{day}/{region}/{service}/aws4_request"
+        to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canonical.encode()).hexdigest()])
+        expected = mac(key, to_sign).hex()
+        if not hmac.compare_digest(expected, signature):
+            continue
+        return None
+    absent = [n for n in names if n not in heads]
+    return (
+        "the signature is not the one the test credentials make for this request "
+        "(path, query, headers or secret differ)" + (f"; signed header {absent[0]} was not sent" if absent else "")
+    )
 
 
 def _bulk_mismatch(path: str, lines: Any, answer: Any) -> str | None:
@@ -204,16 +325,44 @@ class _FastStopServer(HTTPServer):
         self.server.serve_forever(poll_interval=0.02)
 
 
+SETTINGS = ("require_sigv4", "sigv4_credentials")  # server-wide keys of a mock file
+
+
+def check_settings(doc: dict, src: str) -> dict[str, Any]:
+    """The server-wide settings in a mock file, checked, as HttpMock takes them."""
+    out: dict[str, Any] = {}
+    if "require_sigv4" in doc:
+        out["require_sigv4"] = doc["require_sigv4"]
+        if not isinstance(doc["require_sigv4"], str) or not doc["require_sigv4"].strip():
+            raise MockError(f"{src}: `require_sigv4` is a service signing name such as 'es', 'aoss' or 's3'")
+    if "sigv4_credentials" in doc:
+        given = doc["sigv4_credentials"]
+        names = ("access_key", "secret_key", "session_token")
+        if isinstance(given, dict):
+            bad = sorted(set(given) - set(names))
+            values = [given.get(n) for n in names[: 3 if "session_token" in given else 2]]
+        else:
+            bad, values = [], list(given) if isinstance(given, (list, tuple)) else []
+        if bad or len(values) not in (2, 3) or not all(isinstance(v, str) and v for v in values):
+            raise MockError(f"{src}: `sigv4_credentials` needs access_key and secret_key (and may have session_token)")
+        out["sigv4_credentials"] = tuple(values)
+    return out
+
+
 class HttpMock:
     def __init__(
         self,
         entries: list[dict] | None = None,
         tls: bool | TlsMaterial = False,
-        sigv4_credentials: tuple[str, str] | None = None,
+        sigv4_credentials: SigV4Credentials | None = None,
         require_sigv4: str | None = None,
     ):
-        self.sigv4_credentials = sigv4_credentials  # (access key, secret) to verify signatures with; None: scope only
-        self.require_sigv4 = require_sigv4  # a service name: every request must be signed for it, or is refused
+        self.sigv4_credentials: SigV4Credentials | None = None  # to verify signatures with; None: scope only
+        self.require_sigv4: str | None = None  # a service name: every request must be signed for it, or is refused
+        self.clock: Clock | None = None  # the Kit's
+        self._set_by: dict[str, tuple[str, Any]] = {}  # setting -> (who set it, value)
+        args = {"sigv4_credentials": sigv4_credentials, "require_sigv4": require_sigv4}
+        self.configure({k: v for k, v in args.items() if v is not None}, "")
         self.tls = bool(tls)  # serve HTTPS with a certificate from a throwaway CA (`ca_cert`)
         self._material: TlsMaterial | None = tls if isinstance(tls, TlsMaterial) else None
         self._owns_material = False  # a Kit shares one CA between its servers and closes it itself
@@ -229,6 +378,26 @@ class HttpMock:
         self._errors: list[Any] = []  # handler errors of servers already stopped
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.add(entries or [])
+
+    def configure(self, doc: dict, src: str) -> None:
+        """Take the server-wide settings of a mock file (`require_sigv4`, `sigv4_credentials`). One given as an
+        argument (Kit, marker) wins over a file's; two files that disagree are an error."""
+        new = {}
+        for key, value in check_settings(doc, src or "HttpMock").items():
+            by, old = self._set_by.get(key, (src, value))
+            if by and old != value:
+                raise MockError(f"{src}: `{key}` differs from the one in {by}; keep it in one file")
+            if key not in self._set_by:
+                new[key] = value
+        for key, value in new.items():
+            self._set_by = {**self._set_by, key: (src, value)}  # a new dict: a Kit can put the old one back
+            setattr(self, key, value)
+
+    def now(self) -> float:
+        """Seconds since the epoch: the real time, or `kit.clock` when the test moved it. A clock that was only advanced
+        still counts from 1970, so its distance from there is added to the real time."""
+        moved = self.clock.timestamp() if self.clock is not None else 0.0
+        return moved if moved > 1e9 else time.time() + moved
 
     def add(self, entries: list[dict]) -> None:
         n = len(self.entries)
@@ -306,7 +475,7 @@ class HttpMock:
             return unused(self.entries)
 
     def _handle(self, r: Request) -> Response:
-        raw = r.get_data()
+        wire = raw = r.get_data()
         if r.headers.get("Content-Encoding", "").lower() == "gzip" and raw:  # e.g. opensearch-py http_compress
             raw = gzip.decompress(raw)
         try:
@@ -325,16 +494,16 @@ class HttpMock:
             "_sig": {
                 "path": (r.environ.get("RAW_URI") or r.environ.get("REQUEST_URI") or r.path).split("?", 1)[0],
                 "query": r.query_string.decode("latin-1"),
-                "body": raw,
+                "body": wire,  # as signed: before a gzip body is unpacked
             },
         }
         if self.require_sigv4:
             scope = sigv4_scope(req)
-            refused: str | None
-            if scope is None or scope[1] != self.require_sigv4:
-                refused = f"the request is signed for {scope[1] if scope else 'nothing'}"
-            else:
-                refused = self._sigv4_problem(req)
+            refused = sigv4_problem(req, self.sigv4_credentials, self.now())
+            if refused is None and scope is None:
+                refused = "the request names more than one X-Amz-Credential"
+            if scope is not None and scope[1] != self.require_sigv4:
+                refused = f"the request is signed for {scope[1]}"
             if refused:
                 with self._lock:
                     self.calls.append(req)
@@ -488,11 +657,10 @@ class HttpMock:
         return m
 
     def _sigv4_problem(self, req: dict) -> str | None:
-        """None when the request carries no signature to check, or the credentials are unknown, or it verifies."""
-        creds = self.sigv4_credentials
-        if creds is None or not req["headers"].get("authorization", "").startswith("AWS4-HMAC-SHA256"):
+        """Why the signature is not a good one; None when it is, or when the credentials are unknown."""
+        if self.sigv4_credentials is None:
             return None
-        return sigv4_problem(req, creds)
+        return sigv4_problem(req, self.sigv4_credentials, self.now())
 
     def _match(self, e: dict, req: dict) -> bool:
         try:

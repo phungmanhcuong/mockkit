@@ -9,7 +9,7 @@ from typing import Any
 
 from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
-from .http import HttpMock
+from .http import HttpMock, SigV4Credentials
 from .mysql import MysqlMock
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
@@ -37,7 +37,7 @@ class Kit:
         tls: bool = False,
         limits: bool = True,
         require_sigv4: str | None = None,
-        sigv4_credentials: tuple[str, str] | None = None,
+        sigv4_credentials: SigV4Credentials | None = None,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -57,6 +57,7 @@ class Kit:
         self.clock = self.aws.clock  # one clock: event times, S3 sequencers, SQS delays (see clock.py)
         self.aws.moto = self.moto
         self.http = HttpMock(tls=tls, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials)
+        self.http.clock = self.clock  # signature dates follow it once the test moved it
         self.mysql = MysqlMock(tls=tls)
         self._twins: list[tuple[dict, dict]] = []  # (mysql stub, its rds-data twin)
         self.mysql_wanted = False  # a file has `mysql` stubs or `mysql_server`: the server starts with the test
@@ -113,6 +114,8 @@ class Kit:
                 if e["name"] in names:
                     raise MockError(f"two stubs are named {e['name']!r}; names must be unique in a test")
                 names.append(e["name"])
+        http_settings = ("_set_by", "sigv4_credentials", "require_sigv4")
+        before = {k: getattr(self.http, k) for k in http_settings}
         n_aws, n_http, n_mysql = len(self.aws.entries), len(self.http.entries), len(self.mysql.entries)
         if self._entered and any(k in doc for k in SCENE_KEYS):
             raise MockError(
@@ -121,12 +124,15 @@ class Kit:
             )
         try:
             self._add_checked(doc, folder)
+            self.http.configure(doc, name)
             self.scene.add(doc, name, folder)  # last: it only changes the scene when everything in it is valid
             return doc
         except BaseException:  # a file that fails to load leaves nothing behind
             del self.aws.entries[n_aws:]
             del self.http.entries[n_http:]
             del self.mysql.entries[n_mysql:]
+            for key, value in before.items():
+                setattr(self.http, key, value)
             raise
 
     def _add_checked(self, doc: dict, folder: Path) -> dict:

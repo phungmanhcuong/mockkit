@@ -181,7 +181,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "mockkit(*files, strict=True, moto=[], env={}, aws=True, tls=False): mock files (paths relative to the "
         'test file), moto services, environment variables ("{url}" = the HTTP server, "{ca}" = its CA file with '
-        "tls=True), aws=False leaves AWS to another tool, tls=True serves HTTPS",
+        "tls=True), aws=False leaves AWS to another tool, tls=True serves HTTPS; require_sigv4=, sigv4_credentials= "
+        "set the HTTP server up (docs/opensearch.md)",
     )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
     config.addinivalue_line("markers", "no_mockkit: with ini mockkit_auto, leave this test without the mocks")
@@ -242,6 +243,7 @@ def _section(rep: pytest.TestReport, title: str, text: str) -> None:
 
 
 _FAILED = pytest.StashKey[bool]()
+OPTIONS = ("strict", "moto", "env", "aws", "tls", "require_sigv4", "sigv4_credentials")  # of the marker
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
 
@@ -266,11 +268,9 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     files: list[str] = []
     strict = None
     for m in _markers(request.node):
-        unknown = sorted(set(m.kwargs) - {"strict", "moto", "env", "aws", "tls"})
+        unknown = sorted(set(m.kwargs) - set(OPTIONS))
         if unknown:  # a typo such as evn= would otherwise be ignored without a word
-            raise MockError(
-                f"@pytest.mark.mockkit: unknown option {unknown[0]}=; the options are strict, moto, env, aws, tls"
-            )
+            raise MockError(f"@pytest.mark.mockkit: unknown option {unknown[0]}=; the options are {', '.join(OPTIONS)}")
         files += m.args
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
@@ -279,6 +279,11 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         (bool(m.kwargs["aws"]) for m in _markers(request.node) if "aws" in m.kwargs),
         bool(request.config.getini("mockkit_aws")),
     )
+    # for the HTTP server, the closest marker wins; a mock file can set them too
+    server: dict[str, Any] = {
+        k: next((m.kwargs[k] for m in _markers(request.node) if k in m.kwargs), None)
+        for k in ("require_sigv4", "sigv4_credentials")
+    }
     tls = any(bool(m.kwargs["tls"]) for m in _markers(request.node) if "tls" in m.kwargs)
     _no_orphans(request)
     own = own_file(request.node)
@@ -302,6 +307,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         apply_env=False,  # through monkeypatch below
         aws=aws,
         tls=tls,
+        **server,
     )
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)
