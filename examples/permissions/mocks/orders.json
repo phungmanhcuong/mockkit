@@ -1,0 +1,4 @@
+{
+  "policy": "../role.json",
+  "resources": {"tables": {"orders": [{"pk": "o-1"}, {"pk": "o-2"}]}, "buckets": {"reports": {}}}
+}

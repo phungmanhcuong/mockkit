@@ -25,7 +25,11 @@ def test_the_rows_are_the_ones_a_person_agreed_to():
 
 @pytest.mark.parametrize("row", VERIFIED, ids=lambda r: f"{r['service']}.{r['operation']}.{r['path']}")
 def test_a_verified_row_has_the_code_and_status_that_aws_answered(row):
-    seen = json.loads((ROOT / row["verified_on_aws"]).read_text(encoding="utf-8"))["observed"].values()
+    observed = json.loads((ROOT / row["verified_on_aws"]).read_text(encoding="utf-8"))["observed"]
+    if row.get("effect") == "entry":  # the call succeeds and the entry carries the code
+        assert (row["error"]["code"], row["error"]["status"]) in {(c, 200) for c in observed["error_codes"]}
+        return
+    seen = observed.values()
     errors = {(v["code"], v["status"]) for v in seen if isinstance(v, dict) and v.get("outcome") == "error"}
     assert (row["error"]["code"], row["error"]["status"]) in errors, f"{row['verified_on_aws']} shows {errors}"
 

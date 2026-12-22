@@ -30,6 +30,27 @@
         }
       ]
     },
+    "deny": {
+      "description": "What the code may not do: such a call gets the service's access-denied error, before stubs and moto.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["action"],
+        "additionalProperties": false,
+        "properties": {
+          "action": {"type": "string", "description": "IAM action, e.g. dynamodb:PutItem; * and ? allowed"},
+          "resource": {"type": "string", "default": "*", "description": "ARN, * and ? allowed"},
+          "lenient": {"type": "boolean", "description": "No call has to hit this rule"}
+        }
+      }
+    },
+    "policy": {
+      "description": "The IAM policy of the code's role, or the path of a file with it. What no statement allows is refused.",
+      "anyOf": [
+        {"type": "string"},
+        {"type": "object", "required": ["Statement"], "properties": {"Statement": {"type": ["array", "object"]}}}
+      ]
+    },
     "recorded": {
       "description": "Written by --mockkit-record: when, with which botocore and mockkit, and in which Regions.",
       "type": "object",
@@ -315,6 +336,8 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
+                  "region": {"type": "string", "description": "Where it lives; a client in another Region does not find it."},
+                  "account": {"type": "string", "pattern": "^[0-9]{12}$", "description": "The account it belongs to."},
                   "key": {
                     "type": "string"
                   },
@@ -336,14 +359,38 @@
           "description": "SQS queue names; a name ending in .fifo makes a FIFO queue.",
           "type": "array",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {"type": "string"},
+              {
+                "type": "object",
+                "required": ["name"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": {"type": "string"},
+                  "region": {"type": "string", "description": "Where it lives; a client in another Region does not find it."},
+                  "account": {"type": "string", "pattern": "^[0-9]{12}$", "description": "The account it belongs to."}
+                }
+              }
+            ]
           }
         },
         "topics": {
           "description": "SNS topic names.",
           "type": "array",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {"type": "string"},
+              {
+                "type": "object",
+                "required": ["name"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": {"type": "string"},
+                  "region": {"type": "string", "description": "Where it lives; a client in another Region does not find it."},
+                  "account": {"type": "string", "pattern": "^[0-9]{12}$", "description": "The account it belongs to."}
+                }
+              }
+            ]
           }
         },
         "buckets": {
@@ -636,10 +683,11 @@
         },
         "open_transactions": {
           "enum": [
+            "note",
             "fail",
             "ignore"
           ],
-          "description": "What a missing commit does: fail (the default) fails the test, ignore lets it through"
+          "description": "A missing commit: note (the default) lists it at the end of the run, fail fails the test, ignore says nothing"
         }
       }
     },

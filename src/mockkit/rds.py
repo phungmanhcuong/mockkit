@@ -2,7 +2,8 @@
 
 Each function returns a plain dict. The `*_stub` functions return AWS stubs (`AwsMock([...])`, or the `aws` list of a
 mock document); mockkit checks them against botocore's own models when they load, so a wrong key fails the test at
-once. `secret_stub` and `data_api_twin` pick the answer from the request, so they are for Python, not for a JSON file.
+once. `data_api_twin`, and `secret_stub` with `pending` or `previous`, pick the answer from the request: they hold a
+function, so they are for Python, not for a JSON file.
 The wire protocol itself (a driver connecting to the endpoint) is `mockkit.mysql`."""
 
 from __future__ import annotations
@@ -193,9 +194,9 @@ def secret_stub(
     name: str, value: dict, *, pending: dict | None = None, previous: dict | None = None, **match: Any
 ) -> dict:
     """`GetSecretValue` for this secret. `value` is the AWSCURRENT version, which a request that names no version gets;
-    `pending` (AWSPENDING, during a rotation) and `previous` (AWSPREVIOUS) are the others. A request may name a
-    `VersionStage`, a `VersionId` or both, which must then be the same version; for a version that is not there the
-    answer is ResourceNotFoundException.
+    `pending` (AWSPENDING, during a rotation) and `previous` (AWSPREVIOUS) are the others. With one of them, a
+    request may name a `VersionStage`, a `VersionId` or both, which must then be the same version; for a version that is
+    not there the answer is ResourceNotFoundException. With `value` alone every request gets it.
     Source: docs.aws.amazon.com/secretsmanager/latest/apireference/API_GetSecretValue.html"""
     arn = f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:{name}-AbCdEf"
     versions = [
@@ -205,6 +206,8 @@ def secret_stub(
         if v is not None
     ]  # fmt: skip
     out = stub("secretsmanager", "GetSecretValue", versions[0], SecretId=match.pop("SecretId", name), **match)
+    if len(versions) == 1:
+        return out  # plain data, for a JSON file too: it answers whatever version the request names
     return {**out, "_choose": _secret_version, "_versions": versions}
 
 
@@ -352,7 +355,7 @@ class DataApiTransactions:
     (docs.aws.amazon.com/rdsdataservice/latest/APIReference/API_CommitTransaction.html)."""
 
     def __init__(self) -> None:
-        self._open: dict[str, bool] = {}
+        self._open: dict[str, int] = {}  # how often each id was begun and not finished: a stub may give one id twice
         self._lock = threading.Lock()
 
     def refuse(self, service: str, operation: str, request: dict, entries: list[dict]) -> dict | None:
@@ -360,11 +363,11 @@ class DataApiTransactions:
         if not tx:
             return None
         with self._lock:
-            is_open = self._open.get(tx)
+            count = self._open.get(tx)
         begins = any(e["service"] == "rds-data" and e["operation"] == "BeginTransaction" for e in entries)
-        if is_open or (is_open is None and not begins):
+        if count or (count is None and not begins):
             return None
-        why = "it was already committed or rolled back" if is_open is False else "no BeginTransaction call returned it"
+        why = "it was already committed or rolled back" if count == 0 else "no BeginTransaction call returned it"
         return data_api_error(
             "TransactionNotFoundException",
             f"The transaction ID wasn't found. (mockkit: {tx!r} in {operation}: {why}; switch off with limits=False)",
@@ -375,9 +378,9 @@ class DataApiTransactions:
             return
         with self._lock:
             if operation == "BeginTransaction" and answer.get("transactionId"):
-                self._open[answer["transactionId"]] = True
+                self._open[answer["transactionId"]] = self._open.get(answer["transactionId"], 0) + 1
             elif operation in ("CommitTransaction", "RollbackTransaction"):
-                self._open[request["transactionId"]] = False
+                self._open[request["transactionId"]] = max(self._open.get(request["transactionId"], 1) - 1, 0)
 
 
 def execute_statement_stub(

@@ -235,7 +235,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "mockkit(*files, strict=True, moto=[], env={}, aws=True, tls=False): mock files (paths relative to the "
         'test file), moto services, environment variables ("{url}" = the HTTP server, "{ca}" = its CA file with '
         "tls=True), aws=False leaves AWS to another tool, tls=True serves HTTPS; require_sigv4=, sigv4_credentials=, "
-        "opensearch= set the HTTP server up (docs/opensearch.md); weather=, seed=: what AWS may do (docs/weather.md)",
+        "opensearch= set the HTTP server up (docs/opensearch.md); deny=, policy= refuse AWS calls "
+        "(docs/permissions.md); weather=, seed=: what AWS may do (docs/weather.md)",
     )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
     config.addinivalue_line("markers", "no_mockkit: with ini mockkit_auto, leave this test without the mocks")
@@ -322,6 +323,8 @@ OPTIONS = (  # of the marker
     "opensearch",
     "weather",
     "seed",
+    "deny",
+    "policy",
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
@@ -359,10 +362,10 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         (bool(m.kwargs["aws"]) for m in _markers(request.node) if "aws" in m.kwargs),
         bool(request.config.getini("mockkit_aws")),
     )
-    # for the HTTP server, the closest marker wins; a mock file can set them too
+    # the closest marker wins; a mock file can set these too
     server: dict[str, Any] = {
         k: next((m.kwargs[k] for m in _markers(request.node) if k in m.kwargs), None)
-        for k in ("require_sigv4", "sigv4_credentials", "opensearch")
+        for k in ("require_sigv4", "sigv4_credentials", "opensearch", "deny", "policy")
     }
     tls = any(bool(m.kwargs["tls"]) for m in _markers(request.node) if "tls" in m.kwargs)
     _no_orphans(request)
@@ -398,6 +401,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         weather=weather,
         **server,
     )
+    kit.where = request.node.nodeid
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)
     kit.__enter__()

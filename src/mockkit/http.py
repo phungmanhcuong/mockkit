@@ -17,11 +17,12 @@ import socket
 import struct
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import parse_qsl, quote
 
+import botocore.auth
 from botocore.utils import normalize_url_path
 from pytest_httpserver import HTTPServer
 from werkzeug.wrappers import Request, Response
@@ -53,12 +54,20 @@ def sigv4_scope(req: dict) -> tuple[str, str] | None:
     return (found.group(3), found.group(4)) if found else None
 
 
+SIGNED_WITH_V2 = (
+    "it has a Signature Version 2 signature, not Version 4; for S3 make the client with "
+    "botocore.config.Config(signature_version='s3v4')"
+)
+
+
 def _sigv4_parts(req: dict) -> dict[str, str] | str:
     """The parts of the signature (Credential, SignedHeaders, Signature, and Date, Expires ... of a presigned URL),
     or in words why the request has none. Never quotes the header: it may hold a real token."""
     auth = req["headers"].get("authorization", "")
     if auth:
         algorithm, _, rest = auth.partition(" ")
+        if algorithm == "AWS":
+            return SIGNED_WITH_V2
         if algorithm != "AWS4-HMAC-SHA256":
             return "the request is not signed: its Authorization header is not an AWS4-HMAC-SHA256 one"
         pairs = [p.strip().partition("=") for p in rest.split(",")]
@@ -70,6 +79,8 @@ def _sigv4_parts(req: dict) -> dict[str, str] | str:
     else:
         query = parse_qsl(req["_sig"]["query"], keep_blank_values=True) if "_sig" in req else []
         parts = {k[len("X-Amz-") :]: v for k, v in query if k.startswith("X-Amz-")}
+        if not parts and {"AWSAccessKeyId", "Signature"} <= {k for k, _ in query}:
+            return SIGNED_WITH_V2
         if not parts.keys() & {"Signature", "Credential", "Algorithm"}:
             return "the request is not signed: no Authorization header and no X-Amz-Signature in the URL"
         need = ["Algorithm", "Credential", "Date", "SignedHeaders", "Signature"]
@@ -125,7 +136,8 @@ def _sigv4_unsigned(parts: dict[str, str], service: str, heads: dict[str, str]) 
         return "the host header is not signed (SignedHeaders must list host)"
     loose = [h for h in sorted(heads) if h.startswith("x-amz-") and h not in names]
     if service not in NEEDS_CONTENT_HASH and "x-amz-content-sha256" in loose:
-        # opensearch-py before 3.2 adds it after signing, and domains take that; its value is in the signature anyway
+        # opensearch-py before 3.2 adds it after signing, so refusing it would fail clients in wide use; its value is
+        # the last line of the canonical request, so the signature covers it anyway
         loose.remove("x-amz-content-sha256")
     if loose:
         return f"header {loose[0]} was sent but is not signed (SignedHeaders must list every x-amz-* header)"
@@ -161,11 +173,13 @@ def _sigv4_queries(query: str) -> list[str]:
     return out
 
 
-def sigv4_problem(req: dict, creds: SigV4Credentials | None, now: float | None = None) -> str | None:
+def sigv4_problem(
+    req: dict, creds: SigV4Credentials | None, now: float | tuple[float, ...] | None = None
+) -> str | None:
     """Why AWS would refuse this request's SigV4 signature (Authorization header or presigned URL); None when it is
     the one `creds` (access key, secret, session token) make. Recomputed as AWS does (canonical request, string to
     sign, derived key). The request dict holds `_sig`: the raw path, raw query string and raw body as they came.
-    With `creds` None everything is checked that needs no secret."""
+    With `creds` None everything is checked that needs no secret. `now` may be several times: see Clock.moments."""
     parts = _sigv4_parts(req)
     if isinstance(parts, str):
         return parts
@@ -181,8 +195,9 @@ def sigv4_problem(req: dict, creds: SigV4Credentials | None, now: float | None =
     if stamp[:8] != day:  # reference_sigv-troubleshooting.html, "Credential scope errors"
         return f"the date in the credential scope ({day}) is not the day of the request ({stamp[:8]})"
     payload, wrong_body = _sigv4_payload(parts, service, heads, raw["body"])
+    nows = now if isinstance(now, tuple) else (time.time() if now is None else now,)
     problem = (
-        _sigv4_too_late(parts, service, (time.time() if now is None else now) - made)
+        _sigv4_too_late(parts, service, min((n - made for n in nows), key=abs))
         or _sigv4_unsigned(parts, service, heads)
         or wrong_body
     )
@@ -320,6 +335,41 @@ class _FastStopServer(HTTPServer):
         self.server.serve_forever(poll_interval=0.02)
 
 
+class _Signer:
+    """botocore signs at the test's clock while a server that checks signatures runs: after `clock.advance()` a request
+    signed now would else look as old as one the code kept. Every signer built on botocore (opensearch-py, boto3) asks
+    `botocore.auth.get_current_datetime`; a botocore without it is left alone."""
+
+    def __init__(self) -> None:
+        self._servers: list[HttpMock] = []  # innermost last
+        self._lock = threading.Lock()
+        self._original: Any = None
+
+    def follow(self, server: HttpMock) -> None:
+        with self._lock:
+            if server.clock is None or not hasattr(botocore.auth, "get_current_datetime"):
+                return
+            if not self._servers:
+                self._original = botocore.auth.get_current_datetime
+                botocore.auth.get_current_datetime = self._now
+            self._servers.append(server)
+
+    def leave(self, server: HttpMock) -> None:
+        with self._lock:
+            if server in self._servers:
+                self._servers.remove(server)
+                if not self._servers:
+                    botocore.auth.get_current_datetime = self._original
+
+    def _now(self, *args: Any, **kwargs: Any) -> datetime:
+        now: datetime = self._original(*args, **kwargs)
+        for server in reversed(list(self._servers)):
+            if server.clock is not None and (server.require_sigv4 or server.sigv4_credentials):
+                return now if server.clock.is_frozen else now + timedelta(seconds=server.clock.elapsed())
+        return now
+
+
+_SIGNER = _Signer()
 SETTINGS = ("require_sigv4", "sigv4_credentials", "opensearch")  # server-wide keys of a mock file
 
 
@@ -395,7 +445,7 @@ class HttpMock:
             if key == "opensearch":
                 self.serverless = value["serverless"]
                 if value["store"] is not None:
-                    self.store = Store(value["store"], self.now, self._auto_ids)
+                    self.store = Store(value["store"], self.now, self._auto_ids, elapsed=self.elapsed)
             else:
                 setattr(self, key, value)
 
@@ -406,6 +456,15 @@ class HttpMock:
         moved = self.clock.timestamp() if self.clock is not None else 0.0
         frozen = self.clock is not None and self.clock.is_frozen
         return moved if frozen or moved > 1e9 else time.time() + moved
+
+    def elapsed(self) -> float:
+        """Seconds the test moved the clock. What runs out on it (a point in time) does not see the first `clock.set()`,
+        which only chooses the date."""
+        return self.clock.elapsed() if self.clock is not None else 0.0
+
+    def _moments(self) -> tuple[float, ...]:
+        """ "Now" for the date of a signature: see Clock.moments."""
+        return self.clock.moments() if self.clock is not None else (time.time(),)
 
     def add(self, entries: list[dict]) -> None:
         n = len(self.entries)
@@ -438,6 +497,7 @@ class HttpMock:
         server.start()
         self._server = server
         _SERVERS[0] += 1
+        _SIGNER.follow(self)
         return self
 
     @property
@@ -468,6 +528,7 @@ class HttpMock:
             self._server.stop()
             self._server = None
             _SERVERS[0] -= 1
+            _SIGNER.leave(self)
             if self._owns_material and self._material is not None:
                 self._material.close()
                 self._material, self._owns_material = None, False
@@ -513,7 +574,7 @@ class HttpMock:
         }
         if self.require_sigv4:
             scope = sigv4_scope(req)
-            refused = sigv4_problem(req, self.sigv4_credentials, self.now())
+            refused = sigv4_problem(req, self.sigv4_credentials, self._moments())
             if refused is None and scope is None:
                 refused = "the request names more than one X-Amz-Credential"
             if scope is not None and scope[1] != self.require_sigv4:
@@ -709,7 +770,7 @@ class HttpMock:
         """Why the signature is not a good one; None when it is, or when the credentials are unknown."""
         if self.sigv4_credentials is None:
             return None
-        return sigv4_problem(req, self.sigv4_credentials, self.now())
+        return sigv4_problem(req, self.sigv4_credentials, self._moments())
 
     def _match(self, e: dict, req: dict) -> bool:
         try:

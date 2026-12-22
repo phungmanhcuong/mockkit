@@ -163,6 +163,7 @@ services by what it declares.
 | | `"prices": {"key": "sku", "sort": "day", "items": [...]}` | Your own key names. `sort` (a sort key) and `items` can be left out. A key is text unless the first item gives it a number |
 | `queues` | `["ship", "jobs.fifo"]` | A name that ends in `.fifo` makes a FIFO queue |
 | `topics` | `["news"]` | |
+| | `"prices": {"items": [], "region": "eu-west-1"}`, `{"name": "ship", "region": "eu-west-1"}` | A table, queue or topic in another Region, or with `account` in another account: [what a client gets](permissions.md#another-region-or-account) |
 | `buckets` | `"labels": {"o-1.txt": "LBL-1"}` | Key to text |
 | | `"files": {"logo.png": {"file": "logo.png"}}` | A file next to the mock file |
 | | `"files": {"raw": {"$b64": "AAH/"}}` | Bytes as base64 |

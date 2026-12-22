@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .access import rules
 from .age import doubts
 from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
@@ -46,6 +47,8 @@ class Kit:
         strict_age: bool | int = False,
         weather: str | list[str] | Weather | None = None,
         seed: int | None = None,
+        deny: list[dict] | None = None,
+        policy: dict | str | Path | None = None,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -58,6 +61,9 @@ class Kit:
         self.fill = fill  # --mockkit-fill: a missing mock file is fine, write_suggestions() creates it
         self.strict_age = strict_age  # an old recording is an error; a number is the limit in days
         self._age_notes: list[str] = []
+        self._commit_notes: list[str] = []
+        self.where = ""  # the test, for the notes that are about it and not about a file
+        self.expects_error = False  # a case with `raises`: a write given up by closing the connection is no doubt
         self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
         self._thread = 0  # id of the thread that entered the Kit (the test's thread)
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
@@ -85,8 +91,23 @@ class Kit:
         self._env_before: dict[str, str | None] = {}
         self._entered = self._settled = False
         self._file_limits = False  # a file set `limits`: the first one (the test's own) wins over later files
+        self._add_access({"deny": deny, "policy": policy}, "Kit", self.base)
         for f in files:
             self.load(f)
+
+    def _add_access(self, doc: dict, name: str, folder: Path) -> None:
+        """The rules of `deny` and `policy`; those of every file and of the Kit count together."""
+        new = rules(doc, name, folder)
+        if (new.deny or new.policy) and not self.aws_on:
+            raise MockError(f"{name}: `deny` and `policy` refuse AWS calls, and AWS stubs are off for this test")
+        self.aws.access.add(new)
+
+    def deny(self, action: str, resource: str = "*", *, lenient: bool = False) -> None:
+        """The code may not do this: `kit.deny("dynamodb:PutItem", "arn:aws:dynamodb:*:*:table/orders")`. Such a call
+        gets the service's access-denied error, before any stub or moto. `*` and `?` work as in IAM. A rule no call hits
+        fails the test at the end, like an unused stub, unless `lenient`."""
+        rule = {"action": action, "resource": resource, "lenient": lenient}
+        self._add_access({"deny": [rule]}, "kit.deny", self.base)
 
     def load(self, file: str | Path) -> dict:
         p = self.base / file
@@ -136,7 +157,7 @@ class Kit:
         """Add a mock document built in Python (same format and checks as a file)."""
         import copy
 
-        return self._add(prepare_doc(copy.deepcopy(doc), name, self.base), self.base)
+        return self._add(prepare_doc(copy.deepcopy(doc), name, self.base), self.base, name)
 
     def _add(self, doc: dict, folder: Path, name: str = "mock document") -> dict:
         names = [e["name"] for e in self.aws.entries + self.http.entries + self.mysql.entries if "name" in e]
@@ -157,6 +178,7 @@ class Kit:
             self._add_checked(doc, folder)
             self.http.configure(doc, name)
             self.scene.add(doc, name, folder)  # last: it only changes the scene when everything in it is valid
+            self._add_access(doc, name, folder)  # checked when the document was prepared
             if "limits" in doc and not self._file_limits:
                 self.aws.limits, self._file_limits = doc["limits"], True
             if "weather" in doc:
@@ -448,6 +470,9 @@ class Kit:
         if exc_type is None and expected:
             raise MockError("\n".join(expected))
         if exc_type is None and self.strict:
+            if self.mysql.open_transactions == "note" and not self.expects_error:
+                here = f"{self.where}: " if self.where else ""
+                self._commit_notes = [here + text for text in self.mysql.missing_commits()]
             self._end_checks()
         elif exc_type is None:  # strict=False skips the end checks (as in 0.4), but not an error a thread hid
             problems = self._thread_errors()
@@ -931,7 +956,7 @@ class Kit:
     def notes(self) -> list[str]:
         """What looks wrong in the loaded files but is no error. The pytest plugin prints it at the end of the run: a
         Python warning would fail the test under `filterwarnings = error`."""
-        return self._age_notes + self.aws.notes
+        return self._age_notes + self.aws.notes + self.aws.access.notes + self._commit_notes
 
     def _end_checks(self) -> None:
         problems = self._thread_errors()
@@ -946,7 +971,7 @@ class Kit:
         problems += [f"request {v}" for v in self.http.contract_violations]
         problems += [self._mysql_problem(r) for r in self.mysql.unmatched]
         problems += [f"MySQL stub handler failed: {err!r}" for err in self.mysql.errors]
-        if self.mysql.open_transactions == "fail":
+        if self.mysql.open_transactions == "fail" and not self.expects_error:
             problems += self.mysql.missing_commits()
         if problems:  # code that caught the refusal went on without the call the unused stub waits for
             raise MockError("\n".join([*problems, *dict.fromkeys(self.aws.refused)]))

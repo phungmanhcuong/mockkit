@@ -170,7 +170,8 @@ def verify(root: Path, store: Path, run: bool) -> int:
             print("\n".join(failed))  # a person decides whether the disputed check is the reason
         else:
             problems += failed
-    print("\n".join([*problems, *asked]))
+    for line in [*problems, *asked]:
+        print(line)
     if problems:
         print("not done")
         return 1

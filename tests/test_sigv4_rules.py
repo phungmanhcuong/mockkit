@@ -4,10 +4,14 @@ rules are those of the IAM User Guide (reference_sigv-create-signed-request.html
 reference_sigv-troubleshooting.html) and of the S3 developer guide (sigv4-query-string-auth.html)."""
 
 import asyncio
+import contextlib
 import datetime
 import hashlib
+import importlib.util
 import json
+import sys
 import time
+import types
 
 import boto3
 import pytest
@@ -29,6 +33,7 @@ from opensearchpy import (
 
 from mockkit import HttpMock, Kit, MockError
 from mockkit import opensearch as osk
+from mockkit.rds import iam_token_problem
 
 CREDS = ("AKIDEXAMPLE", "test/Secret+key")
 REGION = "ap-southeast-1"
@@ -167,13 +172,124 @@ def test_a_presigned_url_expires_when_the_clock_passes_its_time():
         assert requests.get(url, timeout=5).status_code == 501
 
 
-def test_the_date_is_checked_against_a_clock_that_was_set():
+@pytest.fixture(params=["advance", "frozen"])
+def frozen(request, monkeypatch):
+    """The two ways to use the clock. time-machine and freezegun are not dependencies: without them a stand-in moves
+    the times botocore and mockkit read."""
+    if request.param == "advance":
+        return lambda clock: contextlib.nullcontext()
+    if not any(map(importlib.util.find_spec, ("time_machine", "freezegun"))):
+
+        class Frozen:
+            def __init__(self, at, tick=False):
+                self.at, self.patch = at, pytest.MonkeyPatch()
+
+            def move_to(self, at):
+                self.at = at
+
+            def start(self):
+                self.patch.setattr(time, "time", lambda: self.at.timestamp())
+                self.patch.setattr("botocore.auth.get_current_datetime", lambda *a, **k: self.at.replace(tzinfo=None))
+                return self
+
+            def stop(self):
+                self.patch.undo()
+
+        module = types.ModuleType("time_machine")
+        module.travel = Frozen
+        monkeypatch.setitem(sys.modules, "time_machine", module)
+    return lambda clock: clock.frozen()
+
+
+def both(url):
+    """The same request signed in the header and as a presigned URL of 15 minutes: [(url, headers)]."""
+    header, query = signed(url), signed(url, signer=SigV4QueryAuth, expires=900)
+    return [(header.url, dict(header.headers)), (query.url, {})]
+
+
+def answers(requests_):
+    return [requests.get(url, headers=heads, timeout=5).status_code for url, heads in requests_]
+
+
+@pytest.mark.parametrize(
+    "start", [None, datetime.datetime(2026, 1, 15, tzinfo=UTC), datetime.datetime(2031, 1, 1, tzinfo=UTC)]
+)
+def test_a_request_signed_after_the_clock_moved_is_fresh_and_an_older_one_ages(frozen, start):
     kit = Kit(settle=0, sigv4_credentials=CREDS, require_sigv4="es")
     kit.load_doc({"http": [{"path": "/p", "json": {}}]})
-    with pytest.raises(MockError, match="the signature is too old"), kit:
-        assert requests.get(f"{kit.url}/p", headers=dict(signed(f"{kit.url}/p").headers), timeout=5).ok
-        kit.clock.set(datetime.datetime.now(UTC) + datetime.timedelta(minutes=16))
-        assert requests.get(f"{kit.url}/p", headers=dict(signed(f"{kit.url}/p").headers), timeout=5).status_code == 403
+    with kit:
+        url = f"{kit.url}/p"
+        if start:
+            kit.clock.set(start)  # chooses the date: nothing is older or newer for it
+        with frozen(kit.clock):
+            old = both(url)
+            assert answers(old) == [200, 200]
+            kit.clock.advance(minutes=14)
+            assert answers(old + both(url)) == [200] * 4
+            kit.clock.advance(minutes=2)
+            assert answers(old) == [403, 403]
+            assert answers(both(url)) == [200, 200]
+        assert [v.split("refused it: ")[1].split(" (")[0][:26] for v in kit.http.contract_violations] == [
+            "the signature is too old",
+            "the presigned URL expired ",
+        ]
+        kit.http.contract_violations.clear()
+
+
+@pytest.mark.parametrize("minutes, status", [(14, 200), (16, 403)])
+@pytest.mark.parametrize("signed_inside", [True, False])
+@pytest.mark.parametrize("frozen", ["frozen"], indirect=True)
+def test_a_request_may_be_signed_on_one_side_of_frozen_and_sent_on_the_other(frozen, signed_inside, minutes, status):
+    kit = Kit(settle=0, sigv4_credentials=CREDS, require_sigv4="es")
+    kit.load_doc({"http": [{"path": "/p", "json": {}, "lenient": True}]})
+    with kit:
+        old = [] if signed_inside else both(f"{kit.url}/p")
+        with frozen(kit.clock):
+            old = old or both(f"{kit.url}/p")
+            kit.clock.advance(minutes=minutes)
+            if not signed_inside:
+                assert answers(old) == [status] * 2
+        assert answers(old) == [status] * 2
+        kit.http.contract_violations.clear()
+
+
+def test_an_opensearch_client_and_an_iam_token_follow_the_same_clock():
+    kit = Kit(settle=0, sigv4_credentials=CREDS, require_sigv4="es")
+    kit.load_doc({"http": [osk.search_stub("p", osk.search())]})
+    with kit:
+        kit.clock.advance(hours=20)
+        client(kit, "es", AWSV4SignerAuth, RequestsHttpConnection).search(index="p", body={})
+        token = boto3.client("rds", region_name=REGION).generate_db_auth_token("db", 3306, "app")
+        assert iam_token_problem(token, "app", {}, kit.clock.moments()) is None  # not moved on twice
+
+
+def test_the_signers_clock_is_left_alone_without_the_check_and_after_the_test():
+    import botocore.auth
+
+    before = botocore.auth.get_current_datetime
+    with Kit(settle=0) as kit:
+        assert kit.url
+        kit.clock.advance(days=3)
+        assert signed(f"{kit.url}/p").headers["X-Amz-Date"][:8] == datetime.datetime.now(UTC).strftime("%Y%m%d")
+    assert botocore.auth.get_current_datetime is before
+
+
+# --- Signature Version 2 -----------------------------------------------------------------------------------------
+
+
+def test_a_version_2_signature_is_named_with_the_way_out():
+    """boto3 presigns S3 URLs with Signature Version 2 in us-east-1 unless the client asks for s3v4."""
+    with anything("s3") as m:
+        keys = {"aws_access_key_id": CREDS[0], "aws_secret_access_key": CREDS[1]}
+        s3 = boto3.client(
+            "s3", endpoint_url=m.url, region_name="us-east-1", config=Config(signature_version="s3"), **keys
+        )
+        url = s3.generate_presigned_url("get_object", Params={"Bucket": "b", "Key": "k"})
+        for heads, target in (({}, url), ({"Authorization": f"AWS {CREDS[0]}:c2lnbmF0dXJl"}, f"{m.url}/b/k")):
+            m.contract_violations.clear()
+            text = refusal(m, requests.get(target, headers=heads, timeout=5))
+            assert "Signature Version 2" in text and "signature_version='s3v4'" in text
+            assert CREDS[0] not in text
 
 
 def test_boto3_presigned_urls_for_s3_get_and_put():
@@ -302,7 +418,7 @@ def test_the_async_signer_passes(service):
 
 
 def test_a_domain_takes_the_content_hash_header_unsigned():
-    """opensearch-py before 3.2 adds x-amz-content-sha256 after signing; a managed domain accepts it."""
+    """opensearch-py before 3.2 adds x-amz-content-sha256 after signing, and is in wide use against domains."""
     with anything("es") as m:
         heads = dict(signed(f"{m.url}/p").headers) | {"X-Amz-Content-SHA256": hashlib.sha256(b"").hexdigest()}
         assert requests.get(f"{m.url}/p", headers=heads, timeout=5).status_code == 200
