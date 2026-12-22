@@ -139,6 +139,36 @@
           "body_b64": {
             "type": "string"
           },
+          "bulk_errors": {
+            "type": "array",
+            "description": "For a _bulk stub without items (mockkit computes them): the actions that fail, by document id or by position (at, from 0)",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "error"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "status": {
+                  "type": "integer",
+                  "default": 400
+                },
+                "error": {
+                  "type": "object",
+                  "required": [
+                    "type"
+                  ]
+                }
+              }
+            }
+          },
           "delay": {
             "type": "number"
           },
@@ -540,6 +570,67 @@
           "enum": [
             "writer",
             "reader"
+          ]
+        }
+      }
+    },
+    "require_sigv4": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Service signing name (es, aoss, s3): every HTTP request must be signed for it with SigV4, or gets a 403 and fails the test"
+    },
+    "sigv4_credentials": {
+      "description": "Test credentials; signatures and presigned URLs are verified with them. Never real ones.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "access_key",
+        "secret_key"
+      ],
+      "properties": {
+        "access_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "secret_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "session_token": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "opensearch": {
+      "description": "serverless: refuse the APIs OpenSearch Serverless does not support. store: keep documents, versions and points in time.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "serverless": {
+          "enum": [
+            true,
+            false,
+            "search",
+            "timeseries",
+            "vectorsearch"
+          ]
+        },
+        "store": {
+          "description": "true, or documents to start with: index -> id -> document",
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object"
+                }
+              }
+            }
           ]
         }
       }

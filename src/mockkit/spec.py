@@ -53,6 +53,7 @@ HTTP_KEYS = {
     "description",
     "lenient",
     "name",
+    "bulk_errors",
 }
 TOP_KEYS = {
     "aws",
@@ -66,6 +67,9 @@ TOP_KEYS = {
     "resources",
     "expect",
     "recorded",
+    "require_sigv4",
+    "sigv4_credentials",
+    "opensearch",
 }
 
 
@@ -118,6 +122,10 @@ def prepare_doc(doc: Any, name: str, base: Path) -> dict:
         from .mysql import check_server
 
         check_server(doc["mysql_server"], name)
+    if doc.keys() & {"require_sigv4", "sigv4_credentials", "opensearch"}:
+        from .http import check_settings
+
+        check_settings(doc, name)
     return doc
 
 
@@ -160,6 +168,10 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         raise MockError(f"{src}: `merge` needs `response_file`")
     if unfinished(e):  # also in what a response_file holds
         raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
+    if "bulk_errors" in e:
+        from .opensearch_state import check_bulk_errors
+
+        check_bulk_errors(e, src)
     if "region" in e and not (isinstance(e["region"], str) and re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]", e["region"])):
         raise MockError(f"{src}: `region` must be a Region name like 'us-east-1', got {e['region']!r}")
     if "open_enums" in e and not isinstance(e["open_enums"], bool):
