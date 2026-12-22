@@ -20,15 +20,15 @@ APP = """
         return boto3.client("dynamodb", region_name="us-east-1").describe_table(TableName="t")["Table"]["TableName"]
 """
 TEST = """
-    import app, pytest
+    import pytest, weather_shop
 
     pytestmark = pytest.mark.mockkit("three.json")
 
     def test_first(mockkit):
-        assert app.send("a", "b", "c") == 3
+        assert weather_shop.send("a", "b", "c") == 3
 
     def test_second(mockkit):
-        assert app.send("a", "b", "c") == 3
+        assert weather_shop.send("a", "b", "c") == 3
 """
 THREE = {
     "service": "sqs",
@@ -39,11 +39,11 @@ THREE = {
 
 @pytest.fixture
 def run(pytester):
-    pytester.makepyfile(app=APP)
+    pytester.makepyfile(weather_shop=APP)
     pytester.makefile(".json", three=json.dumps({"aws": [THREE]}))
 
     def _run(*args, test=TEST):
-        pytester.makepyfile(test_it=test)
+        pytester.makepyfile(test_rough_it=test)
         return pytester.runpytest("-p", "no:cacheprovider", *args)
 
     return _run
@@ -69,7 +69,7 @@ def test_rough_finds_the_batch_that_is_not_checked_and_prints_seed_effects_and_c
             "*mockkit weather*",
             "weather partial_batch, seed 3; applied:",
             '  partial_batch: sqs.SendMessageBatch did not do entry * of Entries: {"Id": *',
-            'again: pytest "test_it.py::test_first" --mockkit-weather=partial_batch --mockkit-seed=3',
+            'again: pytest "test_rough_it.py::test_first" --mockkit-weather=partial_batch --mockkit-seed=3',
         ]
     )
 
@@ -87,7 +87,7 @@ def test_a_seed_is_drawn_and_shown_when_none_is_given(run):
 def rough_seed():
     """A seed with which the batch of both tests is cut."""
     for seed in itertools.count():
-        both = [Weather("rough", seed, node=f"test_it.py::test_{n}") for n in ("first", "second")]
+        both = [Weather("rough", seed, node=f"test_rough_it.py::test_{n}") for n in ("first", "second")]
         if all(w._drawn("partial_batch", "sqs.SendMessageBatch") == 1 for w in both):
             return seed
 
@@ -96,7 +96,7 @@ def test_one_test_alone_or_under_xdist_meets_the_same_weather(run):
     args = ("--mockkit-weather=rough", f"--mockkit-seed={rough_seed()}")
     whole = run(*args)
     whole.assert_outcomes(failed=2)
-    alone = run("test_it.py::test_second", *args)
+    alone = run("test_rough_it.py::test_second", *args)
     assert weather_of(alone, "test_second") == weather_of(whole, "test_second")
     spread = run("-n2", *args)
     spread.assert_outcomes(failed=2)
@@ -115,7 +115,7 @@ def test_xdist_workers_take_the_drawn_seed_of_the_run(run):
 def test_the_marker_wins_over_a_file_and_a_file_over_the_command_line(run, pytester):
     pytester.makefile(".json", calm=json.dumps({"weather": "calm"}), rough=json.dumps({"weather": ["throttle"]}))
     test = """
-        import app, pytest
+        import pytest, weather_shop
 
         def effects(kit):
             return kit.weather.name, kit.weather.seed
@@ -162,7 +162,7 @@ def test_the_calls_of_the_test_file_and_the_conftest_are_left_alone(run, pyteste
             return client
     """)
     test = """
-        import app, boto3, pytest
+        import boto3, pytest, weather_shop
         from botocore.config import Config
 
         @pytest.mark.mockkit(moto=["dynamodb"])
@@ -175,7 +175,7 @@ def test_the_calls_of_the_test_file_and_the_conftest_are_left_alone(run, pyteste
             for name in "de":
                 mine.put_item(TableName="t", Item={"pk": {"S": name}})
             assert mockkit.weather.applied == []
-            app.handler({}, None)
+            weather_shop.handler({}, None)
             assert [a.split()[1] for a in mockkit.weather.applied] == ["dynamodb.DescribeTable"]
     """
     run("--mockkit-weather=throttle,partial_batch,stale_read", test=test).assert_outcomes(passed=1)
@@ -193,7 +193,13 @@ def test_a_failure_found_at_the_end_of_the_test_shows_the_weather_too(run, pytes
 def test_a_json_case_has_the_weather_of_the_run(run, pytester):
     describe = {"service": "dynamodb", "operation": "DescribeTable", "response": {"Table": {"TableName": "t"}}}
     pytester.makefile(".json", table=json.dumps({"aws": [describe]}))
-    case = {"name": "a table", "lambda": "app:handler", "event": {}, "mocks": "table.json", "output": "another"}
+    case = {
+        "name": "a table",
+        "lambda": "weather_shop:handler",
+        "event": {},
+        "mocks": "table.json",
+        "output": "another",
+    }
     pytester.makefile(".cases.json", app=json.dumps({"path": ["."], "cases": [case]}))
     r = run("--mockkit-weather=throttle", "--mockkit-seed=1", "app.cases.json")
     r.assert_outcomes(failed=1)
