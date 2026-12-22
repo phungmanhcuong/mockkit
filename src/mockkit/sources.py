@@ -988,7 +988,7 @@ def deliver(story: Story, c: StreamConsumer, batch: list[Message], times: int = 
     finally:
         c.running = False
         if story._delivery == "manual":
-            story._waiting.visible[:0] = [(m, c) for m in c.shards.left()]
+            story._waiting.put_first(c.shards.left(), c)
     if lost:
         err = MockError("\n".join(lost))
         story._fail(result._step, err)

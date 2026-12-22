@@ -422,8 +422,7 @@ class Weather:
         behind = next((x for x in waiting.visible if x[1] is consumer and x[0] is not message), None)
         if behind is None or not self._loose("reorder", consumer) or not self._strikes("reorder", consumer.source):
             return item
-        a, b = (next(i for i, x in enumerate(waiting.visible) if x is y) for y in (item, behind))
-        waiting.visible[a], waiting.visible[b] = behind, item
+        waiting.swap(item, behind)
         self._did("reorder", f"{consumer.source}: {_short(behind[0].preview)} before {_short(message.preview)}")
         return behind
 
