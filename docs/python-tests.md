@@ -214,6 +214,24 @@ Other things the same way: `"times": 1` then a different stub for page 2 of a re
 `"lenient": true` for a stub a test may leave unused.
 The full list of keys is in the [reference](reference.md).
 
+## A job that takes time
+
+For code that starts a Step Functions execution or a Textract job and polls until it is done, `mockkit.jobs` makes the
+stubs. The `mockkit` fixture takes them before the call:
+
+```python
+from mockkit import jobs
+
+
+@pytest.mark.mockkit
+def test_the_report_is_read_when_the_scan_is_done(mockkit):
+    lines = [{"BlockType": "LINE", "Id": "1", "Text": "Total 7"}]
+    mockkit.load_doc({"aws": jobs.textract_job("detection", ("IN_PROGRESS", "SUCCEEDED"), blocks=lines)})
+    assert scanner.read("scan.pdf") == ["Total 7"]
+```
+
+Two jobs in one test, pages, tokens and Express executions: [reference](reference.md#long-jobs-mockkitjobs).
+
 ## What a failure says
 
 Each of these was produced by changing the example's files one way and running it:

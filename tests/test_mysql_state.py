@@ -619,3 +619,85 @@ def test_an_aiomysql_pool_drops_a_closed_connection():
     with MysqlMock([SELECT]) as m:
         asyncio.run(run(m))
         assert len(m.connections) == 2
+
+
+# --- the three ways to let time pass, and their mixes ----------------
+
+
+@pytest.fixture
+def freezers(monkeypatch):
+    """time-machine and freezegun are not dependencies: a stand-in moves `time.time` and the clock botocore signs with.
+    With the real libraries installed the tests use them."""
+    import importlib.util
+    import sys
+    import types
+
+    import botocore.auth
+
+    class Frozen:
+        def __init__(self, destination, tick=False):
+            self.at, self.patch = destination, pytest.MonkeyPatch()
+
+        def move_to(self, destination):
+            self.at = destination
+
+        def start(self):
+            self.patch.setattr(time, "time", lambda: self.at.timestamp())
+            self.patch.setattr(botocore.auth, "get_current_datetime", lambda *a, **k: self.at.replace(tzinfo=None))
+            return self
+
+        def stop(self):
+            self.patch.undo()
+
+    for name, call in (("time_machine", "travel"), ("freezegun", "freeze_time")):
+        if importlib.util.find_spec(name) is None:
+            module = types.ModuleType(name)
+            setattr(module, call, Frozen)
+            monkeypatch.setitem(sys.modules, name, module)
+
+
+@pytest.mark.parametrize("minutes,fresh", [(14, True), (16, False)])
+@pytest.mark.parametrize("way", ["advance", "time_machine", "freezegun"])
+@pytest.mark.parametrize("dated", [False, True])
+def test_a_token_ages_the_same_with_advance_alone_and_inside_frozen(freezers, way, minutes, fresh, dated):
+    from contextlib import nullcontext
+    from datetime import datetime, timezone
+
+    with iam_kit() as kit:
+        if dated:
+            kit.clock.set(datetime(2030, 1, 1, tzinfo=timezone.utc))
+        with nullcontext() if way == "advance" else kit.clock.frozen(using=way):
+            old = token(kit.mysql.host, kit.mysql.port)
+            login(kit, old)
+            kit.clock.advance(minutes=minutes)
+            if fresh:
+                login(kit, old)
+            else:
+                with pytest.raises(pymysql.err.OperationalError, match="Access denied"):
+                    login(kit, old)
+                assert "960 s old" in kit.mysql.connections[-1]["iam_problem"].replace("961", "960")
+            login(kit, token(kit.mysql.host, kit.mysql.port))  # one made now is always fresh
+
+
+@pytest.mark.parametrize("minutes,fresh", [(14, True), (16, False)])
+@pytest.mark.parametrize("made_inside", [False, True])
+def test_a_token_may_be_made_on_one_side_of_frozen_and_used_on_the_other(freezers, made_inside, minutes, fresh):
+    with iam_kit() as kit:
+        if made_inside:
+            with kit.clock.frozen():
+                old = token(kit.mysql.host, kit.mysql.port)
+                kit.clock.advance(minutes=minutes)
+            use = login
+        else:
+            old = token(kit.mysql.host, kit.mysql.port)
+
+            def use(kit, password):
+                with kit.clock.frozen():
+                    kit.clock.advance(minutes=minutes)
+                    login(kit, password)
+
+        if fresh:
+            use(kit, old)
+        else:
+            with pytest.raises(pymysql.err.OperationalError, match="Access denied"):
+                use(kit, old)

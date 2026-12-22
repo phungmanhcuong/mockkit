@@ -417,7 +417,7 @@ def iam_user(
     return {"password": {"$iam_token": want}, "plugin": "mysql_clear_password", **(extra or {})}
 
 
-def iam_token_problem(token: str, user: str, want: dict, now: float | None = None) -> str | None:
+def iam_token_problem(token: str, user: str, want: dict, now: float | tuple[float, ...] | None = None) -> str | None:
     """Why this is not a valid RDS IAM token for `user` (None: valid). Shape read from `aws rds generate-db-auth-token`:
     `host:port/?Action=connect&DBUser=...&X-Amz-Date=...&X-Amz-Expires=900&...&X-Amz-Signature=<64 hex>`. The signature
     is checked for its form only: mockkit holds no credentials to recompute it."""
@@ -448,7 +448,8 @@ def iam_token_problem(token: str, user: str, want: dict, now: float | None = Non
         lifetime = int(q.get("X-Amz-Expires", IAM_TOKEN_LIFETIME))
     except (KeyError, ValueError):
         return "the token has no readable X-Amz-Date / X-Amz-Expires"
-    age = (time.time() if now is None else now) - made
+    nows = now if isinstance(now, tuple) else (time.time() if now is None else now,)
+    age = min((n - made for n in nows), key=abs)  # several: see Clock.moments
     if age > min(lifetime, IAM_TOKEN_LIFETIME):
         return f"the token expired ({int(age)} s old; it lives {IAM_TOKEN_LIFETIME} s)"
     if age < -CLOCK_SKEW:

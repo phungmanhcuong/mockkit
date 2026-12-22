@@ -10,11 +10,11 @@ from typing import Any
 
 from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
-from .http import HttpMock
+from .http import HttpMock, SigV4Credentials
 from .mysql import MysqlMock
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
-from .spec import MockError, load, prepare_doc
+from .spec import MockError, check_operators, load, prepare_doc
 from .tlsutil import TlsMaterial
 
 __all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "Call", "load"]
@@ -38,7 +38,8 @@ class Kit:
         tls: bool = False,
         limits: bool = True,
         require_sigv4: str | None = None,
-        sigv4_credentials: tuple[str, str] | None = None,
+        sigv4_credentials: SigV4Credentials | None = None,
+        opensearch: dict | None = None,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -57,7 +58,10 @@ class Kit:
         self.aws = AwsMock(record=record, limits=limits)
         self.clock = self.aws.clock  # one clock: event times, S3 sequencers, SQS delays (see clock.py)
         self.aws.moto = self.moto
-        self.http = HttpMock(tls=tls, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials)
+        self.http = HttpMock(
+            tls=tls, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials, opensearch=opensearch
+        )
+        self.http.clock = self.clock  # signature dates and search contexts follow it once the test moved it
         self.mysql = MysqlMock(tls=tls, clock=self.clock)
         self._twins: list[tuple[dict, dict]] = []  # (mysql stub, its rds-data twin)
         self.mysql_wanted = False  # a file has `mysql` stubs or `mysql_server`: the server starts with the test
@@ -87,12 +91,10 @@ class Kit:
     def _load_skipping_todo(p: Path) -> dict:
         """--mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the
         test. Another test that shares the file (pytest-xdist) may have just added it."""
-        import json
-
-        from .spec import unfinished
+        from .spec import read_file, unfinished
 
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            raw = read_file(p)
         except (OSError, ValueError) as e:
             raise MockError(f"mock file {p}: {e}") from None
         if isinstance(raw, dict):
@@ -114,6 +116,8 @@ class Kit:
                 if e["name"] in names:
                     raise MockError(f"two stubs are named {e['name']!r}; names must be unique in a test")
                 names.append(e["name"])
+        http_settings = ("_set_by", "sigv4_credentials", "require_sigv4", "serverless", "store")
+        before = {k: getattr(self.http, k) for k in http_settings}
         n_aws, n_http, n_mysql = len(self.aws.entries), len(self.http.entries), len(self.mysql.entries)
         if self._entered and any(k in doc for k in SCENE_KEYS):
             raise MockError(
@@ -122,12 +126,15 @@ class Kit:
             )
         try:
             self._add_checked(doc, folder)
+            self.http.configure(doc, name)
             self.scene.add(doc, name, folder)  # last: it only changes the scene when everything in it is valid
             return doc
         except BaseException:  # a file that fails to load leaves nothing behind
             del self.aws.entries[n_aws:]
             del self.http.entries[n_http:]
             del self.mysql.entries[n_mysql:]
+            for key, value in before.items():
+                setattr(self.http, key, value)
             raise
 
     def _add_checked(self, doc: dict, folder: Path) -> dict:
@@ -657,6 +664,7 @@ class Kit:
 
         if match is not None and not isinstance(match, dict):
             raise MockError(f"{label}: match must be an object, e.g. {{'json': {{'amount': 3000}}}}; got {match!r}")
+        check_operators(match, f"{label}: match")  # `"$exists": "false"` would make times=0 pass
         text = json.dumps(match, default=repr) if match is not None else ""
         unknown = sorted(set(REF.findall(text)) - self.memory.names)
         if unknown:  # a misspelt name would be compared as plain text, and times=0 would pass

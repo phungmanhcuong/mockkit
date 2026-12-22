@@ -35,7 +35,7 @@ from botocore.model import OperationModel, ServiceModel, Shape
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 
-from . import events, limits, paste
+from . import events, jobs, limits, paste
 from .calllog import CallLog
 from .clock import Clock
 from .memory import Memory, Unset, jsonable, refers
@@ -545,6 +545,7 @@ def check_entry(e: dict) -> None:
             )
     elif "from_document" not in e and not refers(e.get("response")):  # `${name}`: checked when it is answered
         wire_response(e, model, copy.deepcopy(e.get("response", {})))
+    jobs.check(e, model)
 
 
 # Codes that are not in a service's model, with the status AWS documents for them (common errors pages).
@@ -618,7 +619,8 @@ def _token_patcher() -> Any:
 
     def presign(self: Any, *args: Any, **kwargs: Any) -> str:
         url = str(original(self, *args, **kwargs))
-        moved = _ACTIVE[-1].clock.elapsed() if _ACTIVE else 0.0
+        clock = _ACTIVE[-1].clock if _ACTIVE else Clock()
+        moved = 0.0 if clock.is_frozen else clock.elapsed()  # in frozen() botocore sees the clock itself
         if kwargs.get("signing_name") != "rds-db" or not moved:
             return url
 
@@ -701,7 +703,8 @@ def _stash(params: dict, context: dict, **_: Any) -> None:
 def _respond(model: OperationModel, params: dict, context: dict, client: BaseClient | None = None, **_: Any) -> Any:
     """One handler for all active mocks: the innermost mock that has a matching stub answers.
     A stubbed error then goes through botocore's own retry decision (the `needs-retry` event its retry modes
-    listen to), so a throttle followed by a success behaves as it does against AWS; the backoff sleep is skipped."""
+    listen to), so a throttle followed by a success behaves as it does against AWS; the backoff sleep is skipped, and
+    its length is kept in the call log."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
     if not active:
@@ -714,9 +717,9 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
         return None
     # compare in JSON form (bytes -> JSON or base64, datetimes -> ISO), the form mock files and recordings use
     request = _json_blobs_parsed(model.input_shape, to_json(model.input_shape, context.get("mockkit_params", {})))
-    attempts = 1
+    attempts, waited = 1, 0.0
     while True:
-        response = _answer(active, model, request, context, client)
+        response = _answer(active, model, request, context, client, attempts, waited)
         if response is None:  # an outer record-mode mock takes the call, or moto
             return None
         if response[0].status_code < 300 or client is None:
@@ -737,6 +740,7 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
         if retry is None or retry is False:
             return _attempted(response, attempts)
         attempts += 1
+        waited += float(retry)  # what botocore's endpoint would give to time.sleep
 
 
 def _attempted(response: Any, attempts: int) -> Any:
@@ -748,7 +752,13 @@ def _attempted(response: Any, attempts: int) -> Any:
 
 
 def _answer(
-    active: list[AwsMock], model: OperationModel, request: dict, context: dict, client: BaseClient | None = None
+    active: list[AwsMock],
+    model: OperationModel,
+    request: dict,
+    context: dict,
+    client: BaseClient | None = None,
+    attempt: int = 1,
+    waited: float = 0.0,
 ) -> Any:
     service, op = model.service_model.service_name, model.name
     call = {"service": service, "operation": op, "params": request}
@@ -763,7 +773,8 @@ def _answer(
             m.busy += 1
     logged: list = []
     try:
-        logged = [(m.log, m.log.add("aws", f"{service}.{op}", request)) for m in active if m.log is not None]
+        target = f"{service}.{op}"
+        logged = [(m.log, m.log.add("aws", target, request, attempt, waited)) for m in active if m.log is not None]
         if count > active[-1].max_calls:
             text = (
                 f"more than {active[-1].max_calls} AWS calls in one test: a pagination or retry loop "
@@ -861,9 +872,12 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
         rec._keep(http_response, parsed, model, context)
     with _STATE["lock"]:
         listeners = [fn for m in _ACTIVE for fn in m.listeners]
-    if listeners and not getattr(SETUP, "on", False) and http_response.status_code < 300:
+        watchers = [fn for m in _ACTIVE for fn in m.watchers]
+    if (listeners or watchers) and not getattr(SETUP, "on", False) and http_response.status_code < 300:
         region = context.get("client_region") or "us-east-1"
         params = context.get("mockkit_params", {})
+        for fn in watchers:
+            fn(model.service_model.service_name, model.name, params, parsed)
         for message in events.sent(
             model.service_model.service_name, model.name, params, parsed, region, _ACTIVE[-1].clock if _ACTIVE else None
         ):
@@ -915,6 +929,7 @@ class AwsMock:
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures
         self.busy = 0  # answers being worked out right now (answer functions run outside every lock)
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
+        self.watchers: list[Any] = []  # called with every successful call: service, operation, request, answer
         self._lock = threading.Lock()
         self.add(entries or [])
 
@@ -977,6 +992,9 @@ class AwsMock:
     def _find(self, model: OperationModel, params: dict, near: list[str], region: str = "us-east-1") -> dict | None:
         service, op = model.service_model.service_name, model.name
         with self._lock:
+            again = jobs.started_before(self.entries, service, op, params, region)
+            if again is not None:
+                return self._filled(again)
             for e in self.entries:
                 if e["service"] != service or e["operation"] != op:
                     continue
@@ -1000,6 +1018,7 @@ class AwsMock:
                         self.memory.remember(e, _untyped(model.input_shape, params) if e.get("plain") else params)
                     hit = self._filled(e)  # with this call's values, before another thread's call changes them
                     e["_used"] += 1
+                    jobs.keep_token(e, params, region)
                     return hit
                 else:
                     near.append(f"  {e['_src']}: {mismatch(expected, params)}")
@@ -1060,7 +1079,7 @@ class AwsMock:
         elif "_answer" in e:
             body = self._call_answer(e, model, params)
         else:
-            body = copy.deepcopy(e.get("response", {}))
+            body = copy.deepcopy(jobs.page(e, params) if "paged" in e else e.get("response", {}))
         parsed = wire_response(e, model, body, is_async)
         status = 200
         if (e["service"], e["operation"]) == ("lambda", "Invoke") and params.get("InvocationType") in LAMBDA_NO_REPLY:

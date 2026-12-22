@@ -1292,7 +1292,7 @@ class _Session:
                 if "host" not in want and "port" not in want:  # then the token is for the address it is used at
                     given = given.replace("localhost:", "127.0.0.1:", 1)
                     want = {**want, "host": "127.0.0.1", "port": self.endpoint.port}
-                why = iam_token_problem(given, user, want, time.time() + m.clock.elapsed())
+                why = iam_token_problem(given, user, want, m.clock.moments())
                 good = why is None
                 if why:
                     self.record["iam_problem"] = why  # for the test to read in `connections`

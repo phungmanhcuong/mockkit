@@ -212,7 +212,8 @@ IAM authentication: `users={"app": rds.iam_user()}` with `tls=True, require_tls=
 `generate_db_auth_token` returns (and nothing else), as RDS does; a plain connection gets error 3159. The token must be
 made for the address of the mock server; `rds.iam_user(host=..., port=...)` names another endpoint, and its Region (or
 `region=`) must be the one the token is signed for. `mockkit.clock.advance(minutes=16)` makes a token the code kept too
-old, while one it makes afterwards is fresh. The reason of a refusal is in `mockkit.mysql.connections[-1]["iam_problem"]`
+old, while one it makes afterwards is fresh, with or without
+[`clock.frozen()`](flows.md#time). The reason of a refusal is in `mockkit.mysql.connections[-1]["iam_problem"]`
 and under a failed test. (Tokens from aiobotocore are dated by the real clock.)
 
 `flavor="aurora", role="reader"` makes `SELECT @@innodb_read_only` answer 1, which is what a driver checks to find the writer.

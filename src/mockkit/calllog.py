@@ -34,6 +34,8 @@ class Call:
     stub: str | None = None
     thread: str = field(default_factory=lambda: threading.current_thread().name)
     done: bool = False  # True once mockkit knows which stub answered (or that none did)
+    attempt: int = 1  # 2, 3, ... for the SDK's own retries of one call
+    waited: float = 0.0  # seconds the SDK would have slept before this attempt, all its retries together (none slept)
 
     def __repr__(self) -> str:
         if not self.done:
@@ -48,9 +50,9 @@ class CallLog:
         self._seq = itertools.count(1)
         self.rev = 0  # goes up on every new call and every answered call
 
-    def add(self, kind: str, target: str, request: Any) -> Call:
+    def add(self, kind: str, target: str, request: Any, attempt: int = 1, waited: float = 0.0) -> Call:
         with self._cond:  # number and list in one step, so the order of numbers is the order of the list
-            call = Call(next(self._seq), kind, target, request)
+            call = Call(next(self._seq), kind, target, request, attempt=attempt, waited=waited)
             self._calls.append(call)
             self.rev += 1
             self._cond.notify_all()
