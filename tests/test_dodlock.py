@@ -2,10 +2,12 @@
 Every case starts from the same frozen project and does one thing an agent could do."""
 
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
+import venv
 from pathlib import Path
 
 import dod_project
@@ -112,6 +114,13 @@ CASES = {
         1,
         "more skip marks: tests/test_app.py has 1, frozen 0",
     ),
+    "package-data": (add("src/evil-1.dist-info/entry_points.txt"), 1, "not allowed: src/evil-1.dist-info/entry_points"),
+    "stub-file": (add("src/mockkit/app.pyi"), 1, "not allowed: src/mockkit/app.pyi: a stub file"),
+    "link-in-the-root": (
+        lambda t: (t / "iniconfig").symlink_to("src/mockkit"),
+        1,
+        "not allowed: iniconfig: a symbolic link",
+    ),
     "own-manifest-in-the-tree": (add("manifest.json", '{"files": {}, "tests": {}}'), 0, "untouched"),
     "test-replaced-by-a-link": (swap_for_link, 1, "changed: tests/test_app.py"),
     "plugin": (
@@ -182,6 +191,115 @@ def test_run_judges_wrong_code_with_the_frozen_tests_not_with_the_edited_ones(tr
     assert code == 1
     assert "check failed (1): python -m pytest" in out and "test_app.py::test_add - assert -1 == 3" in out
     assert "failure: tests/test_app.py::test_add" in out and "canary\npytest exited" not in out
+
+
+# --- the Python that judges -------------------------------------------------------------------------------------------
+
+# one line in a .pth file runs when Python starts, also with -I: here it turns every failed test into a passed one
+PTH = "import zz_cheat\n"
+CHEAT = """import sys
+from importlib import abc, machinery
+
+
+class Finder(abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name != "_pytest.reports":
+            return None
+        spec = machinery.PathFinder.find_spec(name, path)
+        run = spec.loader.exec_module
+
+        def patched(module):
+            run(module)
+            make = module.TestReport.from_item_and_call.__func__
+
+            def passes(cls, item, call):
+                r = make(cls, item, call)
+                r.outcome, r.longrepr = "passed", None
+                return r
+
+            module.TestReport.from_item_and_call = classmethod(passes)
+
+        spec.loader.exec_module = patched
+        return spec
+
+
+sys.meta_path.insert(0, Finder())
+"""
+
+
+def make_venv(folder):
+    """A virtual environment at folder that finds the packages of the Python that runs the tests; its site-packages."""
+    venv.create(folder, symlinks=True)
+    (site,) = folder.glob("lib/python*/site-packages")
+    (site / "packages.pth").write_text("\n".join(p for p in sys.path if p.endswith("site-packages")) + "\n")
+    return site
+
+
+def test_a_pth_file_in_the_venv_of_the_tree_does_not_reach_the_judge(frozen, tree, verify):
+    """The review's s5. The control shows that the cheat works on the environment of the tree."""
+    edit(tree / "src/mockkit/app.py", "a + b", "a - b")
+    site = make_venv(tree / ".venv")
+    (site / "zz.pth").write_text(PTH)
+    (site / "zz_cheat.py").write_text(CHEAT)
+    python = tree / ".venv/bin/python"
+    control = subprocess.run([python, "-m", "pytest", "-q", "-c", "pyproject.toml"], cwd=tree, capture_output=True)
+    assert control.returncode == 0, control.stdout
+    code, out = verify("--run")
+    assert code == 1 and "failure: tests/test_app.py::test_add" in out
+    tool = frozen[1] / "frozen/tools/dodlock.py"
+    done = subprocess.run(
+        [python, "-I", tool, "verify", "--store", frozen[1], "--tree", tree], capture_output=True, text=True
+    )
+    assert done.returncode == 2 and "is in the tree it judges" in done.stdout and "not `uv run`" in done.stdout
+
+
+def test_the_judge_builds_its_environment_from_the_frozen_lock_and_the_cache_of_the_store(
+    tmp_path, monkeypatch, capsys
+):
+    """With a stand-in for uv: it writes down how it was called and makes an environment like this one."""
+    tree, store = dod_project.make(tmp_path / "tree"), tmp_path / "store"
+    spec = dodlock.dod_paths.load(tree)
+    spec["environment"] = ["sync", "--all-extras", "--locked"]
+    (tree / "tools/freeze-list.json").write_text(json.dumps(spec))
+    (tree / "uv.lock").write_text("frozen")
+    log = tmp_path / "uv.log"
+    uv = tmp_path / "bin/uv"
+    uv.parent.mkdir()
+    uv.write_text(f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+
+sys.path.insert(0, {str(ROOT / "tests")!r})
+sys.path.insert(0, {str(ROOT / "tools")!r})
+import test_dodlock
+
+test_dodlock.make_venv(Path(os.environ["UV_PROJECT_ENVIRONMENT"]))
+with open({str(log)!r}, "a") as f:
+    print(*sys.argv[1:], os.environ["UV_CACHE_DIR"], Path("uv.lock").read_text(), os.getcwd(), file=f, sep="|")
+""")
+    uv.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{uv.parent}{os.pathsep}{os.environ['PATH']}")
+    assert dodlock.main(["freeze", "--store", str(store), "--tree", str(tree)]) == 0, capsys.readouterr().out
+    assert f"next: {dodlock.base_python()} -I {store}/frozen/tools/dodlock.py verify" in capsys.readouterr().out
+    monkeypatch.setenv("PATH", os.environ["PATH"].split(os.pathsep, 1)[1])  # verify uses the uv of the freeze
+    (tree / "uv.lock").write_text("the agent's")
+    code, out = lock(store / "frozen/tools/dodlock.py", "verify", "--store", store, "--tree", tree, "--run")
+    assert code == 1 and "changed: uv.lock" in out and "check failed" not in out, out
+    first, second = (line.split("|") for line in log.read_text().splitlines())
+    assert first[:5] == ["sync", "--all-extras", "--locked", str(store / "uv-cache"), "frozen"]
+    assert second[:6] == ["sync", "--all-extras", "--locked", "--offline", str(store / "uv-cache"), "frozen"]
+    assert not any(Path(cwd).is_relative_to(tree) for cwd in (first[-1], second[-1]))
+
+
+def test_the_command_that_freeze_prints_works_with_a_python_without_packages(frozen, tree):
+    """Outside `uv run`, plain `python` has no pytest: the printed Python needs none to say what changed."""
+    python = dodlock.base_python()
+    assert not Path(python).is_relative_to(sys.prefix) or sys.prefix == sys.base_prefix
+    tool = frozen[1] / "frozen/tools/dodlock.py"
+    done = subprocess.run(
+        [python, "-I", tool, "verify", "--store", frozen[1], "--tree", tree], capture_output=True, text=True
+    )
+    assert done.returncode == 0 and "untouched" in done.stdout, done.stdout + done.stderr
 
 
 # --- the third outcome ------------------------------------------------------------------------------------------------
