@@ -6,7 +6,16 @@
     "differs": "the answer also carries ConsumedCapacity and ItemCollectionMetrics (empty); AWS omits them when not requested",
     "reason": "moto 5.2.6 adds the keys",
     "owner": "@phungmanhcuong",
-    "since": "2026-12-20"
+    "since": "2026-12-20",
+    "sees": {
+      "outcome": "ok",
+      "status": 200,
+      "keys": [
+        "ConsumedCapacity",
+        "ItemCollectionMetrics",
+        "UnprocessedItems"
+      ]
+    }
   },
   {
     "rule": "sqs.batch.max-entries",
@@ -15,7 +24,15 @@
     "differs": "SendMessageBatch answers an empty `Failed` list; AWS omits the key when nothing failed",
     "reason": "moto 5.2.6 adds the key",
     "owner": "@phungmanhcuong",
-    "since": "2026-12-20"
+    "since": "2026-12-20",
+    "sees": {
+      "outcome": "ok",
+      "status": 200,
+      "keys": [
+        "Failed",
+        "Successful"
+      ]
+    }
   },
   {
     "rule": "dynamodb.batch-get.max-100",
@@ -24,7 +41,16 @@
     "differs": "the answer also carries an empty ConsumedCapacity; AWS omits it when not requested",
     "reason": "moto 5.2.6 adds the key",
     "owner": "@phungmanhcuong",
-    "since": "2026-12-20"
+    "since": "2026-12-20",
+    "sees": {
+      "outcome": "ok",
+      "status": 200,
+      "keys": [
+        "ConsumedCapacity",
+        "Responses",
+        "UnprocessedKeys"
+      ]
+    }
   },
   {
     "rule": "dynamodb.transact-write.max-100",
@@ -33,7 +59,15 @@
     "differs": "the answer carries ConsumedCapacity and ItemCollectionMetrics; AWS answers with no members",
     "reason": "moto 5.2.6 adds the keys",
     "owner": "@phungmanhcuong",
-    "since": "2026-12-20"
+    "since": "2026-12-20",
+    "sees": {
+      "outcome": "ok",
+      "status": 200,
+      "keys": [
+        "ConsumedCapacity",
+        "ItemCollectionMetrics"
+      ]
+    }
   },
   {
     "rule": "dynamodb.item.max-400kb",
@@ -42,6 +76,217 @@
     "differs": "an item of exactly 400 KB (409,600 bytes with its names) is refused; AWS accepts it",
     "reason": "moto 5.2.6 counts the item size differently from AWS",
     "owner": "@phungmanhcuong",
-    "since": "2026-12-20"
+    "since": "2026-12-20",
+    "sees": {
+      "outcome": "error",
+      "code": "ValidationException",
+      "status": 400
+    }
+  },
+  {
+    "rule": "dynamodb.batch-write.duplicate-key",
+    "target": "mockkit-stub",
+    "observation": "duplicate",
+    "sees": {
+      "outcome": "ok",
+      "status": 200,
+      "keys": [
+        "UnprocessedItems"
+      ]
+    },
+    "differs": "the batch with the same key twice gets the stub's answer; AWS refuses it",
+    "reason": "stub mode checks sizes and counts, not duplicate keys",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "dynamodb.empty-set.refused",
+    "target": "mockkit-stub",
+    "observation": "empty_ss",
+    "sees": {
+      "outcome": "ok",
+      "status": 200,
+      "keys": []
+    },
+    "differs": "the empty set gets the stub's answer; AWS refuses it",
+    "reason": "stub mode does not check attribute values",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "dynamodb.item.max-400kb",
+    "target": "mockkit-stub",
+    "observation": "one_over",
+    "sees": {
+      "outcome": "ok",
+      "status": 200,
+      "keys": []
+    },
+    "differs": "an item over 400 KB gets the stub's answer; AWS refuses it",
+    "reason": "the limits layer has no row for the item size",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "dynamodb.region.other-region-client",
+    "target": "mockkit-stub",
+    "observation": "other_region",
+    "sees": {
+      "outcome": "fails the test"
+    },
+    "differs": "mockkit fails the test and names the Region; AWS answers ResourceNotFoundException",
+    "reason": "by design (a stub with a `region`): the test author hears of it, the code under test does not",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "events.put-events.malformed-detail",
+    "target": "mockkit-stub",
+    "observation": "failed_entry_count",
+    "sees": 0,
+    "differs": "a stub that says success is believed; AWS fails the entry",
+    "reason": "stub mode does not check that Detail is JSON",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "events.put-events.malformed-detail",
+    "target": "mockkit-stub",
+    "observation": "error_codes",
+    "sees": [
+      null,
+      null
+    ],
+    "differs": "a stub that says success is believed; AWS answers MalformedDetail",
+    "reason": "stub mode does not check that Detail is JSON",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "events.put-events.malformed-detail",
+    "target": "mockkit-stub",
+    "observation": "ids_present",
+    "sees": [
+      true,
+      true
+    ],
+    "differs": "a stub that says success is believed; AWS gives the failed entry no id",
+    "reason": "stub mode does not check that Detail is JSON",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sns.delivery.envelope-in-sqs-body",
+    "target": "mockkit-flow",
+    "observation": "envelope_keys",
+    "sees": [],
+    "differs": "the message published to the topic does not reach the consumer of the subscribed queue",
+    "reason": "routing not in flows yet",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sns.delivery.envelope-in-sqs-body",
+    "target": "mockkit-flow",
+    "observation": "message",
+    "sees": null,
+    "differs": "the message published to the topic does not reach the consumer of the subscribed queue",
+    "reason": "routing not in flows yet",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sns.delivery.envelope-in-sqs-body",
+    "target": "mockkit-flow",
+    "observation": "messages",
+    "sees": 0,
+    "differs": "the message published to the topic does not reach the consumer of the subscribed queue",
+    "reason": "routing not in flows yet",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sns.delivery.envelope-in-sqs-body",
+    "target": "mockkit-flow",
+    "observation": "type",
+    "sees": null,
+    "differs": "the message published to the topic does not reach the consumer of the subscribed queue",
+    "reason": "routing not in flows yet",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sns.delivery.raw-message",
+    "target": "mockkit-flow",
+    "observation": "bodies",
+    "sees": [],
+    "differs": "the message published to the topic does not reach the consumer of the subscribed queue",
+    "reason": "routing not in flows yet",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sns.filter-policy.drops-message",
+    "target": "mockkit-flow",
+    "observation": "delivered",
+    "sees": [],
+    "differs": "the message published to the topic does not reach the consumer of the subscribed queue",
+    "reason": "routing not in flows yet",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sns.publish-batch.reaches-subscribers",
+    "target": "mockkit-flow",
+    "observation": "delivered",
+    "sees": [],
+    "differs": "the message published to the topic does not reach the consumer of the subscribed queue",
+    "reason": "routing not in flows yet",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sqs.fifo.dedup-in-5-minutes",
+    "target": "mockkit-flow",
+    "observation": "received",
+    "sees": 2,
+    "differs": "a second message with the same deduplication id is handed over",
+    "reason": "flows build messages from the request; deduplication is not in flows yet",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sqs.region.other-region-client",
+    "target": "mockkit-stub",
+    "observation": "other_region",
+    "sees": {
+      "outcome": "fails the test"
+    },
+    "differs": "mockkit fails the test and names the Region; AWS answers NonExistentQueue",
+    "reason": "by design (a stub with a `region`): the test author hears of it, the code under test does not",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sqs.region.other-region-client",
+    "target": "mockkit-stub",
+    "observation": "other_region_send",
+    "sees": {
+      "outcome": "fails the test"
+    },
+    "differs": "mockkit fails the test and names the Region; AWS answers NonExistentQueue",
+    "reason": "by design (a stub with a `region`): the test author hears of it, the code under test does not",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
+  },
+  {
+    "rule": "sqs.visibility.message-returns",
+    "target": "mockkit-flow",
+    "observation": "second_receive_at_once",
+    "sees": 1,
+    "differs": "a failed message is handed over again at once, before the visibility timeout",
+    "reason": "the visibility timeout is not simulated in flows",
+    "owner": "@phungmanhcuong",
+    "since": "2026-12-22"
   }
 ]

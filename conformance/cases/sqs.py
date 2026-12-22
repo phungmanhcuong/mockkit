@@ -163,3 +163,65 @@ def queue_called_from_another_region(target, observe, queue):
     observe.call("same_region", lambda: here.get_queue_attributes(QueueUrl=queue, AttributeNames=["All"]))
     observe.call("other_region", lambda: there.get_queue_attributes(QueueUrl=queue, AttributeNames=["All"]))
     observe.call("other_region_send", lambda: there.send_message(QueueUrl=queue, MessageBody="x"))
+
+
+@case(
+    rule="sqs.receipt-handle.of-an-earlier-receive",
+    needs=("queue",),
+    source="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessage.html",
+)
+def delete_with_the_handle_of_an_earlier_receive(target, observe, queue):
+    import time
+
+    sqs = target.client("sqs")
+    sqs.send_message(QueueUrl=queue, MessageBody="x")
+    handles = []
+    for _ in range(2):
+        got = sqs.receive_message(QueueUrl=queue, VisibilityTimeout=2, WaitTimeSeconds=5)["Messages"]
+        handles.append(got[0]["ReceiptHandle"])
+        time.sleep(3)  # past the visibility timeout
+    observe.value("handles_differ", handles[0] != handles[1])
+    observe.call("delete_with_the_old_handle", lambda: sqs.delete_message(QueueUrl=queue, ReceiptHandle=handles[0]))
+    left = sqs.receive_message(QueueUrl=queue, WaitTimeSeconds=5).get("Messages", [])
+    observe.value("message_still_there", len(left))
+
+
+@case(
+    rule="sqs.fifo.group-blocked-while-in-flight",
+    needs=("fifo_queue",),
+    source="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html",
+)
+def fifo_group_blocked(target, observe, fifo_queue):
+    sqs = target.client("sqs")
+
+    def send(body, group):
+        sqs.send_message(QueueUrl=fifo_queue, MessageBody=body, MessageGroupId=group, MessageDeduplicationId=body)
+
+    def receive():
+        got = sqs.receive_message(QueueUrl=fifo_queue, MaxNumberOfMessages=10, WaitTimeSeconds=3)
+        return got.get("Messages", [])
+
+    send("g1", "g")
+    first = receive()
+    send("g2", "g")
+    send("h1", "h")
+    observe.value("first", [m["Body"] for m in first])
+    observe.value("while_g1_is_in_flight", [m["Body"] for m in receive()])
+    sqs.delete_message(QueueUrl=fifo_queue, ReceiptHandle=first[0]["ReceiptHandle"])
+    observe.value("after_g1_is_deleted", [m["Body"] for m in receive()])
+
+
+@case(
+    rule="sqs.delay.hides-message",
+    needs=("queue",),
+    source="https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-timers.html",
+)
+def delayed_message_is_hidden(target, observe, queue):
+    import time
+
+    sqs = target.client("sqs")
+    sqs.send_message(QueueUrl=queue, MessageBody="later", DelaySeconds=5)
+    observe.value("at_once", len(sqs.receive_message(QueueUrl=queue).get("Messages", [])))
+    time.sleep(6)
+    late = sqs.receive_message(QueueUrl=queue, WaitTimeSeconds=5).get("Messages", [])
+    observe.value("after_the_delay", [m["Body"] for m in late])

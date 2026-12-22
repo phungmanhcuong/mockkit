@@ -129,3 +129,18 @@ def test_an_error_the_sdk_does_not_retry_is_raised_at_once():
 
     stub = error("ResourceNotFoundException")
     assert run([stub], "dynamodb", call)[1] == 1
+
+
+def test_the_call_log_shows_each_try_and_the_backoff_not_slept():
+    async def go():
+        config = AioConfig(retries=MODES[2])
+        async with get_session().create_client("dynamodb", region_name=R, config=config) as ddb:
+            with pytest.raises(ClientError):
+                await ddb.list_tables()
+
+    with Kit(settle=0) as kit:
+        kit.load_doc({"aws": [error("ThrottlingException")]})
+        asyncio.run(go())
+        assert [c.attempt for c in kit.calls] == [1, 2, 3]
+        waited = [c.waited for c in kit.calls]
+        assert waited[0] == 0 < waited[1] < waited[2]

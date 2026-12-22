@@ -184,3 +184,27 @@ def put_item_return_all_old(target, observe, table):
 def table_called_from_another_region(target, observe, table):
     there = target.client("dynamodb", region="us-west-2")
     observe.call("other_region", lambda: there.get_item(TableName=table, Key={"pk": {"S": "a"}}))
+
+
+@case(
+    rule="dynamodb.query.empty-page-with-key",
+    needs=("sorted_table",),
+    source="https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html",
+)
+def query_page_emptied_by_the_filter(target, observe, sorted_table):
+    ddb = target.client("dynamodb")
+    for i in range(3):
+        ddb.put_item(TableName=sorted_table, Item={"pk": {"S": "p"}, "sk": {"S": f"s{i}"}, "n": {"N": str(i)}})
+    kw = {
+        "TableName": sorted_table,
+        "Limit": 2,
+        "KeyConditionExpression": "pk = :p",
+        "FilterExpression": "n = :two",
+        "ExpressionAttributeValues": {":p": {"S": "p"}, ":two": {"N": "2"}},
+    }
+    first = ddb.query(**kw)
+    observe.value("first_count", first["Count"])
+    observe.value("first_scanned", first["ScannedCount"])
+    observe.value("first_has_key", "LastEvaluatedKey" in first)
+    second = ddb.query(ExclusiveStartKey=first["LastEvaluatedKey"], **kw)
+    observe.value("second_items", [i["sk"]["S"] for i in second["Items"]])

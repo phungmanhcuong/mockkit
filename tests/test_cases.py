@@ -191,8 +191,9 @@ def test_extra_keys_fail_unless_the_case_says_partial(project):
 
 
 def test_a_bool_is_not_a_number(project):
-    r = project(one({"input": [], "partial": True, "output": {"n": True}}))
+    r = project(one({"input": [1, 2], "partial": True, "output": {"n": True}}))  # `add` returns {"n": 1}
     r.assert_outcomes(failed=1)
+    r.stdout.fnmatch_lines(["*output.n: expected true, got 1*"])
 
 
 def test_a_wrong_error_type_message_or_no_error_fails(project):

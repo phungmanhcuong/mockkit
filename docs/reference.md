@@ -1,7 +1,7 @@
 # Reference
 
 A mock file is one JSON object. Every key below is checked when the file loads; an unknown key fails with the list of
-allowed ones.
+allowed ones, and a key given twice in one object fails with its place (JSON readers keep only the last one).
 
 ## Top level
 
@@ -10,11 +10,14 @@ allowed ones.
 | `aws` | list | AWS stubs, tried in order |
 | `http` | list | HTTP stubs, tried in order |
 | `openapi` | path | Contract for the `http` stubs (relative to the file): stub responses are checked on load, requests at teardown |
+| `require_sigv4` | string | A service signing name (`es`, `aoss`, `s3`): an HTTP request that is not signed for it gets a 403 and fails the test ([signatures](opensearch.md#verifying-the-signature)) |
+| `sigv4_credentials` | object | `access_key`, `secret_key` and optional `session_token` of the test: signatures and presigned URLs are verified with them |
+| `opensearch` | object | `serverless` (`true`, `search`, `timeseries`, `vectorsearch`): refuse what [OpenSearch Serverless](opensearch.md#opensearch-serverless) does not have. `store` (`true` or index → id → document): [keep documents](opensearch.md#a-store-for-versions-and-points-in-time), sequence numbers and points in time |
 | `description` | string | Free text |
 | `$schema` | string | For editors, see [editor help](#editor-help) |
 | `env` | object | Environment variables for the test; `{url}`, `{queue.NAME}`, `{topic.NAME}` are filled in ([start and end](auto.md#env)) |
 | `resources` | object | `tables`, `queues`, `topics`, `buckets` made in moto when the test starts ([start and end](auto.md#resources)) |
-| `expect` | object | `queues`, `tables`, `buckets`, `calls` checked when the test body has passed ([start and end](auto.md#expect)) |
+| `expect` | object | `queues`, `tables`, `buckets`, `calls` checked when the test body has passed ([start and end](auto.md#expect)). An empty one is refused: it checks nothing |
 
 ## AWS stubs (`"aws": [...]`)
 
@@ -27,6 +30,8 @@ allowed ones.
 | `error` | object | `code`, `message`, `status` (default: the one AWS documents, [below](#the-status-of-an-error)), `extra` (modeled fields such as `Item`), `unmodeled: true` for real codes the model lacks |
 | `plain` | bool | DynamoDB items, keys and values in plain JSON; `null` becomes `{"NULL": true}` |
 | `times` | int ≥ 1 | Serve at most N times; with file order this makes sequences |
+| `idempotent` | string | The request parameter that names a start, `"ClientRequestToken"`: a call with a value seen before gets the same answer again (not counted by `times`), and with other parameters the error `IdempotentParameterMismatchException`. For operations that have this error |
+| `paged` | object | `{"list": "Blocks", "size": 1000}`: serve this list of the response in pages of the request's `MaxResults` (`size` at most, and without it), with a `NextToken`. For operations that take both |
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
 | `from_document` + `features` | path + list | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`, `GetDocumentTextDetection` built from a .docx or PDF |
 | `remember` | object | Name → path in the request; later stubs use `${name}` ([flows](flows.md#own-stubs)) |
@@ -47,7 +52,8 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 
 > [!NOTE]
 > A stubbed error goes through botocore's own retry decision (all three retry modes). Throttle-then-success ends in
-> success after two calls, as against AWS; the backoff sleep is skipped.
+> success after two calls, as against AWS; the backoff sleep is skipped, and `mockkit.calls` keeps how long it would have
+> been (`.waited`).
 
 > [!NOTE]
 > Clients of aiobotocore and aioboto3 use the same stubs. An S3 `Body` or a Lambda `Payload` is aiobotocore's own body
@@ -125,6 +131,7 @@ raised, so `filterwarnings = error` is not affected. `"unmodeled": true` in the 
 | `delay` | number | Seconds before answering (client timeouts) |
 | `fault` | string | `connection_reset` (TCP reset) or `empty_response`: the client sees a connection error |
 | `template` | bool | Fill `{{path.x}}`, `{{query.x}}`, `{{json.a.b}}` from the request; a string that is one placeholder keeps the value's type |
+| `bulk_errors` | list | For a `_bulk` stub without `items`, which mockkit [computes](opensearch.md#_bulk-and-_msearch): the actions that fail, `{"id": …}` or `{"at": 0}` with `status` and `error` |
 | `times`, `response_file` + `merge`, `remember`, `lenient`, `name`, `description` | | As for AWS stubs |
 
 Point your code at `mockkit.url` (from the fixture) through its configuration or environment. Gzip request bodies
@@ -141,10 +148,10 @@ Keys, the settings of the server and how to point code at it: [MySQL](mysql.md).
 |---|---|
 | `{"a": 1}` | the request has `a` equal to 1; other keys are ignored |
 | `[x, y]` | the list has exactly two items matching `x` and `y` |
-| `{"$regex": "^abc"}` | the string matches the pattern (`re.search`) |
-| `{"$json": {...}}` | the string holds JSON that matches |
+| `{"$regex": "^abc"}` | the pattern is found anywhere in the string (`re.search`); `^` and `$` tie it to the start and the end. `$` also fits before a line break at the very end; `\\Z` does not. An empty pattern is refused |
+| `{"$json": {...}}` | the string holds JSON that matches (other keys are ignored; in the `output` of a [JSON case](cases.md#operators-in-output) it is exact) |
 | `"${name}"` | equal to what an earlier stub remembered |
-| `{"$exists": false}` | the key is absent (`true`: present) |
+| `{"$exists": false}` | the key is absent (`true`: present, whatever its value). Only `true` and `false` are allowed |
 | `{"$unordered": [x, y]}` | the list has the same items in any order, each paired with one request item; with `plain`, it matches a DynamoDB list (`L`) or set (`SS`, `NS`) |
 | `true` | `true` only; `1` does not match |
 
@@ -166,6 +173,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
 | `env={"PAY_URL": "{url}"}` on the marker | Environment variables for the test; `{url}` is replaced with the HTTP server's address. The closest marker wins; the old values come back after the test |
 | `tls=True` on the marker (`HttpMock(tls=True)`) | The HTTP server speaks HTTPS with a certificate for `127.0.0.1` and `localhost`, signed by a throwaway CA. `{ca}` in `env=` (or `mockkit.http.ca_cert`) is the CA's PEM file; give it to the client so it checks the certificate ([OpenSearch guide](opensearch.md#https-and-tls)) |
+| `require_sigv4=`, `sigv4_credentials=`, `opensearch=` on the marker (also `Kit`, `HttpMock`) | The mock file's keys of the same name; the marker wins over a file |
 | ini `mockkit_offline` | `true`: fake AWS keys and a fake account id, no AWS profile or other credential source, and any AWS call to a host that is not local is refused, from before the root `conftest.py` is imported. Off with `--mockkit-record` |
 | `--mockkit-fill` | At the end of each test, write a stub to start from for every call no stub answered into the test's first mock file (created if missing). Stubs already there are never changed; see [setup](setup.md) |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
@@ -178,12 +186,45 @@ fails with the first difference for each candidate stub.
 | `AwsMock(entries, record=False)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
 | `Kit(*files, base=".", record=False, strict=True, settle=1.0, complete_answers=False, strict_age=False)` | Both, from files; `verify()` with no arguments runs the teardown checks |
-| `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order |
+| `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order. An SDK's own retries are calls too: `.attempt` is 1, 2, 3, …, and `.waited` the seconds the SDK would have slept so far. "Gave up after 3 attempts, about 3 seconds": `kit.calls[-1].attempt == 3 and kit.calls[-1].waited <= 3` |
+| `kit.clock` | The clock of the test: `.now()`, `.advance(minutes=15)`, `.set(datetime)`, `with .frozen(using=None):` for the code under test ([time](flows.md#time)) |
 | `kit.verify(target, *, stub=None, times=None, at_least=None, at_most=None, match=None, plain=False, timeout=None, after=None)` | How often a call happened; no count = exactly once; returns the calls ([Mockito](mockito.md#verify-how-often)) |
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `kit.expect_no_stub(target=None, *, any_thread=False)` | `with` block for a test that calls AWS without a stub on purpose; any other such call fails the test at the end. Counts the calls of the thread that entered the block; `target` (`"sqs.SendMessage"`) names the operation; the block fails when there was no such call |
 | `MockError` | Raised for every stub problem (subclass of `AssertionError`) |
+
+## Long jobs: `mockkit.jobs`
+
+Each function returns stubs for `kit.load_doc({"aws": [...]})` (the `mockkit` fixture is a `Kit`), or for a mock file. The
+test says which statuses the job goes through; the last one repeats.
+
+| Function | Answers |
+|---|---|
+| `execution(("RUNNING", "SUCCEEDED"), output=...)` | Step Functions `StartExecution`, then `DescribeExecution`. `output` comes with `SUCCEEDED` only (`null` when you give none), `error=` and `cause=` with `FAILED`. Statuses that end with `ABORTED` also answer `StopExecution` |
+| `sync_execution("SUCCEEDED", output=...)` | `StartSyncExecution` of an Express state machine. A failed execution is [also a 200 answer](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartSyncExecution.html), with `status`, `error` and `cause` |
+| `textract_job(kind, ("IN_PROGRESS", "SUCCEEDED"), blocks=[...])` | Textract `Start...` and `Get...`. `kind` is `"analysis"`, `"detection"`, `"expense"` or `"lending"`; `blocks` is the list the job returns |
+
+- **Two jobs in one test**: call the function twice and give each its own `name=` or `arn=` (Step Functions) or `job_id=`
+  (Textract). Each answers one start, in order; one start more than jobs fails with "used up".
+- **`name=`**: the name your code gives the execution. The start must send it, and the ARN ends with it. The same name
+  started again fails with "used up"; AWS answers [the same execution or `ExecutionAlreadyExists`](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html),
+  so write a stub for the one you mean.
+- **Token**: a Textract start with a `ClientRequestToken` seen before returns
+  [the same `JobId`](https://docs.aws.amazon.com/textract/latest/dg/API_StartDocumentAnalysis.html); with other parameters
+  it is `IdempotentParameterMismatchException`.
+- **Pages**: a `Get...` without `NextToken` always starts at the first page. A page holds `MaxResults` items, at most
+  [1,000 blocks](https://docs.aws.amazon.com/textract/latest/dg/API_GetDocumentAnalysis.html),
+  [20 expense documents](https://docs.aws.amazon.com/textract/latest/dg/API_GetExpenseAnalysis.html) or
+  [30 lending results](https://docs.aws.amazon.com/textract/latest/dg/API_GetLendingAnalysis.html).
+
+> [!NOTE]
+> These stubs test the code that starts a job and waits for it. They do not run a state machine. To test the state machine
+> itself (choices, retries, catches, input and output paths), use the TestState API of AWS: it
+> [runs one state without creating a state machine](https://docs.aws.amazon.com/step-functions/latest/dg/test-state-isolation.html),
+> can mock the service the state calls, and is what AWS names
+> [instead of Step Functions Local](https://docs.aws.amazon.com/step-functions/latest/dg/sfn-local.html). It is a call to
+> real AWS, so it belongs with the [conformance suite](conformance.md), not in a unit test.
 
 ## Stubs to paste
 

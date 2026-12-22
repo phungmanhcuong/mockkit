@@ -2,17 +2,40 @@
 
 `kit.clock` starts at the Unix epoch, so event fields are what they have always been, and moves only when the test
 calls `advance()` or `set()`. Event times, S3 sequencers and SQS message delays read it; a test that needs "15
-minutes later" advances it instead of sleeping."""
+minutes later" advances it instead of sleeping. `with kit.clock.frozen():` shows the same time to the code under test,
+through time-machine or freezegun."""
 
 from __future__ import annotations
 
+import importlib
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from .spec import MockError
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+LIBRARIES = ("time_machine", "freezegun")
+
+
+def _freezer(using: str | None, now: datetime) -> Any:
+    """The library's object that freezes time at `now`: both have `start()`, which gives an object with
+    `move_to(time)`, and `stop()` (https://time-machine.readthedocs.io/en/latest/usage.html,
+    https://github.com/spulec/freezegun#readme)."""
+    if using is not None and using not in LIBRARIES:
+        raise MockError(f"clock.frozen(using={using!r}): use one of {', '.join(LIBRARIES)}")
+    for name in LIBRARIES if using is None else (using,):
+        try:
+            library = importlib.import_module(name)
+        except ImportError:
+            continue
+        return library.travel(now, tick=False) if name == "time_machine" else library.freeze_time(now)
+    missing = f"{using} is not installed" if using else "neither time-machine nor freezegun is installed"
+    raise MockError(f"clock.frozen: {missing}; install time-machine or freezegun in the test environment")
 
 
 class Clock:
@@ -35,7 +58,8 @@ class Clock:
         return int(self._now.timestamp() * 1000)
 
     def advance(self, *, seconds: float = 0, minutes: float = 0, hours: float = 0, days: float = 0) -> datetime:
-        """Move the clock forward; messages whose delay has passed are delivered before this returns."""
+        """Move the clock forward; messages whose delay has passed are delivered before this returns (moved inside a
+        handler: when that handler is done)."""
         delta = timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
         if delta < timedelta(0):
             raise MockError("clock.advance cannot go backwards; use clock.set(...) to start again from another time")
@@ -56,6 +80,24 @@ class Clock:
         for fn in list(self.listeners):
             fn()
         return self._now
+
+    @contextmanager
+    def frozen(self, using: str | None = None) -> Iterator[Clock]:
+        """The code under test sees this clock too: `datetime.now()`, `time.time()` and the like stand still at its
+        time and move with it. Needs time-machine or freezegun (the first one installed, or the one named in `using`);
+        neither comes with mockkit. `time.sleep` still sleeps."""
+        freezer = _freezer(using, self._now)
+        moving = freezer.start()
+
+        def follow() -> None:
+            moving.move_to(self._now)
+
+        self.listeners.insert(0, follow)  # before the flow hands over messages, so their handlers see the new time
+        try:
+            yield self
+        finally:
+            self.listeners.remove(follow)
+            freezer.stop()
 
     def sequence(self) -> int:
         """0, 1, 2, ...: one number per event that needs a rising identifier (S3 sequencers)."""

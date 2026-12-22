@@ -198,6 +198,10 @@ def test_two_listings_in_one_file_are_two_chains():
             S("s3", "ListObjectsV2", {"Contents": [], "NextContinuationToken": "t"}),
             "NextContinuationToken.*without `IsTruncated`",
         ),
+        (
+            S("textract", "GetDocumentAnalysis", {"Blocks": []}, paged={"list": "Blocks", "size": 1000}),
+            "`paged` makes the pages of its list itself",
+        ),
     ],
 )
 def test_a_stub_that_cannot_be_a_page_fails_at_load(stub, message):
