@@ -838,9 +838,12 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
         rec._keep(http_response, parsed, model, context)
     with _STATE["lock"]:
         listeners = [fn for m in _ACTIVE for fn in m.listeners]
-    if listeners and not getattr(SETUP, "on", False) and http_response.status_code < 300:
+        watchers = [fn for m in _ACTIVE for fn in m.watchers]
+    if (listeners or watchers) and not getattr(SETUP, "on", False) and http_response.status_code < 300:
         region = context.get("client_region") or "us-east-1"
         params = context.get("mockkit_params", {})
+        for fn in watchers:
+            fn(model.service_model.service_name, model.name, params, parsed)
         for message in events.sent(
             model.service_model.service_name, model.name, params, parsed, region, _ACTIVE[-1].clock if _ACTIVE else None
         ):
@@ -891,6 +894,7 @@ class AwsMock:
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures
         self.busy = 0  # answers being worked out right now (answer functions run outside every lock)
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
+        self.watchers: list[Any] = []  # called with every successful call: service, operation, request, answer
         self._lock = threading.Lock()
         self.add(entries or [])
 

@@ -16,34 +16,60 @@ ACCOUNT = "123456789012"
 TIME = "1970-01-01T00:00:00.000Z"
 
 
-@dataclass
+@dataclass(eq=False)
 class Message:
-    """One message on its way. `source` is "sqs:pack", "sns:orders", "events:default/OrderPlaced" or "s3:bucket/key"."""
+    """One message on its way. `source` is "sqs:pack", "sns:orders", "events:default/OrderPlaced", "s3:bucket/key" or
+    "lambda:function"."""
 
     source: str
     event: dict
     preview: str
     producer: str = ""
     receives: int = field(default=0)
-    group: int = 0  # the same for every consumer of one message
-    visible_at: float = 0.0  # clock seconds: a message sent with DelaySeconds is not delivered before this
+    group: int = 0  # the same for every consumer of one message; a later message has a higher number
+    visible_at: float = 0.0  # clock seconds: a delayed or returned message is not delivered before this
+    delay: int | None = None  # DelaySeconds of the request; None: the queue's own applies
     history: list = field(default_factory=list)  # one line per failed receive (the poller reports it)
+    first_receive: int | None = None  # clock milliseconds
+    receipt: str = ""  # the handle of the latest receive, when moto gave one or the poller made one
+    trail: tuple = ()  # the consumers this message's chain went through (a flow that sends itself messages)
+    deleted: bool = False  # the handler called DeleteMessage itself
+    tries: int = 0  # an asynchronous invocation: the tries that failed already
+    request: int = 0  # its request number, the same for every try
+    backoff: bool = False  # the handler called ChangeMessageVisibility: `visible_at` is its choice
+
+    @property
+    def record(self) -> dict:
+        """The SQS record of a message from a queue; an empty dict for another source."""
+        records = self.event.get("Records", []) if self.source.startswith("sqs:") else []
+        return records[0] if records else {}
+
+    @property
+    def fifo_group(self) -> str | None:
+        """The MessageGroupId on a FIFO queue; None on a standard queue, where a group id promises no order."""
+        fifo_queue = self.record and self.source.endswith(".fifo")
+        return self.record["attributes"].get("MessageGroupId", "") if fifo_queue else None
 
     def deliver(self, now_ms: int = 0) -> dict:
         """The event for the next delivery; SQS counts deliveries in ApproximateReceiveCount and dates the first one."""
         self.receives += 1
+        if self.first_receive is None:
+            self.first_receive = max(now_ms, 1)
         event: dict = json.loads(json.dumps(self.event))
-        for r in event.get("Records", []):
-            if r.get("eventSource") == "aws:sqs":
-                r["attributes"]["ApproximateReceiveCount"] = str(self.receives)
-                r["receiptHandle"] = f"mockkit-receipt-{self.receives}"
-                if self.receives == 1:
-                    r["attributes"]["ApproximateFirstReceiveTimestamp"] = str(max(now_ms, 1))
+        for r in event["Records"] if self.record else []:
+            r["attributes"]["ApproximateReceiveCount"] = str(self.receives)
+            r["receiptHandle"] = self.receipt or f"mockkit-receipt-{self.receives}"
+            r["attributes"]["ApproximateFirstReceiveTimestamp"] = str(self.first_receive)
         return event
 
 
 def _b64(v: Any) -> str:
     return base64.b64encode(v if isinstance(v, bytes) else str(v).encode()).decode()
+
+
+SEQUENCE_BASE = (
+    18849496460467696128  # the SequenceNumber of the sample event in the Lambda guide ("Using Lambda with SQS")
+)
 
 
 def _sqs(queue_url: str, body: str, attrs: dict, message_id: str, region: str, extra: dict, clock: Clock) -> Message:
@@ -65,6 +91,11 @@ def _sqs(queue_url: str, body: str, attrs: dict, message_id: str, region: str, e
     for k in ("MessageGroupId", "MessageDeduplicationId"):
         if k in extra:
             system[k] = extra[k]
+    if name.endswith(".fifo"):
+        # sent without an id and accepted: the queue has ContentBasedDeduplication, which hashes the body
+        # (https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html)
+        system.setdefault("MessageDeduplicationId", hashlib.sha256(body.encode()).hexdigest())
+        system["SequenceNumber"] = str(SEQUENCE_BASE + clock.sequence())
     record = {
         "messageId": message_id,
         "receiptHandle": "mockkit-receipt-1",
@@ -76,8 +107,30 @@ def _sqs(queue_url: str, body: str, attrs: dict, message_id: str, region: str, e
         "eventSourceARN": f"arn:aws:sqs:{region}:{account}:{name}",
         "awsRegion": region,
     }
-    delay = extra.get("DelaySeconds") or 0
-    return Message(f"sqs:{name}", {"Records": [record]}, body, visible_at=clock.timestamp() + delay)
+    delay = extra.get("DelaySeconds")
+    at = clock.timestamp() + (delay or 0)
+    return Message(f"sqs:{name}", {"Records": [record]}, body, visible_at=at, delay=delay)
+
+
+def to_queue(
+    name: str, body: str, attributes: dict[str, tuple[str, str]], n: int, region: str, clock: Clock
+) -> Message:
+    """A message Lambda itself sends to a queue; `attributes` are name: (type, text)."""
+    attrs = {k: {"DataType": kind, "StringValue": text} for k, (kind, text) in attributes.items()}
+    url = f"https://sqs.{region}.amazonaws.com/{ACCOUNT}/{name}"
+    return _sqs(url, body, attrs, f"00000000-0000-4000-9000-{n:012d}", region, {}, clock)
+
+
+def _function(p: dict) -> Message | None:
+    """`Invoke` with InvocationType "Event": the payload is the event. FunctionName is a name, a partial or a full ARN,
+    each with or without a version (https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html)."""
+    name = p["FunctionName"].rpartition(":function:")[2].partition(":")[0]
+    body = p.get("Payload") or b"{}"
+    text = body.decode() if isinstance(body, (bytes, bytearray)) else str(body)
+    try:
+        return Message(f"lambda:{name}", json.loads(text), text)
+    except ValueError:  # AWS refuses a payload that is not JSON
+        return None
 
 
 def _sns(p: dict, message_id: str, region: str, clock: Clock) -> Message | None:
@@ -191,6 +244,9 @@ def sent(service: str, operation: str, p: dict, answer: dict, region: str, clock
             for i, e in enumerate(p["Entries"])
             if i not in failed_at
         ]
+    if call == ("lambda", "Invoke"):
+        started = _function(p) if p.get("InvocationType") == "Event" else None
+        return [started] if started else []
     if call == ("s3", "PutObject"):
         return [_s3(p, str(answer.get("ETag", "")).strip('"'), region, clock)]
     return []
