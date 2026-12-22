@@ -72,6 +72,8 @@ Real queues give no promise about timing, so a flow should work with each of the
 | `"twice"` | Like `after`, and each message arrives two times | A customer charged or mailed twice |
 | `"manual"` | Nothing is handled until `story.deliver("pack")` | What happens **between** two steps, e.g. a cancelled order |
 
+To let a seed choose which message comes twice or out of order, in all your tests, see [weather](weather.md).
+
 Run one test with several timings through `@pytest.mark.parametrize`, as above. On 15 planted bugs, `after` caught 13
 (moto) and 14 (own stubs); `at_once` caught all 15 with both.
 

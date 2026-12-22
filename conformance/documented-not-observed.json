@@ -5,7 +5,7 @@
     "quote": "Standard queues ensure at-least-once message delivery, but due to the highly distributed architecture, more than one copy of a message might be delivered, and messages may occasionally arrive out of order.",
     "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues.html",
     "checked": "2026-12-20",
-    "simulated_by": "duplicates: `story.delivery = \"twice\"`; order: not simulated"
+    "simulated_by": "weather `duplicate` and `reorder` (docs/weather.md); every message twice: `story.delivery = \"twice\"`"
   },
   {
     "rule": "sqs.receive.fewer-than-asked",
@@ -13,7 +13,7 @@
     "quote": "Amazon SQS never returns more messages than this value (however, fewer messages might be returned).",
     "source": "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html",
     "checked": "2026-12-20",
-    "simulated_by": null
+    "simulated_by": "weather `fewer_messages`"
   },
   {
     "rule": "s3.events.out-of-order",
@@ -21,7 +21,7 @@
     "quote": "Event notifications aren't guaranteed to arrive in the same order that the events occurred.",
     "source": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html",
     "checked": "2026-12-20",
-    "simulated_by": null
+    "simulated_by": "weather `reorder`"
   },
   {
     "rule": "lambda.async.duplicates",
@@ -29,7 +29,7 @@
     "quote": "Occasionally, your function may receive the same event multiple times, even if no error occurs.",
     "source": "https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html",
     "checked": "2026-12-20",
-    "simulated_by": "`story.delivery = \"twice\"`"
+    "simulated_by": "weather `duplicate`; every message twice: `story.delivery = \"twice\"`"
   },
   {
     "rule": "lambda.invoke.throttled",
@@ -37,7 +37,7 @@
     "quote": "For example, Lambda returns TooManyRequestsException if running the function would cause you to exceed a concurrency limit at either the account level (ConcurrentInvocationLimitExceeded) or function level (ReservedFunctionConcurrentInvocationLimitExceeded).",
     "source": "https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html",
     "checked": "2026-12-20",
-    "simulated_by": null
+    "simulated_by": "weather `throttle`"
   },
   {
     "rule": "dynamodb.batch-write.unprocessed-items",
@@ -45,7 +45,7 @@
     "quote": "If any requested operations fail because the table's provisioned throughput is exceeded or an internal processing failure occurs, the failed operations are returned in the UnprocessedItems response parameter.",
     "source": "https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html",
     "checked": "2026-12-20",
-    "simulated_by": null
+    "simulated_by": "weather `partial_batch`"
   },
   {
     "rule": "dynamodb.read.eventually-consistent",
@@ -53,6 +53,6 @@
     "quote": "When issuing eventually consistent reads to a DynamoDB table or an index, the responses might not reflect the results of a recently completed write operation.",
     "source": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html",
     "checked": "2026-12-22",
-    "simulated_by": null
+    "simulated_by": "weather `stale_read`"
   }
 ]
