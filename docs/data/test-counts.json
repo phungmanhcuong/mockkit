@@ -37,7 +37,7 @@
   "examples/test_orders.py": 10,
   "tests/test_all_services.py": 1,
   "tests/test_answer_checks.py": 19,
-  "tests/test_async_answers.py": 14,
+  "tests/test_async_answers.py": 20,
   "tests/test_async_failures.py": 15,
   "tests/test_async_record.py": 4,
   "tests/test_async_retries.py": 5,
@@ -48,7 +48,7 @@
   "tests/test_cases_strict.py": 51,
   "tests/test_ci_knobs.py": 5,
   "tests/test_clock.py": 6,
-  "tests/test_clock_frozen.py": 13,
+  "tests/test_clock_frozen.py": 19,
   "tests/test_data_api.py": 26,
   "tests/test_docs.py": 46,
   "tests/test_dod_freeze_list.py": 65,
@@ -100,7 +100,7 @@
   "tests/test_rds.py": 13,
   "tests/test_recording_age.py": 18,
   "tests/test_recording_header.py": 4,
-  "tests/test_region_global.py": 12,
+  "tests/test_region_global.py": 19,
   "tests/test_region_scope.py": 8,
   "tests/test_resource_places.py": 11,
   "tests/test_retry_backoff.py": 5,
@@ -120,7 +120,7 @@
   "tests/test_sources_docs.py": 9,
   "tests/test_sources_streams.py": 62,
   "tests/test_story.py": 49,
-  "tests/test_strict_pages.py": 19,
+  "tests/test_strict_pages.py": 20,
   "tests/test_value_checks.py": 4,
   "tests/test_verify.py": 59,
   "tests/test_verify_review.py": 82,
@@ -128,6 +128,6 @@
   "tests/test_weather_docs.py": 11,
   "tests/test_weather_plugin.py": 12,
   "tests/test_weather_rules.py": 79,
-  "tests/test_wire_answers.py": 15
+  "tests/test_wire_answers.py": 17
  }
 }
