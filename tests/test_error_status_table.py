@@ -94,6 +94,9 @@ def test_a_documented_code_the_model_lacks_says_what_to_add():
         AwsMock([stub])
 
 
+PAGES = ("https://docs.aws.amazon.com/", "https://github.com/boto/botocore/", "botocore ")
+
+
 def test_every_group_of_the_table_names_its_page_and_a_date():
     from pathlib import Path
 
@@ -103,9 +106,9 @@ def test_every_group_of_the_table_names_its_page_and_a_date():
     seen = set()
     for g in groups:
         assert g["for"] == "any" or g["for"].split(":")[0] in ("protocol", "service"), g["for"]
-        assert g.get("unverified") or g["source"].startswith(("https://docs.aws.amazon.com/", "botocore ")), g["source"]
+        assert g.get("unverified") or g["source"].startswith(PAGES), g["source"]
         assert g["checked"][:2] == "20"
-        for status, codes in g["status"].items():
+        for status, codes in g.get("status", {}).items():
             for code in codes:
                 assert 300 <= int(status) <= 599 and (g["for"], code) not in seen, code
                 seen.add((g["for"], code))

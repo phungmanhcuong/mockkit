@@ -119,5 +119,24 @@
     "InsufficientHostCapacity", "InsufficientInstanceCapacity", "InsufficientReservedInstanceCapacity",
     "InsufficientVolumeCapacity", "InternalError", "RequestLimitExceeded", "ServerInternal", "Unavailable"]
   }
+ },
+ {
+  "for": "service:sqs",
+  "source": "https://github.com/boto/botocore/blob/1.31.80/botocore/data/sqs/2012-11-05/service-2.json",
+  "checked": "2026-12-22",
+  "note": "the code AWS sends for an exception name; the last model with these codes, because the SQS model of today leaves them out",
+  "wire": {
+   "BatchEntryIdsNotDistinct": "AWS.SimpleQueueService.BatchEntryIdsNotDistinct",
+   "BatchRequestTooLong": "AWS.SimpleQueueService.BatchRequestTooLong",
+   "EmptyBatchRequest": "AWS.SimpleQueueService.EmptyBatchRequest",
+   "InvalidBatchEntryId": "AWS.SimpleQueueService.InvalidBatchEntryId",
+   "MessageNotInflight": "AWS.SimpleQueueService.MessageNotInflight",
+   "PurgeQueueInProgress": "AWS.SimpleQueueService.PurgeQueueInProgress",
+   "QueueDeletedRecently": "AWS.SimpleQueueService.QueueDeletedRecently",
+   "QueueDoesNotExist": "AWS.SimpleQueueService.NonExistentQueue",
+   "QueueNameExists": "QueueAlreadyExists",
+   "TooManyEntriesInBatchRequest": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
+   "UnsupportedOperation": "AWS.SimpleQueueService.UnsupportedOperation"
+  }
  }
 ]

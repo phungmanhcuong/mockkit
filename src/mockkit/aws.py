@@ -337,8 +337,33 @@ def _error_groups() -> list[dict]:
 def _statuses(group: str) -> dict[str, int]:
     """Code -> status for one `for` of the table: "any", "protocol:json", "service:s3"."""
     return {
-        code: int(s) for g in _error_groups() if g["for"] == group for s, codes in g["status"].items() for code in codes
+        code: int(s)
+        for g in _error_groups()
+        if g["for"] == group
+        for s, codes in g.get("status", {}).items()
+        for code in codes
     }
+
+
+@functools.cache
+def _wire_codes(service: str) -> dict[str, str]:
+    """Exception name -> the code AWS sends for it, where the botocore model leaves that out (SQS)."""
+    return {k: v for g in _error_groups() if g["for"] == f"service:{service}" for k, v in g.get("wire", {}).items()}
+
+
+def _error_shape(sm: ServiceModel, code: str) -> Any:
+    """The modeled exception a stub means: by the code AWS sends, or by the exception's name."""
+    names = {code} | {name for name, wire in _wire_codes(sm.service_name).items() if wire == code}
+    return sm.shape_for_error_code(code) or next((s for s in sm.error_shapes if s.name in names), None)
+
+
+def _wire_error(sm: ServiceModel, shape: Any, code: str) -> dict[str, str]:
+    """`Error` as botocore's parser gives it: the code AWS sends, and for services that once spoke the Query protocol
+    also the exception's name, from which botocore picks the class for SQS."""
+    if shape is None:
+        return {"Code": code}
+    wire = shape.metadata.get("error", {}).get("code") or _wire_codes(sm.service_name).get(shape.name, shape.name)
+    return {"Code": wire, **({"QueryErrorCode": shape.name} if "awsQueryCompatible" in sm.metadata else {})}
 
 
 def _common_codes(sm: ServiceModel) -> set[str]:
@@ -351,6 +376,11 @@ def _codes(shapes: Any) -> set[str]:
     return {s.name for s in shapes} | {s.error_code for s in shapes if getattr(s, "error_code", None)}
 
 
+def _known_codes(sm: ServiceModel) -> set[str]:
+    """Codes a stub may use as they are: the model's names and codes, and the common ones."""
+    return _codes(sm.error_shapes) | GENERIC_ERRORS | {*COMMON_STATUS, *_wire_codes(sm.service_name).values()}
+
+
 def undeclared_code(e: dict) -> str | None:
     """A note for an error stub whose code belongs to the service but not to the operation: AWS would not answer it
     there. A note and no error, because the models are not complete."""
@@ -358,7 +388,12 @@ def undeclared_code(e: dict) -> str | None:
         return None
     sm = service_model(e["service"])
     code, declared = str(e["error"].get("code")), _codes(sm.operation_model(e["operation"]).error_shapes)
-    if code in declared or code in _common_codes(sm) or re.fullmatch(r"[3-5][0-9][0-9]", code):
+    if (
+        code in declared
+        or getattr(_error_shape(sm, code), "name", None) in declared
+        or code in _common_codes(sm)
+        or re.fullmatch(r"[3-5][0-9][0-9]", code)
+    ):
         return None
     return (
         f"{e['_src']}: {e['service']}.{e['operation']} does not declare {code} in the botocore model "
@@ -726,7 +761,7 @@ def check_entry(e: dict) -> None:
             raise MockError(f"{e['_src']}: `error` takes code, message, status, extra, unmodeled")
         if int(e["error"].get("status", 400)) < 300:
             raise MockError(f"{e['_src']}: error status must be >= 300 (botocore raises only for those)")
-        known = _codes(sm.error_shapes) | GENERIC_ERRORS | set(COMMON_STATUS)
+        known = _known_codes(sm)
         code = str(e["error"].get("code"))
         # S3 HEAD errors carry the status as the code ("404"); recordings mark codes the model lacks as unmodeled
         if code not in known and not re.fullmatch(r"[3-5][0-9][0-9]", code) and not e["error"].get("unmodeled"):
@@ -1304,12 +1339,11 @@ class AwsMock:
         plain = bool(e.get("plain"))
         if "error" in e:
             err = e["error"]
-            shape = model.service_model.shape_for_error_code(err["code"])
-            status = (
-                int(err["status"]) if "status" in err else _default_status(model.service_model, shape, str(err["code"]))
-            )
+            sm, code = model.service_model, str(err["code"])
+            shape = _error_shape(sm, code)
+            status = int(err["status"]) if "status" in err else _default_status(sm, shape, code)
             parsed = to_wire(shape, dict(err.get("extra", {})), plain) if shape else dict(err.get("extra", {}))
-            parsed["Error"] = {"Code": err["code"], "Message": err.get("message", "")}
+            parsed["Error"] = {**_wire_error(sm, shape, code), "Message": err.get("message", "")}
             parsed["ResponseMetadata"] = _meta(status)
             return AWSResponse(None, status, {}, None), parsed
         kind = params.get("InvocationType") if (e["service"], e["operation"]) == ("lambda", "Invoke") else None
@@ -1324,7 +1358,7 @@ class AwsMock:
         else:
             body = copy.deepcopy(e.get("response", {}))
         parsed = wire_response(e, model, body, is_async)
-        status = 200
+        status = int(model.http.get("responseCode") or 200)  # S3 DeleteObject 204, Lambda CreateFunction 201
         if kind in LAMBDA_NO_REPLY:
             # Event and DryRun never return the function's answer, whatever the stub says (checked on AWS, 2026-12-20)
             status = LAMBDA_NO_REPLY[kind]
@@ -1357,13 +1391,13 @@ class AwsMock:
         streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
         if "Error" in body:
             err = body.pop("Error")
-            shape = model.service_model.shape_for_error_code(err.get("Code", ""))
+            shape = _error_shape(model.service_model, str(err.get("Code", "")))
             entry["error"] = {
                 "code": err.get("Code"),
                 "message": err.get("Message", ""),
                 "status": http_response.status_code,
             }
-            known = {s.name for s in model.service_model.error_shapes} | GENERIC_ERRORS | set(COMMON_STATUS)
+            known = _known_codes(model.service_model)
             if err.get("Code") not in known and not re.fullmatch(r"[3-5][0-9][0-9]", str(err.get("Code"))):
                 entry["error"]["unmodeled"] = True  # real, but not in the botocore model: keep it loadable
             if body:

@@ -74,9 +74,9 @@ Use exactly one of `response`, `error`, `from_document`, `response_file`.
 | starts again after the last page, or asks for a page twice with the same token | the page |
 
 The names of the tokens come from botocore's paginators, so it works for every operation that has one, also with
-several tokens (Route 53); without a paginator, `NextToken` counts (Textract `GetDocumentAnalysis`). A page whose answer holds no token ends the listing; the next `strict_pages` stub starts a new
-one. While a listing is open, a second one that the same `match` fits counts as a dropped token: give the two a
-`match` that tells them apart.
+several tokens (Route 53); without a paginator, `NextToken` counts (Textract `GetDocumentAnalysis`). A page whose
+answer holds no token ends the listing; the next `strict_pages` stub starts a new one. While a listing is open, a second
+one that the same `match` fits counts as a dropped token: give the two a `match` that tells them apart.
 
 ### Lambda `Invoke`
 
@@ -102,8 +102,11 @@ decides:
 | is in a table from the AWS documentation: S3, EC2, services that speak AWS JSON, common errors | the table's: S3 `InternalError` 500, `SlowDown` 503, `PreconditionFailed` 412; `AccessDeniedException` 400 for AWS JSON, else 403 |
 | is anything else | 400 |
 
-A code the botocore model does not have (S3 `InternalError`) needs `"unmodeled": true`. The tables, with the page of each, are in
-[`error-status.json`](../src/mockkit/data/error-status.json).
+A code the botocore model does not have (S3 `InternalError`) needs `"unmodeled": true`. The tables, with the page of
+each, are in [`error-status.json`](../src/mockkit/data/error-status.json).
+
+`code` may be the exception's name or the code AWS sends; the caller sees what AWS sends. For SQS `QueueDoesNotExist` that
+is `AWS.SimpleQueueService.NonExistentQueue`, and `client.exceptions.QueueDoesNotExist` still catches it.
 
 A code that belongs to the service but that the called operation does not declare (`ConditionalCheckFailedException` for
 `GetItem`) still loads. `mockkit check FILE` and the end of the pytest run list it under "mockkit notes"; no warning is
