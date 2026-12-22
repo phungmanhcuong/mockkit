@@ -603,10 +603,19 @@
       }
     },
     "opensearch": {
-      "description": "store: keep documents, versions and points in time.",
+      "description": "serverless: refuse the APIs OpenSearch Serverless does not support. store: keep documents, versions and points in time.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "serverless": {
+          "enum": [
+            true,
+            false,
+            "search",
+            "timeseries",
+            "vectorsearch"
+          ]
+        },
         "store": {
           "description": "true, or documents to start with: index -> id -> document",
           "anyOf": [

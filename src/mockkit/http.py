@@ -29,7 +29,7 @@ from werkzeug.wrappers import Request, Response
 from .calllog import CallLog
 from .clock import Clock
 from .memory import Memory, Unset, jsonable
-from .opensearch_state import Store, bulk_actions, check_opensearch, computes_bulk
+from .opensearch_state import Store, bulk_actions, check_opensearch, computes_bulk, serverless_refusal
 from .spec import MockError, available, matches, prepare, unused
 from .tlsutil import TlsMaterial
 
@@ -357,6 +357,7 @@ class HttpMock:
     ):
         self.sigv4_credentials: SigV4Credentials | None = None  # to verify signatures with; None: scope only
         self.require_sigv4: str | None = None  # a service name: every request must be signed for it, or is refused
+        self.serverless: str | None = None  # the collection type; None: not OpenSearch Serverless
         self.store: Store | None = None  # documents and search contexts (`opensearch={"store": ...}`)
         self.clock: Clock | None = None  # the Kit's
         self._set_by: dict[str, tuple[str, Any]] = {}  # setting -> (who set it, value)
@@ -392,6 +393,7 @@ class HttpMock:
         for key, value in new.items():
             self._set_by = {**self._set_by, key: (src, value)}  # a new dict: a Kit can put the old one back
             if key == "opensearch":
+                self.serverless = value["serverless"]
                 if value["store"] is not None:
                     self.store = Store(value["store"], self.now, self._auto_ids)
             else:
@@ -551,7 +553,7 @@ class HttpMock:
                     break
             reason = None
             if hit is None and fixed is None and self.store is not None:
-                stored = self.store.answer(req)
+                stored = self.store.answer(req, self.serverless)
                 if isinstance(stored, str):
                     reason = f"  opensearch store: {stored}"
                 elif stored is not None:
@@ -619,7 +621,10 @@ class HttpMock:
         return Response(data, status=int(hit.get("status", 200)), headers=headers)
 
     def _before_stubs(self, req: dict) -> tuple[int, dict, str] | None:
-        """What OpenSearch refuses whatever the stubs say: a search on a point in time or scroll that is not open."""
+        """What OpenSearch refuses whatever the stubs say: an API that Serverless does not have, a search on a point in
+        time or scroll that is not open."""
+        if self.serverless is not None and (no := serverless_refusal(req, self.serverless)):
+            return (*no, "opensearch serverless")
         if self.store is not None and (gone := self.store.refusal(req)):
             return (*gone, "opensearch store")
         return None
@@ -627,7 +632,7 @@ class HttpMock:
     def _compute_bulk(self, hit: dict, req: dict) -> None:
         """The answer of a `_bulk` stub without items: one item per action, in order, errors where the stub says."""
         store = self.store or Store({}, self.now, self._auto_ids, assume=True)
-        answer = store.bulk(req, hit.get("bulk_errors", []))
+        answer = store.bulk(req, hit.get("bulk_errors", []), self.serverless)
         if isinstance(answer, str):
             raise MockError(f"{hit['_src']}: {answer}")
         if answer is not None:

@@ -117,7 +117,7 @@ class Kit:
                 if e["name"] in names:
                     raise MockError(f"two stubs are named {e['name']!r}; names must be unique in a test")
                 names.append(e["name"])
-        http_settings = ("_set_by", "sigv4_credentials", "require_sigv4", "store")
+        http_settings = ("_set_by", "sigv4_credentials", "require_sigv4", "serverless", "store")
         before = {k: getattr(self.http, k) for k in http_settings}
         n_aws, n_http, n_mysql = len(self.aws.entries), len(self.http.entries), len(self.mysql.entries)
         if self._entered and any(k in doc for k in SCENE_KEYS):

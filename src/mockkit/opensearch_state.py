@@ -1,6 +1,6 @@
 """What `mockkit.opensearch` cannot do with a fixed answer: `_bulk` items computed from the request, a small store
-(document versions, points in time, scrolls). All of it is off until a stub or a mock file asks for it. It is not a
-search engine: `_search` hits always come from stubs.
+(document versions, points in time, scrolls) and the APIs OpenSearch Serverless does not have. All of it is off until a
+stub or a mock file asks for it. It is not a search engine: `_search` hits always come from stubs.
 
 Behaviour follows the REST API pages (https://docs.opensearch.org/latest/api-reference/document-apis/bulk/,
 .../index-document/, .../update-document/, .../search-apis/point-in-time-api/) and, for messages those pages do not
@@ -10,8 +10,11 @@ RestSearchAction, ClearScrollResponse)."""
 from __future__ import annotations
 
 import copy
+import json
 import re
 from collections.abc import Callable, Iterator
+from functools import cache
+from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
@@ -19,22 +22,29 @@ from .opensearch import error, version_conflict, written
 from .spec import MockError
 
 BULK_OPS = ("index", "create", "update", "delete")
+COLLECTION_TYPES = ("search", "timeseries", "vectorsearch")
 NOT_KEPT = ("version", "version_type", "pipeline")  # parameters the store does not act on: it says so, not guesses
 UNITS = {"d": 86400.0, "h": 3600.0, "m": 60.0, "s": 1.0, "ms": 0.001, "micros": 1e-6, "nanos": 1e-9}
 Answer = tuple[int, dict]
 
 
 def check_opensearch(value: Any, src: str) -> dict[str, Any]:
-    """The `opensearch` settings of a mock file, Kit or HttpMock: {"store": {index: {id: source}} or None}."""
-    if not isinstance(value, dict) or set(value) - {"store"}:
-        raise MockError(f"{src}: `opensearch` is an object with `store`, got {value!r}")
-    docs = value.get("store", False)
+    """The `opensearch` settings of a mock file, Kit or HttpMock: {"serverless": collection type or None,
+    "store": {index: {id: source}} or None}."""
+    if not isinstance(value, dict) or set(value) - {"serverless", "store"}:
+        raise MockError(f"{src}: `opensearch` is an object with `serverless` and/or `store`, got {value!r}")
+    kind, docs = value.get("serverless", False), value.get("store", False)
+    if not isinstance(kind, bool) and kind not in COLLECTION_TYPES:
+        raise MockError(f"{src}: `opensearch.serverless` is true or one of {list(COLLECTION_TYPES)}, got {kind!r}")
     seeded = isinstance(docs, dict) and all(
         isinstance(by_id, dict) and all(isinstance(d, dict) for d in by_id.values()) for by_id in docs.values()
     )
     if not isinstance(docs, bool) and not seeded:
         raise MockError(f"{src}: `opensearch.store` is true or {{index: {{id: document}}}}, got {docs!r}")
-    return {"store": docs if seeded else ({} if docs else None)}
+    return {
+        "serverless": "search" if kind is True else kind or None,
+        "store": docs if seeded else ({} if docs else None),
+    }
 
 
 def check_bulk_errors(e: dict, src: str) -> None:
@@ -184,7 +194,7 @@ class Store:
         status = {"created": 201, "not_found": 404}.get(result, 200)
         return status, {**written(index, id, result, version + 1), "_seq_no": number}
 
-    def bulk(self, req: dict, errors: list[dict]) -> Answer | str | None:
+    def bulk(self, req: dict, errors: list[dict], serverless: str | None) -> Answer | str | None:
         """The answer to a `_bulk` request: one item per action, in order. None: the body is not one."""
         actions = bulk_actions(req)
         if actions is None:
@@ -201,6 +211,8 @@ class Store:
             if wanted is not None:
                 wanted["_hit"] = True
                 got = wanted.get("status", 400), {"error": {"reason": "mockkit: bulk_errors", **wanted["error"]}}
+            elif id is not None and op in ("index", "create") and serverless not in (None, "search"):
+                got = _no_custom_id()
             else:
                 got = self.write(op, index, id, line, meta)
             if isinstance(got, str):
@@ -272,11 +284,11 @@ class Store:
 
     # -- requests no stub answered
 
-    def answer(self, req: dict) -> Answer | str | None:
+    def answer(self, req: dict, serverless: str | None) -> Answer | str | None:
         """A request no stub answered; text says why the store does not either, None that it is not for the store."""
         path, method, query = _segments(req), req["method"], req["query"]
         if path[-1] == "_bulk" and method in ("POST", "PUT") and len(path) < 3:
-            return self.bulk(req, [])
+            return self.bulk(req, [], serverless)
         if path[-2:] == ["_search", "point_in_time"] and len(path) == 3 and method == "POST":
             if "keep_alive" not in query:
                 return _invalid("keep alive not specified")
@@ -311,3 +323,56 @@ class Store:
             return None
         op = {"_create": "create", "_update": "update"}.get(api, meta.get("op_type", "index"))
         return self.write(op, index, id, req["json"], meta)
+
+
+# --- OpenSearch Serverless ---------------------------------------------------------------------------------------
+
+
+@cache
+def _serverless() -> tuple[str, list[tuple[str, re.Pattern, bool]]]:
+    """(source, [(method, path, only for search collections)]) from data/opensearch-serverless.json."""
+    data = json.loads((Path(__file__).parent / "data" / "opensearch-serverless.json").read_text(encoding="utf-8"))
+    rows = []
+    for row in data["operations"] + data["added"]:
+        method, path = row["operation"].split(" ", 1)
+        rx = re.escape(path).replace(r"\{index\}", r"(?:_all|[^/_][^/]*)")  # an index name cannot start with _
+        rows.append((method, re.compile(re.sub(r"\\\{\w+\\\}", "[^/]+", rx)), bool(row.get("search_only"))))
+    return f"{data['source']}, read {data['read']}", rows
+
+
+def _no_custom_id() -> Answer:
+    # serverless-clients.html: a custom document ID outside search collections "will return an error"; the text is
+    # the one users report (https://github.com/opensearch-project/opensearch-py/issues/600)
+    reason = "Document ID is not supported in create/index operation request"
+    return 400, error("illegal_argument_exception", reason, 400)
+
+
+def _stored_script(value: Any) -> bool:
+    if isinstance(value, dict):
+        script = value.get("script")
+        named = isinstance(script, dict) and "id" in script and "source" not in script
+        return named or any(map(_stored_script, value.values()))
+    return isinstance(value, list) and any(map(_stored_script, value))
+
+
+def serverless_refusal(req: dict, collection: str) -> Answer | None:
+    """The error for a call that OpenSearch Serverless does not support, None when it does. The list is AWS's page of
+    supported operations; 404 is what users report for the others (opensearch-py issue 646), the body is mockkit's."""
+    source, rows = _serverless()
+    method, path = req["method"], "/" + req["_sig"]["path"].strip("/")
+    found = [only for m, rx, only in rows if m == method and rx.fullmatch(path)]
+    label = f"mockkit: OpenSearch Serverless does not support {method} {req['path']}"
+    if not found:
+        return 404, {"status": 404, "error": {"type": "not_supported", "reason": f"{label} ({source})"}}
+    if all(found) and collection != "search":
+        if "/_update/" in path:
+            reason = f"{label} in a {collection} collection ({source})"
+            return 400, error("illegal_argument_exception", reason, 400)
+        return _no_custom_id()
+    searches = path.endswith(("/_search", "/_msearch", "/_count")) or "/_explain/" in path
+    if (searches and _stored_script(req["json"] if req["json"] is not None else req["ndjson"])) or (
+        "/_update/" in path and isinstance(req["json"], dict) and "script" in req["json"]
+    ):
+        reason = "mockkit: OpenSearch Serverless runs inline scripts in searches and aggregations only"
+        return 400, error("illegal_argument_exception", f"{reason} ({source})", 400)
+    return None
