@@ -360,12 +360,13 @@ def _error_matches(e: BaseException, want: dict[str, str]) -> str | None:
     return None
 
 
-def run(c: Case, settle: float = 0.0, complete_answers: bool = False) -> None:
-    """Run one case: mocks on, call, compare. Raises CaseFailed (or MockError for a mock problem) when it fails."""
+def run(c: Case, settle: float = 0.0, complete_answers: bool = False, strict_age: bool | int = False) -> list[str]:
+    """Run one case: mocks on, call, compare. Raises CaseFailed (or MockError for a mock problem) when it fails;
+    returns the notes about its mock file."""
     from . import Kit
 
     files = [c.mocks] if c.mocks else []
-    kit = Kit(*files, base=c.file.parent, settle=settle, complete_answers=complete_answers)
+    kit = Kit(*files, base=c.file.parent, settle=settle, complete_answers=complete_answers, strict_age=strict_age)
     problem: str | None = None
     with _fake_aws_env(), _on_path(c.paths), kit:
         fn = _resolve(c.target)
@@ -380,6 +381,7 @@ def run(c: Case, settle: float = 0.0, complete_answers: bool = False) -> None:
         problem = _judge(c, result, raised)
     if problem:
         raise CaseFailed(f"{c.file.name}: case {c.name!r}\n  input: {_short(c.shown_input)}\n  {problem}")
+    return kit.notes()
 
 
 def _judge(c: Case, result: Any, raised: BaseException | None) -> str | None:

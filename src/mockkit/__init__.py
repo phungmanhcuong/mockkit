@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .age import doubts
 from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
 from .http import HttpMock
@@ -39,6 +40,7 @@ class Kit:
         require_sigv4: str | None = None,
         sigv4_credentials: tuple[str, str] | None = None,
         complete_answers: bool = False,
+        strict_age: bool | int = False,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -49,6 +51,8 @@ class Kit:
         self.base, self.record, self.strict = Path(base), record, strict
         self.aws_on = aws  # False: AWS calls are left to another tool (a simulator, moto, LocalStack)
         self.fill = fill  # --mockkit-fill: a missing mock file is fine, write_suggestions() creates it
+        self.strict_age = strict_age  # an old recording is an error; a number is the limit in days
+        self._age_notes: list[str] = []
         self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
         self._thread = 0  # id of the thread that entered the Kit (the test's thread)
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
@@ -81,7 +85,25 @@ class Kit:
             return {}
         doc = load(p) if not self.fill else self._load_skipping_todo(p)
         self.files.append(p)
+        self._check_age(doc, p)
         return self._add(doc, p.parent, p.name)
+
+    def _check_age(self, doc: dict, p: Path) -> None:
+        """A recording whose botocore is far from the installed one is noted, and refused with `strict_age`."""
+        if self.record or not doc.get("aws"):  # recording now: the old answers are replaced
+            return
+        name = f"{p.parent.name}/{p.name}"
+        if "recorded" not in doc:
+            if self.strict_age is not False:
+                self._age_notes.append(f"{name}: age unknown: no recording header (hand-written, or from before 0.11)")
+            return
+        days = None if isinstance(self.strict_age, bool) else self.strict_age
+        why = doubts(doc["recorded"], days)
+        if why:
+            text = f"{name}: {'; '.join(why)}. Record it again (--mockkit-record)"
+            if self.strict_age is not False:
+                raise MockError(f"{text}, or run without --mockkit-strict-age")
+            self._age_notes.append(text)
 
     @staticmethod
     def _load_skipping_todo(p: Path) -> dict:
@@ -860,7 +882,7 @@ class Kit:
     def notes(self) -> list[str]:
         """What looks wrong in the loaded files but is no error. The pytest plugin prints it at the end of the run: a
         Python warning would fail the test under `filterwarnings = error`."""
-        return list(self.aws.notes)
+        return self._age_notes + self.aws.notes
 
     def _end_checks(self) -> None:
         problems = self._thread_errors()

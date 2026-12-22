@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
@@ -14,6 +15,12 @@ from .spec import env_flag
 from .story import Story
 
 
+def _days(text: str) -> int:
+    if not text.isdigit():  # `--mockkit-strict-age tests/`: argparse would take the path for the number
+        raise argparse.ArgumentTypeError(f"write --mockkit-strict-age=DAYS, with a whole number; got {text!r}")
+    return int(text)
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.getgroup("mockkit").addoption(
         "--mockkit-fill",
@@ -24,6 +31,16 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--mockkit-record",
         action="store_true",
         help="send AWS calls to real AWS and write them into the test's mock file",
+    )
+    parser.getgroup("mockkit").addoption(
+        "--mockkit-strict-age",
+        nargs="?",
+        type=_days,
+        const=True,
+        default=False,
+        metavar="DAYS",
+        help="fail a test whose recording was made with a botocore far from the installed one (without this it is "
+        "a note at the end), or, with =DAYS, more than DAYS days ago",
     )
     parser.getgroup("mockkit").addoption(
         "--mockkit-stories",
@@ -309,6 +326,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         aws=aws,
         tls=tls,
         complete_answers=bool(request.config.getini("mockkit_complete_answers")),
+        strict_age=request.config.getoption("mockkit_strict_age"),
     )
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)
@@ -633,11 +651,13 @@ class CaseItem(pytest.Item):
     def runtest(self) -> None:
         from . import cases
 
-        cases.run(
+        notes = cases.run(
             self.case,
             settle=float(self.config.getini("mockkit_settle")),
             complete_answers=bool(self.config.getini("mockkit_complete_answers")),
+            strict_age=self.config.getoption("mockkit_strict_age"),
         )
+        self.user_properties += [(_NOTE, n) for n in notes]
 
     def reportinfo(self) -> tuple[Path, int, str]:
         return self.path, 0, f"case: {self.case.name}"

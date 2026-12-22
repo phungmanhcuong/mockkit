@@ -166,6 +166,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_offline` | `true`: fake AWS keys and a fake account id, no AWS profile or other credential source, and any AWS call to a host that is not local is refused, from before the root `conftest.py` is imported. Off with `--mockkit-record` |
 | `--mockkit-fill` | At the end of each test, write a stub to start from for every call no stub answered into the test's first mock file (created if missing). Stubs already there are never changed; see [setup](setup.md) |
 | `--mockkit-record` | Send AWS calls to real AWS and write them into the test's file; refused when `CI` is set unless `MOCKKIT_ALLOW_RECORD=1` |
+| `--mockkit-strict-age[=DAYS]` | A recording made with a botocore far from the installed one fails its test (without the option it is a note at the end of the run); with `=DAYS`, also one older than that ([recording](recording.md#old-recordings)) |
 
 ## Python API
 
@@ -173,7 +174,7 @@ fails with the first difference for each candidate stub.
 |---|---|
 | `AwsMock(entries, record=False)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
-| `Kit(*files, base=".", record=False, strict=True, settle=1.0, complete_answers=False)` | Both, from files; `verify()` with no arguments runs the teardown checks |
+| `Kit(*files, base=".", record=False, strict=True, settle=1.0, complete_answers=False, strict_age=False)` | Both, from files; `verify()` with no arguments runs the teardown checks |
 | `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order |
 | `kit.verify(target, *, stub=None, times=None, at_least=None, at_most=None, match=None, plain=False, timeout=None, after=None)` | How often a call happened; no count = exactly once; returns the calls ([Mockito](mockito.md#verify-how-often)) |
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
@@ -199,6 +200,7 @@ holds `$todo` does not load. A failed test shows the stub for an HTTP call nothi
 | `mockkit check FILE [--spec SPEC]` | AWS stubs against botocore models, with a note for an error code the operation does not declare; HTTP stubs against the contract |
 | `mockkit openapi SPEC -o FILE [--seed N]` | One HTTP stub per operation: the spec's example, else seeded values |
 | `mockkit fake SCHEMA [--pointer P] --count N --cache FILE [--hint H] [--model M] [--refresh]` | Records from OpenAI, cached ([fake data](fake-data.md)) |
+| `mockkit doctor [PATH]` | The recordings under PATH by age, and which to record again |
 | `mockkit schema` | Print the JSON Schema of mock files |
 
 ## Editor help
