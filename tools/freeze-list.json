@@ -46,6 +46,7 @@
   "tests/conftest.py",
   "examples/conftest.py",
   "examples/auto/pytest.ini",
+  "examples/events/conftest.py",
   "examples/flows/conftest.py",
   "examples/howto/conftest.py",
   "examples/mockito/conftest.py",
