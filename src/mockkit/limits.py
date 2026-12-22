@@ -156,7 +156,7 @@ def _targets(request: dict) -> Iterator[tuple[str, str, dict]]:
     for _, action in _nodes(request, ["TransactItems", "[]", "*"]):
         for kind in ("Key", "Item"):
             for _, attrs in _nodes(action, [kind]):
-                yield action.get("TableName", ""), kind, attrs
+                yield action["TableName"], kind, attrs
 
 
 def _same_items(request: dict) -> list[str]:
@@ -197,7 +197,7 @@ def _measured(row: dict, request: dict) -> Iterator[tuple[str, Any]]:
     elif rule == "empty":
         if unit == "item":
             empty = [kind for _, node in found for value in node.values() for kind in _empty_sets(value)]
-            yield "".join(empty[:1]), len(empty)
+            yield empty[0] if empty else "", len(empty)
         else:
             yield "", sum(node == [] for _, node in found)
     else:  # range
@@ -221,15 +221,14 @@ def check(
             elif got is not None:
                 over = _outside(row, got)
             else:
-                over = False
+                continue
             if over:
-                err, says = row["error"], row.get("says", row["path"])
+                err, says = row["error"], row.get("says", row["path"]).replace("{max}", str(row["max"]))
                 return {
                     "code": err["code"],
                     "status": err["status"],
-                    "message": _text(err["message"], key, got, row),
-                    "hint": f"mockkit limit: {_text(says, key, got, row)}; this request has {got} "
-                    f"({row['source']}); {SWITCH}",
+                    "message": _text(err["message"], key, got),
+                    "hint": f"mockkit limit: {says}; this request has {got} ({row['source']}); {SWITCH}",
                     "rule": row,
                 }
     return None
@@ -244,10 +243,8 @@ def _outside(row: dict, got: float) -> bool:
     return not row.get("min", float("-inf")) <= got <= row["max"]
 
 
-def _text(text: str, key: str, got: Any, row: dict) -> str:
-    for name, value in (("key", key), ("n", got), ("value", got), ("max", row["max"])):
-        text = text.replace("{" + name + "}", str(value))
-    return text
+def _text(text: str, key: str, got: Any) -> str:
+    return text.replace("{key}", key).replace("{n}", str(got)).replace("{value}", str(got))
 
 
 def _is_json_object(text: Any) -> bool:
@@ -267,9 +264,8 @@ def failed_entries(service: str, operation: str, request: dict) -> list[dict]:
             if got is None:
                 continue
             if not _is_json_object(got) if row["rule"] == "json" else _outside(row, got):
-                err = row["error"]
-                text = _text(err["message"], "", got, row)
-                out.append({"n": n, "Id": entry.get("Id", str(n)), "Code": err["code"], "Message": text})
+                code, text = row["error"]["code"], row["error"]["message"].replace("{value}", str(got))
+                out.append({"n": n, "Id": entry.get("Id", str(n)), "Code": code, "Message": text})
     return out
 
 

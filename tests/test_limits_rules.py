@@ -31,6 +31,8 @@ def test_the_same_item_twice_in_a_batch():
     assert write(t=[put(1), other]) is None  # neither names its key: only moto, with the table, can tell
     keys = {"RequestItems": {"t": {"Keys": [item(1), item(2), item(1)]}}}
     assert text("dynamodb", "BatchGetItem", keys) == DUPLICATE
+    one, same = {"pk": {"B": b"\xff"}, "sk": {"S": "x"}}, {"sk": {"S": "x"}, "pk": {"B": b"\xff"}}
+    assert text("dynamodb", "BatchGetItem", {"RequestItems": {"t": {"Keys": [one, same]}}}) == DUPLICATE
 
 
 def test_two_actions_on_one_item_in_a_transaction():
@@ -50,6 +52,7 @@ def test_two_actions_on_one_item_in_a_transaction():
 @pytest.mark.parametrize(
     "value, size",
     [
+        ({"S": ""}, 0),
         ({"S": "é"}, 2),
         ({"B": b"\xff\x00"}, 2),
         ({"BOOL": False}, 1),
@@ -60,6 +63,7 @@ def test_two_actions_on_one_item_in_a_transaction():
         ({"N": "-123.4"}, 3),
         ({"N": "1200"}, 2),  # zeros at the ends are not stored
         ({"N": "0.0012E5"}, 2),
+        ({"N": "123e45"}, 3),
         ({"SS": ["ab", "c"]}, 3),
         ({"NS": ["12", "3"]}, 4),
         ({"BS": [b"abc"]}, 3),
@@ -98,6 +102,10 @@ def test_an_update_counts_its_key_and_the_values_it_sets():
     assert update("SET a = if_not_exists(a, :v)", v=big) is None  # maybe not stored: not counted
     assert update("SET a.b = :other", v=big) is None
     assert text("dynamodb", "UpdateItem", {"Key": item(3)}) is None
+    without_names = {"UpdateExpression": "SET a = :v", "ExpressionAttributeValues": {":v": big}}
+    assert text("dynamodb", "UpdateItem", {"Key": item(3), **without_names}) == too_big
+    assert text("dynamodb", "UpdateItem", without_names) is None  # 5 bytes less
+    assert text("dynamodb", "UpdateItem", {"UpdateExpression": "SET a = :v"}) is None
 
 
 def test_an_empty_set_is_found_at_any_depth_and_an_empty_list_or_map_is_fine():
@@ -108,6 +116,7 @@ def test_an_empty_set_is_found_at_any_depth_and_an_empty_list_or_map_is_fine():
     assert put_item({"SS": []}) == message % "string"
     assert put_item({"L": [{"S": ""}, {"M": {"k": {"NS": []}}}]}) == message % "number"
     assert put_item({"M": {"k": {"BS": []}}}) == message % "binary"
+    assert put_item({"L": [{"SS": []}, {"NS": []}]}) == message % "string"
     for fine in ({"L": []}, {"M": {}}, {"S": ""}, {"SS": ["a"]}, {"NULL": True}):
         assert put_item(fine) is None
 
@@ -116,7 +125,8 @@ def test_a_fifo_queue_takes_no_delay_per_message():
     def send(queue, delay):
         return text("sqs", "SendMessage", {"QueueUrl": queue, "MessageBody": "x", "DelaySeconds": delay})
 
-    assert send("https://sqs/1/q", 5) is None and send("https://sqs/1/q.fifo", 0) is None
+    assert send("https://sqs/1/q", 5) is None and send("https://sqs/1/qfifo", 5) is None
+    assert send("https://sqs/1/q.fifo", 0) is None
     assert send("https://sqs/1/q.fifo", 5) == (
         "Value 5 for parameter DelaySeconds is invalid. Reason: The request include parameter that is not valid for "
         "this queue type."
@@ -145,6 +155,8 @@ def test_message_attributes_count_with_name_type_and_value():
         }
         assert text(service, operation, at) is None
         assert text(service, operation, {**at, field: at[field] + "x"})
+        empty = {"a": {"DataType": "String", "StringValue": ""}}  # 7 bytes
+        assert text(service, operation, {field: "x" * (most - 7), "MessageAttributes": empty}) is None
 
 
 def test_a_lambda_payload_has_the_limit_of_its_invocation_type():
@@ -164,6 +176,8 @@ def test_part_numbers_start_at_one():
         text("s3", "UploadPart", {"PartNumber": 0}) == "Part number must be an integer between 1 and 10000, inclusive"
     )
     assert text("s3", "UploadPart", {"PartNumber": 1}) is None
+    parts = {"MultipartUpload": {"Parts": [{"PartNumber": "no number"}, {"PartNumber": 10001}]}}
+    assert text("s3", "CompleteMultipartUpload", parts)
 
 
 # --- the parts around the rules: the switch, the hint, a resource's own limit, entries, caps --------------------------
@@ -222,13 +236,13 @@ def test_the_size_of_events_counts_what_the_guide_counts():
 
 
 def test_the_entries_that_fail_alone_and_how_the_answer_says_so():
-    entries = [{"Id": f"e{i}", "DelaySeconds": d} for i, d in enumerate((0, -1, 900, 901))] + [{"Id": "none"}]
+    entries = [{"Id": "none"}] + [{"Id": f"e{i}", "DelaySeconds": d} for i, d in enumerate((0, -1, 900, 901))]
     failed = limits.failed_entries("sqs", "SendMessageBatch", {"Entries": entries})
     text = "Value {} for parameter DelaySeconds is invalid. Reason: DelaySeconds must be >= 0 and <= 900."
     late = {"Code": "InvalidParameterValue"}
     assert failed == [
-        {"n": 1, "Id": "e1", **late, "Message": text.format(-1)},
-        {"n": 3, "Id": "e3", **late, "Message": text.format(901)},
+        {"n": 2, "Id": "e1", **late, "Message": text.format(-1)},
+        {"n": 4, "Id": "e3", **late, "Message": text.format(901)},
     ]
     before = {"Id": "e9", "Code": "Other"}
     answer = {"Successful": [{"Id": "e0"}, {"Id": "e1"}], "Failed": [before, {"Id": "e3", "Code": "from the stub"}]}
@@ -274,3 +288,23 @@ def test_the_numbers_aws_lowers():
 def test_every_row_is_in_one_group():
     groups = [r for effect in ("refuse", "entry", "cap") for rows in limits.rows(effect).values() for r in rows]
     assert len(groups) == len(limits.table()) and limits.rows() == limits.rows("refuse")
+
+
+@pytest.mark.parametrize(
+    "service, operation, rule, request_, measured",
+    [
+        ("dynamodb", "BatchWriteItem", "sum_count", {"RequestItems": {"a": [1, 2], "b": [3]}}, ("", 3)),
+        ("dynamodb", "UpdateItem", "bytes", {"Key": item(3)}, ("", 5)),
+        ("dynamodb", "PutItem", "empty", {"Item": item(3)}, ("", 0)),
+        ("events", "PutEvents", "sum_bytes", {"Entries": [{"Source": "abc"}]}, ("", 3)),
+        ("sqs", "DeleteMessageBatch", "empty", {"Entries": [1]}, ("", 0)),
+        ("sqs", "DeleteMessageBatch", "copies", {"Entries": [{"Id": "a"}, {"Id": "b"}, {"Id": "b"}]}, ("b", 2)),
+    ],
+)
+def test_a_rule_about_the_whole_request_counts_once_and_names_no_table(service, operation, rule, request_, measured):
+    row = next(r for r in limits.rows()[(service, operation)] if r["rule"] == rule)
+    assert list(limits._measured(row, request_)) == [measured]
+
+
+def test_a_path_through_a_list_keeps_the_name_of_the_table():
+    assert list(limits._nodes({"a": {"t": [1, 2]}}, ["a", "*", "[]"])) == [("t", 1), ("t", 2)]
