@@ -192,8 +192,8 @@ class Weather:
         context["mockkit_weather"] = call
         call.throttled = self._applies("throttle", target) and self._strikes("throttle", target)
         if self._applies("partial_batch", target):
-            places = _places(target, sent)
-            if len(places) > 1 and self._strikes("partial_batch", target):  # one entry alone is no part of a batch
+            places = _may_be_held(target, sent)
+            if places and self._strikes("partial_batch", target):
                 call.held = self._random("entry", target).choice(places)
                 if on_moto:  # it really does not happen
                     params.update({k: v for k, v in _without(target, params, [call.held]).items() if k in _BATCH_KEYS})
@@ -531,6 +531,18 @@ def _places(target: str, request: dict) -> list[tuple[str, int]]:
     return [(group, i) for group, part in _groups(request).items() for i in range(len(_list(part)))]
 
 
+def _may_be_held(target: str, request: dict) -> list[tuple[str, int]]:
+    """One entry alone is no part of a batch, and of each table a BatchGetItem reads something. A FIFO batch stays
+    whole: code that sends the rest again could not keep the order."""
+    if str(request.get("QueueUrl") or request.get("TopicArn")).endswith(".fifo"):
+        return []
+    places = _places(target, request)
+    if target == "dynamodb.BatchGetItem":
+        size = Counter(group for group, _ in places)
+        places = [(group, i) for group, i in places if size[group] > 1]
+    return places if len(places) > 1 else []
+
+
 def _entry(target: str, request: dict, place: tuple[str, int]) -> Any:
     return _list(_groups(request)[place[0]])[place[1]]
 
@@ -654,8 +666,8 @@ def _fail(call: _Call, parsed: dict, entry: Any, stubbed: bool) -> tuple[Any] | 
 
 def _pay(target: str, parsed: dict, group: str, n: int, entry: Any, answer: Any) -> None:
     """Put the answer of an entry that was held back into the answer of the call that sent it again."""
-    if target == "dynamodb.BatchGetItem" and answer is not None:
-        parsed.setdefault("Responses", {}).setdefault(group, []).append(answer)
+    if target == "dynamodb.BatchGetItem":
+        parsed.setdefault("Responses", {}).setdefault(group, []).extend([] if answer is None else [answer])
     elif target == "events.PutEvents":
         parsed.setdefault("Entries", []).insert(n, answer)
     elif target in ("sqs.SendMessageBatch", "sns.PublishBatch"):

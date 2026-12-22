@@ -466,6 +466,35 @@ def test_a_batch_of_one_has_no_part():
         assert items.scan()["Count"] == 1 and not k.weather.applied
 
 
+def test_a_fifo_batch_is_done_in_full():
+    """Code that sends the rest again could not keep the order of the group."""
+    done = [{"Id": i, "MessageId": f"m-{i}", "MD5OfMessageBody": "x"} for i in "ab"]
+    with kit("partial_batch") as k:
+        k.load_doc({"aws": [{"service": "sqs", "operation": "SendMessageBatch", "response": {"Successful": done}}]})
+        entries = [{"Id": i, "MessageBody": i, "MessageGroupId": "g"} for i in "ab"]
+        answer = shop._client("sqs").send_message_batch(QueueUrl=shop.URL + "q.fifo", Entries=entries)
+        assert len(answer["Successful"]) == 2 and not k.weather.applied
+
+
+def test_each_table_and_a_missing_item_have_their_place_in_what_is_read():
+    client = shop._client("dynamodb")
+    ask = {"t1": {"Keys": [{"pk": {"S": i}} for i in "abc"]}, "t2": {"Keys": [{"pk": {"S": "x"}}]}}
+    found = {"t1": [{"pk": {"S": "a"}}], "t2": [{"pk": {"S": "x"}}]}
+    for moto, seed in itertools.product(((), MOTO), range(6)):
+        with kit("partial_batch", moto=moto, seed=seed) as k:
+            if moto:
+                for name, items in found.items():
+                    table(name, *({"pk": i["pk"]["S"]} for i in items))
+            else:
+                stub = {"service": "dynamodb", "operation": "BatchGetItem", "times": 1}
+                k.load_doc({"aws": [{**stub, "response": {"Responses": found}}]})
+            first = client.batch_get_item(RequestItems=ask)
+            assert first["Responses"]["t2"] == found["t2"] and list(first["UnprocessedKeys"]) == ["t1"]
+            rest = client.batch_get_item(RequestItems=first["UnprocessedKeys"])
+            assert first["Responses"]["t1"] + rest["Responses"]["t1"] == found["t1"]
+            assert not rest["UnprocessedKeys"]
+
+
 def test_what_moto_did_not_do_really_is_not_done():
     with kit("partial_batch", moto=MOTO):
         items = table("items")
