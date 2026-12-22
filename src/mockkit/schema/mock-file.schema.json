@@ -623,10 +623,11 @@
         },
         "open_transactions": {
           "enum": [
+            "note",
             "fail",
             "ignore"
           ],
-          "description": "What a missing commit does: fail (the default) fails the test, ignore lets it through"
+          "description": "A missing commit: note (the default) lists it at the end of the run, fail fails the test, ignore says nothing"
         }
       }
     },

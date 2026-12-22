@@ -446,8 +446,9 @@ SAVES = [save_pymysql, save_connector, save_aiomysql]
 
 
 def order_kit(**server) -> Kit:
+    server = {"open_transactions": "fail", **server}
     kit = Kit(aws=False)
-    kit.load_doc({"mysql": STUBS, **({"mysql_server": server} if server else {})})
+    kit.load_doc({"mysql": STUBS, "mysql_server": server})
     return kit
 
 
@@ -487,7 +488,7 @@ def test_a_connection_given_back_to_a_connector_pool_without_commit_fails():
 def test_an_error_that_ends_the_transaction_is_no_missing_commit():
     dup = {"sql": "INSERT INTO log VALUES (1)", "error": {"code": 1062, "message": "Duplicate entry '1'"}}
     kit = Kit(aws=False)
-    kit.load_doc({"mysql": [INSERT, dup]})
+    kit.load_doc({"mysql": [INSERT, dup], "mysql_server": {"open_transactions": "fail"}})
     with kit:
         with pytest.raises(pymysql.err.IntegrityError):
             with connect(kit.mysql) as conn, conn.cursor() as cur:  # closes without commit when it raises

@@ -210,8 +210,8 @@ def test_a_secret_is_answered_by_stage_and_version_id():
 
 def test_a_secret_with_no_pending_version_has_none_to_give():
     sm = boto3.client("secretsmanager", region_name="us-east-1")
-    with AwsMock([rds.secret_stub("prod/orders", secret("now"))]):
-        for stage in ("AWSPENDING", "AWSPREVIOUS"):
+    with AwsMock([rds.secret_stub("prod/orders", secret("now"), previous=secret("old"))]):
+        for stage in ("AWSPENDING", "OTHER"):
             with pytest.raises(sm.exceptions.ResourceNotFoundException, match=stage):
                 sm.get_secret_value(SecretId="prod/orders", VersionStage=stage)
 

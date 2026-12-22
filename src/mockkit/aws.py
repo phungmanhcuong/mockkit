@@ -1434,7 +1434,9 @@ class AwsMock:
 
     def _build(self, e: dict, model: OperationModel, params: dict, is_async: bool = False) -> tuple:
         plain = bool(e.get("plain"))
-        if "_choose" in e:  # the answer depends on the request: {"response": ...} or {"error": ...}
+        if (
+            "_choose" in e and "error" not in e
+        ):  # the answer depends on the request: {"response": ...} or {"error": ...}
             e = {**{k: v for k, v in e.items() if k not in ("response", "error")}, **e["_choose"](e, params)}
         if "error" in e:
             err = e["error"]
