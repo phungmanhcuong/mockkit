@@ -32,7 +32,8 @@ def test_codeowners_is_equal_to_the_freeze_list_and_every_line_has_the_owner():
     lines = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8").splitlines()
     rows = [line.split() for line in lines if line.strip() and not line.startswith("#")]
     assert all(r[1:] == [OWNER] for r in rows), "one owner on every line; a later line without one removes the owner"
-    assert [r[0] for r in rows] == SPEC["frozen"] + SPEC["owner_review"] + SPEC["settings_files"]
+    assert [r[0] for r in rows] == [SPEC["everything"], *SPEC["frozen"], *SPEC["owner_review"], *SPEC["settings_files"]]
+    assert rows[0][0] == "*", "first, so that every file of src/ has the owner; a later line may only add"
 
 
 def test_every_listed_path_exists_so_a_renamed_folder_does_not_leave_the_list():
@@ -102,6 +103,18 @@ def test_not_frozen(path):
         "src/_pytest/__init__.py",
         ".venv/lib/python3.13/site-packages/pytest/__init__.py",
         "docs/helper.py",
+        "src/evil-1.dist-info/entry_points.txt",
+        "tests/Evil.egg-info/entry_points.txt",
+        "src/mockkit/limits.pyi",
+        "src/mockkit/fast.so",
+        "src/mockkit/__pycache__/limits.cpython-313.pyc",
+        "src/mockkit/node_modules/x.py",
+        "src/mockkit/site-packages/x.py",
+        "src/mockkit/dist/x.py",
+        "src/mockkit/venv/x.py",
+        "src/mockkit/.hidden/x.py",
+        "src/mockkit/.gitattributes",
+        ".gitmodules",
     ],
 )
 def test_a_file_that_changes_the_checks_is_stray(path):
@@ -113,6 +126,35 @@ def test_a_file_that_changes_the_checks_is_stray(path):
 )
 def test_an_ordinary_file_is_not_stray(path):
     assert dod_paths.stray(path, SPEC) is None
+
+
+@pytest.mark.parametrize(
+    "path", ["iniconfig", ".venv/bin/python", ".python-version", "src/iniconfig", "src/x/y.txt", "Makefile", "build/x"]
+)
+def test_a_name_in_the_root_or_in_src_that_is_not_listed_is_refused_in_a_checkout(path):
+    """A link can have any name, and GitHub's list of changed files does not say that a file is one."""
+    assert dod_paths.unlisted(path, SPEC) and not dod_paths.stray(path, SPEC)
+
+
+def test_every_committed_file_has_a_listed_name():
+    tops = {p.name for p in ROOT.iterdir()} & set(SPEC["root_names"])
+    assert tops == set(SPEC["root_names"]), "a name that is gone leaves the list too"
+    for path in dod_paths.tree_files(ROOT / "src"):
+        assert dod_paths.unlisted(f"src/{path}", SPEC) is None
+
+
+def test_a_symbolic_link_is_refused_wherever_it_is(tmp_path):
+    """The review's s1: `iniconfig` in the root -> src/mockkit/shim; pytest imports it before any test."""
+    (tmp_path / "src/mockkit/shim").mkdir(parents=True)
+    (tmp_path / "src/mockkit/shim/__init__.py").write_text("")
+    assert dod_paths.strays(tmp_path, SPEC, everything=True) == []
+    (tmp_path / "iniconfig").symlink_to("src/mockkit/shim")
+    (tmp_path / "src/mockkit/other").symlink_to("shim")
+    (tmp_path / "src/mockkit/data.json").symlink_to("/etc/hostname")
+    for everything in (False, True):
+        found = dod_paths.strays(tmp_path, SPEC, everything)
+        assert [f.split(": ")[0] for f in found] == ["iniconfig", "src/mockkit/data.json", "src/mockkit/other"]
+        assert all("a symbolic link" in f for f in found)
 
 
 def test_this_repository_has_no_stray_file():
@@ -137,17 +179,40 @@ def test_a_stray_file_fails_the_command_line_and_a_local_venv_does_not(tmp_path,
 
 
 def test_ci_runs_every_check_of_the_freeze_list_with_its_settings_file_named():
-    steps = workflow("tests.yml")["jobs"]["test"]["steps"]
-    commands = " ".join(" ".join(s.get("run", "") for s in steps).split()).replace(
-        '"$RUNNER_TEMP/junit.xml"', "{junit}"
-    )
+    jobs = workflow("tests.yml")["jobs"]
+    steps = {name: job["steps"] for name, job in jobs.items()}
+    every = " ".join(s.get("run", "") for job in steps.values() for s in job)
+    commands = " ".join(every.split()).replace('"$RUNNER_TEMP/junit.xml"', "{junit}")
     for check in SPEC["checks"]:
         words = " ".join(check[1:] if check[0] == "-m" else check)
         assert words in commands, f"tests.yml does not run: {words}"
-    names = [s.get("run", s.get("uses", "")) for s in steps]
-    stray, install = (next(i for i, n in enumerate(names) if w in n) for w in ("dod_paths.py --all", "uv sync"))
-    assert stray < install, "a stray file is looked for before any code of the tree or a committed .venv runs"
-    assert not any("continue-on-error" in s or "if" in s for s in steps)
+    for name, job in steps.items():
+        runs = [s.get("run", s.get("uses", "")) for s in job]
+        stray, install = (next(i for i, r in enumerate(runs) if w in r) for w in ("dod_paths.py --all", "uv sync"))
+        assert stray < install, f"{name}: links and strays are looked for before any code of the tree runs"
+        assert not any("continue-on-error" in s or "if" in s for s in job)
+
+
+def test_the_proof_runs_on_a_machine_that_the_code_under_test_did_not_touch():
+    flow = workflow("tests.yml")
+    assert flow["permissions"] == {"contents": "read"}
+    test, proof = flow["jobs"]["test"], flow["jobs"]["proof"]
+    assert proof["needs"] == "test" and proof["if"] == "always()"
+    assert proof["strategy"] == test["strategy"]
+    text = {name: "\n".join(s.get("run", "") for s in job["steps"]) for name, job in flow["jobs"].items()}
+    assert "run_proof.py" not in text["test"] and "coverage run" not in text["proof"]
+    runs = [s.get("run", "") for s in proof["steps"]]
+    canary, junit = (next(i for i, r in enumerate(runs) if f"run_proof.py {w}" in r) for w in ("canary", "junit"))
+    assert junit < canary == len(runs) - 1, "the canary runs product code, so nothing may come after it"
+
+
+def test_a_green_check_from_a_pull_request_into_another_branch_does_not_exist():
+    """Checks belong to the head commit: a second pull request with the same head into a branch with weak tests would
+    report `test (3.13)` for the first one too."""
+    for name in ("tests.yml", "sonar.yml", "dod-guard.yml"):
+        events = workflow(name)[True]
+        for event in ("pull_request", "pull_request_target"):
+            assert event not in events or events[event]["branches"] == ["main"], f"{name}: {event}"
 
 
 def test_the_settings_of_the_checks_are_not_weaker_than_agreed():
@@ -188,7 +253,7 @@ def test_the_guard_runs_the_merged_version_and_nothing_of_the_pull_request():
     assert checkout["with"] == {"ref": "${{ github.event.repository.default_branch }}", "persist-credentials": False}
     assert guard["run"] == "python3 -I tools/dod_guard.py"
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
-    assert "secrets." not in code and "head" not in code
+    assert "secrets." not in code and "pull_request.head" not in code
 
 
 def test_the_actions_policy_allows_the_guard_only():
@@ -210,7 +275,7 @@ def test_the_ruleset_requires_the_jobs_that_exist():
     checks = rules["required_status_checks"]
     assert checks["strict_required_status_checks_policy"] is True
     versions = workflow("tests.yml")["jobs"]["test"]["strategy"]["matrix"]["python-version"]
-    want = {f"test ({v})" for v in versions} | set(workflow("dod-guard.yml")["jobs"])
+    want = {f"{job} ({v})" for v in versions for job in ("test", "proof")} | set(workflow("dod-guard.yml")["jobs"])
     assert {c["context"] for c in checks["required_status_checks"]} == want
     assert {c["integration_id"] for c in checks["required_status_checks"]} == {15368}, "GitHub Actions, no other app"
 
@@ -224,3 +289,20 @@ def test_the_page_names_every_frozen_path_and_the_label():
     for pattern in SPEC["frozen"] + SPEC["owner_review"] + SPEC["settings_files"]:
         assert f"`{pattern}`" in page, pattern
     assert dod_guard.LABEL in page and re.search(r"exit code", page, re.I)
+
+
+def test_the_owner_can_merge_after_each_step_of_the_page():
+    """The ruleset takes the owner's bypass away and nobody approves his own pull request: it comes last."""
+    page = (ROOT / "docs/definition-of-done.md").read_text(encoding="utf-8")
+    steps = page[page.index("## The owner's steps, once") :]
+    order = [
+        steps.index(f"| {i} | {what}")
+        for i, what in enumerate(("Give the agent", "Let the guard", "Make the label"), 1)
+    ]
+    order.append(steps.index("ruleset-main.json"))
+    assert order == sorted(order) and "Nobody can approve" in steps and "enforcement=disabled" in steps
+
+
+def test_the_page_says_what_no_tool_catches():
+    page = (ROOT / "docs/definition-of-done.md").read_text(encoding="utf-8")
+    assert "## What no tool here stops" in page

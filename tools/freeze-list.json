@@ -1,5 +1,6 @@
 {
  "about": "The definition of done, in one place: tools/dod_guard.py (pull requests), tools/dodlock.py (local agent runs) and tests/test_dod_freeze_list.py (CODEOWNERS is equal to it) read this file. Patterns are CODEOWNERS patterns. Page: docs/definition-of-done.md",
+ "everything": "*",
  "frozen": [
   "/tests/",
   "/examples/",
@@ -39,7 +40,9 @@
   "pyproject.toml",
   "sitecustomize.py",
   "usercustomize.py",
-  "*.pth"
+  "*.pth",
+  ".gitattributes",
+  ".gitmodules"
  ],
  "settings_files_allowed": [
   "pyproject.toml",
@@ -55,12 +58,35 @@
   "examples/stories/conftest.py"
  ],
  "code_folders": ["conformance", "examples", "fidelity", "src/mockkit", "tests", "tools"],
+ "root_names": [
+  ".github",
+  ".gitignore",
+  "CHANGELOG.md",
+  "CONTRIBUTING.md",
+  "LICENSE",
+  "NOTICE",
+  "README.md",
+  "SECURITY.md",
+  "conformance",
+  "docs",
+  "examples",
+  "fidelity",
+  "pyproject.toml",
+  "sonar-project.properties",
+  "src",
+  "tests",
+  "tools",
+  "uv.lock"
+ ],
+ "src_names": ["mockkit"],
+ "environment": ["sync", "--all-extras", "--locked"],
  "checks": [
   ["-m", "ruff", "check", "--config", "pyproject.toml", "."],
   ["-m", "ruff", "format", "--check", "--config", "pyproject.toml", "."],
   ["-m", "mypy", "--config-file", "pyproject.toml", "src"],
   ["-m", "coverage", "run", "--rcfile=pyproject.toml", "-m", "pytest", "-q", "-c", "pyproject.toml", "--junitxml={junit}", "-o", "junit_family=xunit1"],
   ["-m", "coverage", "report", "--rcfile=pyproject.toml"],
+  ["-I", "tools/dod_marks.py"],
   ["-I", "tools/run_proof.py", "junit", "{junit}"],
   ["-I", "tools/run_proof.py", "canary"]
  ]

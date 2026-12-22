@@ -44,6 +44,7 @@ def make(root: Path) -> Path:
     shutil.copytree(ROOT / "tools", root / "tools", ignore=shutil.ignore_patterns("__pycache__"))
     spec = json.loads((ROOT / "tools/freeze-list.json").read_text(encoding="utf-8"))
     pytest = ["-m", "pytest", "-q", "-c", "pyproject.toml", "--junitxml={junit}", "-o", "junit_family=xunit1"]
+    spec["environment"] = None  # no uv.lock here: the Python that runs the tests has pytest
     spec["checks"] = [pytest, *[c for c in spec["checks"] if c[0] == "-I"]]
     (root / "tools/freeze-list.json").write_text(json.dumps(spec), encoding="utf-8")
     counts = json.loads((ROOT / "docs/data/test-counts.json").read_text(encoding="utf-8"))
