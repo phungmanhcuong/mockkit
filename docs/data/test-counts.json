@@ -46,7 +46,7 @@
   "tests/test_clock.py": 6,
   "tests/test_clock_frozen.py": 13,
   "tests/test_data_api.py": 26,
-  "tests/test_docs.py": 44,
+  "tests/test_docs.py": 45,
   "tests/test_dod_freeze_list.py": 65,
   "tests/test_dod_guard.py": 26,
   "tests/test_dod_marks.py": 2,
@@ -113,6 +113,10 @@
   "tests/test_value_checks.py": 4,
   "tests/test_verify.py": 59,
   "tests/test_verify_review.py": 82,
+  "tests/test_weather.py": 28,
+  "tests/test_weather_docs.py": 11,
+  "tests/test_weather_plugin.py": 12,
+  "tests/test_weather_rules.py": 79,
   "tests/test_wire_answers.py": 15
  }
 }
