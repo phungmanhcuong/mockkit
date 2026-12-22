@@ -67,6 +67,7 @@ show_missing = true
 [tool.ruff]
 line-length = 120
 target-version = "py310"
+respect-gitignore = false  # a line in .gitignore must not take a file out of the check; .venv is excluded by default
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
