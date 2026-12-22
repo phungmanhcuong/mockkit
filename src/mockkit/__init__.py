@@ -38,6 +38,7 @@ class Kit:
         limits: bool = True,
         require_sigv4: str | None = None,
         sigv4_credentials: tuple[str, str] | None = None,
+        complete_answers: bool = False,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -53,7 +54,7 @@ class Kit:
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
         self._gave_up = False  # a drain already timed out
         self.moto, self._moto = tuple(moto), None
-        self.aws = AwsMock(record=record, limits=limits)
+        self.aws = AwsMock(record=record, limits=limits, complete_answers=complete_answers)
         self.clock = self.aws.clock  # one clock: event times, S3 sequencers, SQS delays (see clock.py)
         self.aws.moto = self.moto
         self.http = HttpMock(tls=tls, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials)

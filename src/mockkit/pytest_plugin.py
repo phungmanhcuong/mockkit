@@ -56,6 +56,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=True,
     )
     parser.addini(
+        "mockkit_complete_answers",
+        "AWS stubs must hold every output member the botocore model calls required; `partial` in a stub lets it out",
+        type="bool",
+        default=False,
+    )
+    parser.addini(
         "mockkit_auto",
         "mocks on for every test, marker or not; a test with no mock file has no stubs, so any AWS call fails",
         type="bool",
@@ -302,6 +308,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         apply_env=False,  # through monkeypatch below
         aws=aws,
         tls=tls,
+        complete_answers=bool(request.config.getini("mockkit_complete_answers")),
     )
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)
@@ -616,7 +623,11 @@ class CaseItem(pytest.Item):
     def runtest(self) -> None:
         from . import cases
 
-        cases.run(self.case, settle=float(self.config.getini("mockkit_settle")))
+        cases.run(
+            self.case,
+            settle=float(self.config.getini("mockkit_settle")),
+            complete_answers=bool(self.config.getini("mockkit_complete_answers")),
+        )
 
     def reportinfo(self) -> tuple[Path, int, str]:
         return self.path, 0, f"case: {self.case.name}"

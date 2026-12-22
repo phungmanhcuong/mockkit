@@ -94,7 +94,11 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
                     out[k] = None
                     continue
                 elif isinstance(v, dict) and set(v) == {"$b64"}:
-                    data = base64.b64decode(v["$b64"], validate=True)
+                    decoded = _b64(v)
+                    if decoded is None:
+                        out[k] = v  # reported by the check that follows
+                        continue
+                    data = decoded
                 else:
                     data = v.encode() if isinstance(v, str) else json.dumps(v).encode()
                 out[k] = StreamingBody(io.BytesIO(data), len(data))
@@ -117,9 +121,20 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
             return base64.b64decode(value, validate=True)
         except ValueError:
             return value  # reported by the check that follows
+    if t == "blob" and isinstance(value, dict) and set(value) == {"$b64"}:
+        decoded = _b64(value)
+        return value if decoded is None else decoded
     if t == "blob" and isinstance(value, (dict, list)):  # JSON written inline, e.g. a Lambda Payload
         return json.dumps(value).encode()
     return value
+
+
+def _b64(value: dict) -> bytes | None:
+    """The bytes of {"$b64": "..."}, or None when the text is not base64."""
+    try:
+        return base64.b64decode(value["$b64"], validate=True)
+    except (ValueError, TypeError):
+        return None
 
 
 def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
@@ -395,10 +410,27 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
             return wrong("<class 'datetime.datetime'>, timestamp-string")
         return []
     if t == "blob":
-        if isinstance(value, str):  # to_wire could not decode it
+        if isinstance(value, str) or (isinstance(value, dict) and set(value) == {"$b64"}):  # not decoded by to_wire
             return [f"Invalid value for parameter {path}: write bytes as base64 text; {value!r} is not base64"]
         ok = isinstance(value, (bytes, bytearray)) or hasattr(value, "read")
         return [] if ok else wrong("base64 text, inline JSON")
+    return []
+
+
+def missing_members(value: Any, shape: Shape, path: str = "response") -> list[str]:
+    """Paths of the output members the botocore model calls required and an answer leaves out. Only for stubs that
+    ask for it (`complete`): a test needs only the fields its code reads."""
+    t = shape.type_name
+    if t == "structure" and isinstance(value, dict):
+        out = [f"{path}.{name}" for name in shape.required_members if name not in value]
+        members = shape.members
+        return out + [
+            x for k, v in value.items() if k in members for x in missing_members(v, members[k], f"{path}.{k}")
+        ]
+    if t == "list" and isinstance(value, list):
+        return [x for i, v in enumerate(value) for x in missing_members(v, shape.member, f"{path}[{i}]")]
+    if t == "map" and isinstance(value, dict):
+        return [x for k, v in value.items() for x in missing_members(v, shape.value, f"{path}.{k}")]
     return []
 
 
@@ -483,6 +515,7 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
     plain = bool(e.get("plain"))
     stream_name = _stream_member(model)
     stream = None
+    missing: list[str] = []
     if stream_name is not None and isinstance(body, dict) and stream_name in body:
         es = model.output_shape.members[stream_name]
         events = body[stream_name]
@@ -498,6 +531,7 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
             bad = [b for b in bad if not b.endswith(ENUM_HINT)]
         if bad:
             raise MockError(f"{e['_src']}: response does not fit the botocore shape of {where}:\n" + "\n".join(bad))
+        missing = [x for i, w in enumerate(wired) for x in missing_members(w, es, f"response.{stream_name}[{i}]")]
         stream = (AsyncStubEventStream if is_async else StubEventStream)(wired, es, model.name)
     streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
     parsed = to_wire(model.output_shape, body, plain, streaming)
@@ -511,6 +545,13 @@ def wire_response(e: dict, model: OperationModel, body: dict, is_async: bool = F
         parsed.setdefault(k, copy.deepcopy(v))
     if stream is not None:
         parsed[stream_name] = stream
+    if e.get("_complete"):
+        missing = missing_members(parsed, model.output_shape) + missing
+        if missing:
+            raise MockError(
+                f"{e['_src']}: the answer of {where} leaves out what the botocore model calls required: "
+                f'{", ".join(missing)}. Add them, or say that the answer is short on purpose: `"partial": true`'
+            )
     return parsed
 
 
@@ -548,7 +589,8 @@ def check_entry(e: dict) -> None:
                 f"{e['_src']}: error code {e['error'].get('code')!r} is not an error of {e['service']}; "
                 f"did you mean {close}?"
             )
-    elif "from_document" not in e and not refers(e.get("response")):  # `${name}`: checked when it is answered
+    elif "from_document" not in e and "_answer" not in e and not refers(e.get("response")):
+        # a function's answer, or one with `${name}`, is checked when it is given
         wire_response(e, model, copy.deepcopy(e.get("response", {})))
 
 
@@ -873,13 +915,20 @@ class AwsMock:
 
     max_calls = 1000
 
-    def __init__(self, entries: list[dict] | None = None, record: bool = False, limits: bool = True):
+    def __init__(
+        self,
+        entries: list[dict] | None = None,
+        record: bool = False,
+        limits: bool = True,
+        complete_answers: bool = False,
+    ):
         self.entries: list[dict] = []
         self.record = record
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
         self.clock = Clock()  # replaced by the Kit's own: event times and delays read it
         self.limits: bool = limits  # refuse requests over the documented AWS limits (mockkit.limits)
+        self.complete_answers = complete_answers  # required output members must be there; `partial` lets a stub out
         self.regions: set[str] = set()  # Regions the recorded calls went to, for the recording header
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
         self.memory = Memory()
@@ -898,7 +947,9 @@ class AwsMock:
             e = copy.deepcopy(e)
             if "_src" in e:
                 e["_used"] = 0
-            check_entry(prepare(e, "aws", f"inline#aws[{n + i}]"))
+            prepare(e, "aws", f"inline#aws[{n + i}]")
+            e["_complete"] = bool(e.get("complete", self.complete_answers and not e.get("partial")))
+            check_entry(e)
             if "match" in e:  # normalise once to the JSON form requests are compared in (plain -> typed too)
                 e["_match"] = self._normal(e, e["match"])
             self.memory.declare(e)
