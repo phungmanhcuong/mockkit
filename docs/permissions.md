@@ -26,6 +26,7 @@ here.
 <!-- file: examples/permissions/mocks/no_reports.json -->
 ```json
 {
+  "env": {"AWS_DEFAULT_REGION": "us-east-1"},
   "deny": [{"action": "s3:PutObject", "resource": "arn:aws:s3:::reports/*"}],
   "resources": {"tables": {"orders": []}, "buckets": {"reports": {}}}
 }
