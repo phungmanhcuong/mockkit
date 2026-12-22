@@ -31,6 +31,8 @@ jobs:
           aws-region: us-east-1
       - run: uv sync --all-extras --locked
       - name: Record the AWS snapshots
+        env:
+          CONFORMANCE_FUNCTION_ROLE_ARN: ${{ vars.CONFORMANCE_FUNCTION_ROLE_ARN }}
         run: uv run python -m conformance.record
       - name: Nothing may be left behind
         if: always()
@@ -42,7 +44,20 @@ jobs:
           branch: conformance/snapshots
           title: "Conformance: AWS snapshots changed"
           commit-message: "Conformance: record the AWS snapshots again"
-          body: "Snapshots recorded on AWS by the scheduled workflow. A changed snapshot means AWS changed or a case did: read the diff."
+          body: |
+            Snapshots recorded on AWS by ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            A changed `observed` means AWS changed or a case did: read the diff. The sha256 of each file is in the log of
+            that run, step "Record the AWS snapshots". The last step of the run compares mockkit with the new snapshots.
           add-paths: |
             conformance/snapshots/
+            conformance/waiting-for-aws.json
+            conformance/no-request-ids.json
             docs/conformance.md
+      # after the pull request is open, so that a difference does not lose the recording; the checks of a pull request
+      # opened with the workflow's own token wait for a person's approval, so compare here too
+      - name: Compare mockkit with the new snapshots
+        env:  # not the account's credentials: nothing in this step may reach AWS
+          AWS_ACCESS_KEY_ID: testing
+          AWS_SECRET_ACCESS_KEY: testing
+          AWS_SESSION_TOKEN: testing
+        run: uv run pytest -q -c pyproject.toml conformance
