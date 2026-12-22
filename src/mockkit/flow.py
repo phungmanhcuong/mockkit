@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -73,32 +74,53 @@ def check_seconds(name: str, value: float | None, most: int) -> None:
 class Waiting:
     """Messages on their way to a consumer: the visible ones in the order they are handed over, and the ones hidden
     until a clock time (a delay, a visibility timeout). A message of a FIFO group waits for every earlier one of its
-    group: the group's messages stay in the order they were sent."""
+    group: the group's messages stay in the order they were sent.
+
+    A producer may send from several threads, so every change is made under `lock`. Only work on the lists goes there:
+    a handler, moto or a listener called under it could wait for a thread that needs it."""
 
     def __init__(self) -> None:
+        self.lock = threading.RLock()
         self.visible: list[tuple[Message, Consumer]] = []
         self.hidden: list[tuple[Message, Consumer]] = []
 
     def add(self, m: Message, c: Consumer, now: float) -> None:
-        if m.visible_at > now:
-            self.hidden.append((m, c))
-            return
-        behind = [x for x in self.visible if _same_group(x, (m, c)) and x[0].group > m.group]
-        self.visible = [x for x in self.visible if x not in behind] + [(m, c)] + behind
+        with self.lock:
+            if m.visible_at > now:
+                self.hidden.append((m, c))
+                return
+            behind = [x for x in self.visible if _same_group(x, (m, c)) and x[0].group > m.group]
+            self.visible = [x for x in self.visible if x not in behind] + [(m, c)] + behind
+
+    def put_first(self, messages: list[Message], c: Consumer) -> None:
+        """These go before all others."""
+        with self.lock:
+            self.visible = [(m, c) for m in messages] + list(self.visible)
+
+    def swap(self, a: tuple[Message, Consumer], b: tuple[Message, Consumer]) -> None:
+        """Two waiting messages change places (nothing happens when one was taken meanwhile)."""
+        with self.lock:
+            order = list(self.visible)
+            if a in order and b in order:
+                i, j = order.index(a), order.index(b)
+                order[i], order[j] = b, a
+                self.visible = order
 
     def remove(self, m: Message, c: Consumer) -> bool:
         """The message leaves the queue to be handled; False when it was not there."""
-        before = len(self.visible) + len(self.hidden)
-        self.visible = [x for x in self.visible if x != (m, c)]
-        self.hidden = [x for x in self.hidden if x != (m, c)]
-        return len(self.visible) + len(self.hidden) < before
+        with self.lock:
+            before = len(self.visible) + len(self.hidden)
+            self.visible = [x for x in self.visible if x != (m, c)]
+            self.hidden = [x for x in self.hidden if x != (m, c)]
+            return len(self.visible) + len(self.hidden) < before
 
     def release(self, now: float) -> bool:
         """The clock moved: messages whose time has come are visible, the earliest first. True when there were any."""
-        due = sorted((x for x in self.hidden if x[0].visible_at <= now), key=lambda x: x[0].visible_at)
-        self.hidden = [x for x in self.hidden if x not in due]
-        for m, c in due:
-            self.add(m, c, now)
+        with self.lock:
+            due = sorted((x for x in self.hidden if x[0].visible_at <= now), key=lambda x: x[0].visible_at)
+            self.hidden = [x for x in self.hidden if x not in due]
+            for m, c in due:
+                self.add(m, c, now)
         return bool(due)
 
     def blocked(self, m: Message, c: Consumer) -> bool:
@@ -110,13 +132,26 @@ class Waiting:
 
     def next(self, only: Consumer | None = None) -> tuple[Message, Consumer] | None:
         """The first message that can be handed over now (to this consumer)."""
-        return next((x for x in self.visible if (only is None or x[1] is only) and not self.blocked(*x)), None)
+        with self.lock:
+            return next((x for x in self.visible if (only is None or x[1] is only) and not self.blocked(*x)), None)
 
     def take(self, c: Consumer, most: int) -> list[Message]:
-        """A batch: up to `most` messages for this consumer leave the queue."""
-        batch = [m for m, mc in self.visible if mc is c and not self.blocked(m, mc)][:most]
-        self.visible = [x for x in self.visible if x[0] not in batch]
+        """A batch: up to `most` messages for this consumer leave the queue; a FIFO group is blocked from here on.
+        Empty when another thread was first."""
+        with self.lock:
+            batch = [m for m, mc in self.visible if mc is c and not self.blocked(m, mc)][:most]
+            self.visible = [x for x in self.visible if x[0] not in batch]
+            self.start([m for m in batch if m.fifo_group is not None], c)
         return batch
+
+    def start(self, batch: list[Message], c: Consumer) -> None:
+        """The handler has these messages now."""
+        with self.lock:
+            c.in_flight = c.in_flight + [m for m in batch if m not in c.in_flight]
+
+    def done(self, batch: list[Message], c: Consumer) -> None:
+        with self.lock:
+            c.in_flight = [m for m in c.in_flight if m not in batch]
 
 
 def _same_group(a: tuple[Message, Consumer], b: tuple[Message, Consumer]) -> bool:

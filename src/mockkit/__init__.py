@@ -318,7 +318,7 @@ class Kit:
             if self.moto:
                 from . import moto_backend
 
-                self._moto = moto_backend.start(self.moto)
+                self._moto = moto_backend.start(self.moto, self.clock)
             if self.aws_on:
                 self.aws.__enter__()
                 started = True
