@@ -6,6 +6,9 @@
       "killed": 129,
       "total": 130,
       "equivalent_survivors": ["x_check__mutmut_57: float(\"-INF\") is float(\"-inf\"); no test can tell"]
-    }
+    },
+    "src/mockkit/spec.py": { "state": "no score yet" },
+    "src/mockkit/events.py": { "state": "no score yet" },
+    "src/mockkit/cases.py": { "state": "no score yet" }
   }
 }

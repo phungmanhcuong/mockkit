@@ -115,3 +115,12 @@ def test_without_either_library_the_error_says_what_to_install(monkeypatch):
         monkeypatch.setitem(sys.modules, name, None)
     with pytest.raises(MockError, match="install time-machine or freezegun"), Kit(settle=0).clock.frozen():
         pass
+
+
+def test_the_signature_date_of_http_requests_counts_the_moved_time_once(library):
+    """`time.time()` is the clock inside `frozen()`; adding the clock to it again would make 16 minutes 32."""
+    kit = Kit(settle=0)
+    kit.clock.advance(minutes=16)
+    assert abs(kit.http.now() - (time.time() + 960)) < 5  # outside: the real time, moved on
+    with kit.clock.frozen():
+        assert kit.http.now() == kit.clock.timestamp() == 960

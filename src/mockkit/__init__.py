@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -66,7 +67,7 @@ class Kit:
             tls=tls, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials, opensearch=opensearch
         )
         self.http.clock = self.clock  # signature dates and search contexts follow it once the test moved it
-        self.mysql = MysqlMock(tls=tls)
+        self.mysql = MysqlMock(tls=tls, clock=self.clock)
         self._twins: list[tuple[dict, dict]] = []  # (mysql stub, its rds-data twin)
         self.mysql_wanted = False  # a file has `mysql` stubs or `mysql_server`: the server starts with the test
         self._tls_on = tls
@@ -215,8 +216,9 @@ class Kit:
             ]
 
     def _fill_aws_endpoints(self) -> None:
-        """`{mysql_host}` / `{mysql_port}` inside an AWS stub's response: the endpoint a DescribeDBInstances shows."""
-        values = {"{mysql_host}": self.mysql.host, "{mysql_port}": self.mysql.port}
+        """`{mysql_host}` / `{mysql_port}` (and `{mysql_reader_...}`) inside an AWS stub's response: the endpoint a
+        DescribeDBInstances shows."""
+        values = self.mysql.places()
 
         def fill(v: Any) -> Any:
             if isinstance(v, dict):
@@ -224,12 +226,17 @@ class Kit:
             if isinstance(v, list):
                 return [fill(x) for x in v]
             if isinstance(v, str) and v in values:
-                return values[v]  # the whole value: a port stays a number
+                return values[v]()  # the whole value: a port stays a number
+            for key in values if isinstance(v, str) and "{mysql_" in v else ():  # inside a secret's JSON text
+                port = key.endswith("_port}")
+                v = v.replace(f'"{key}"', str(values[key]()) if port else f'"{key}"')
+                v = v.replace(key, str(values[key]())) if key in v else v
             return v
 
         for e in self.aws.entries:
-            if "response" in e and _wants_mysql([e]):
-                e["response"] = fill(e["response"])
+            for part in ("response", "_versions"):
+                if part in e and _wants_mysql(e[part]):
+                    e[part] = fill(e[part])
 
     @property
     def tls(self) -> bool:
@@ -237,10 +244,8 @@ class Kit:
         return bool(self._tls_on)
 
     def _mysql_value(self, key: str) -> str:
-        """`{mysql_host}`, `{mysql_port}` or `{mysql_url}` of the test's MySQL server (started if it was not)."""
-        return {"{mysql_host}": lambda: self.mysql.host, "{mysql_port}": lambda: str(self.mysql.port)}.get(
-            key, lambda: self.mysql.url
-        )()
+        """The address behind a MySQL placeholder (the server is started if it was not)."""
+        return str(self.mysql.places()[key]())
 
     def _ca(self) -> str:
         """The CA file of a `tls=True` test (shared by the HTTP and MySQL servers)."""
@@ -316,7 +321,7 @@ class Kit:
     def environment(self, extra: dict[str, str] | None = None, part: str | None = None) -> dict[str, str]:
         """The environment variables of this test: `env` from the mock files, then `extra` (the marker's `env=`,
         which wins). `{url}` is the HTTP server, `{ca}` the CA file of a `tls=True` test, `{mysql_host}` /
-        `{mysql_port}` / `{mysql_url}` the MySQL server,
+        `{mysql_port}` / `{mysql_url}` the MySQL server (`{mysql_reader_host}` / ... its reader endpoint),
         `{queue.NAME}` a declared queue's URL, `{topic.NAME}` a topic's
         ARN; other braces are kept as they are. `part="before"` gives the values that need nothing from the
         start (set before the resources are made), `part="after"` the others."""
@@ -324,17 +329,14 @@ class Kit:
 
         out = {}
         for k, v in {**self.scene.env, **(extra or {})}.items():
-            late = (
-                any(k in v for k in ("{url}", "{ca}", "{mysql_host}", "{mysql_port}", "{mysql_url}"))
-                or PLACE.search(v) is not None
-            )
+            late = any(k in v for k in ("{url}", "{ca}", *self.mysql.places())) or PLACE.search(v) is not None
             if part is not None and late != (part == "after"):
                 continue
             if late:
                 v = self.scene.expand(k, v)
                 v = v.replace("{url}", self.url) if "{url}" in v else v
                 v = v.replace("{ca}", self._ca()) if "{ca}" in v else v
-                for key in ("{mysql_host}", "{mysql_port}", "{mysql_url}"):
+                for key in self.mysql.places():
                     if key in v:
                         v = v.replace(key, self._mysql_value(key))
             out[k] = v
@@ -823,6 +825,9 @@ class Kit:
                 if kind == "no stub":  # why each stub for this operation said no
                     lines += _stub_reasons(text)
         lines += [self._mysql_problem(r) for r in self.mysql.unmatched]
+        lines += [
+            f"MySQL refused {c['user']!r}: {c['iam_problem']}" for c in self.mysql.connections if "iam_problem" in c
+        ]
         lines += self._url_hint()
         handler = self.http._errors + self.http._server_errors()
         lines += [f"HTTP stub handler failed: {err!r}" for err in handler]
@@ -905,6 +910,8 @@ class Kit:
         problems += [f"request {v}" for v in self.http.contract_violations]
         problems += [self._mysql_problem(r) for r in self.mysql.unmatched]
         problems += [f"MySQL stub handler failed: {err!r}" for err in self.mysql.errors]
+        if self.mysql.open_transactions == "fail":
+            problems += self.mysql.missing_commits()
         if problems:
             raise MockError("\n".join(problems))
 
@@ -946,12 +953,12 @@ class _ExpectNoStub:
 
 
 def _wants_mysql(stubs: Any) -> bool:
-    """Does an AWS stub's response hold `{mysql_host}` or `{mysql_port}`?"""
+    """Does an AWS stub's response hold `{mysql_host}`, `{mysql_port}` or those of the reader?"""
     if isinstance(stubs, dict):
         return any(_wants_mysql(v) for k, v in stubs.items() if k != "match")
     if isinstance(stubs, list):
         return any(_wants_mysql(v) for v in stubs)
-    return stubs in ("{mysql_host}", "{mysql_port}")
+    return isinstance(stubs, str) and re.search(r"\{mysql_(reader_)?(host|port|url)\}", stubs) is not None
 
 
 def _tidy_query(q: Any) -> Any:

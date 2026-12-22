@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -42,6 +43,8 @@ class Clock:
     def __init__(self, start: datetime = EPOCH) -> None:
         self._now = start
         self._sequence = 0
+        self._zero: datetime | None = None if start == EPOCH else start  # where `elapsed` counts from; None: EPOCH
+        self._real: float | None = None  # inside `frozen()`: the real time when it began
         self._lock = threading.Lock()
         self.listeners: list[
             Callable[[], None]
@@ -76,10 +79,29 @@ class Clock:
                 "clock.set needs a datetime with a timezone, e.g. datetime(2026, 12, 20, tzinfo=timezone.utc)"
             )
         with self._lock:
-            self._now = when.astimezone(timezone.utc)
+            when = when.astimezone(timezone.utc)
+            if self._zero is None:  # the first set() chooses the date; the time that passed before it stays
+                self._zero = when - (self._now - EPOCH)
+            self._now = when
         for fn in list(self.listeners):
             fn()
         return self._now
+
+    def elapsed(self) -> float:
+        """Seconds the test moved the clock: every `advance()`, and `set()` after the first one, which only chooses
+        the date to start from."""
+        return (self._now - (self._zero or EPOCH)).total_seconds()
+
+    @property
+    def is_frozen(self) -> bool:
+        """The code under test sees this clock now (inside `frozen()`)."""
+        return self._real is not None
+
+    def moments(self) -> tuple[float, float]:
+        """What "now" is for a date the code wrote: the clock itself (written inside `frozen()`), and the real time plus
+        how far the clock moved (written outside). A date belongs to the one it is closer to."""
+        real = time.time() if self._real is None else self._real
+        return self.timestamp(), real + self.elapsed()
 
     @contextmanager
     def frozen(self, using: str | None = None) -> Iterator[Clock]:
@@ -87,7 +109,9 @@ class Clock:
         time and move with it. Needs time-machine or freezegun (the first one installed, or the one named in `using`);
         neither comes with mockkit. `time.sleep` still sleeps."""
         freezer = _freezer(using, self._now)
+        before, real = self._real, time.time() if self._real is None else self._real
         moving = freezer.start()
+        self._real = real
 
         def follow() -> None:
             moving.move_to(self._now)
@@ -98,6 +122,7 @@ class Clock:
         finally:
             self.listeners.remove(follow)
             freezer.stop()
+            self._real = before
 
     def sequence(self) -> int:
         """0, 1, 2, ...: one number per event that needs a rising identifier (S3 sequencers)."""

@@ -174,6 +174,8 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     if "$todo" in e:  # --mockkit-fill marks a call with no answer this way: say that, not "unknown key"
         raise MockError(f"{src}: a `$todo` is left; check the request, then delete the `$todo` line")
     bad = set(e) - allowed
+    if callable(e.get("_choose")):  # a stub from mockkit.rds that picks its answer from the request
+        bad -= {"_choose", "_versions"}
     if bad:
         raise MockError(f"{src}: unknown key(s) {sorted(bad)}; allowed {sorted(allowed)}")
     if section == "http" and "fault" in e and e["fault"] not in FAULTS:

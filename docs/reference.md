@@ -140,7 +140,9 @@ Point your code at `mockkit.url` (from the fixture) through its configuration or
 ## MySQL stubs (`"mysql": [...]`, `"mysql_server": {...}`)
 
 Keys, the settings of the server and how to point code at it: [MySQL](mysql.md). `env` takes `{mysql_host}`,
-`{mysql_port}` and `{mysql_url}`.
+`{mysql_port}` and `{mysql_url}`, and `{mysql_reader_host}`, `{mysql_reader_port}` and `{mysql_reader_url}` for a second
+endpoint with the other role. A write that nothing commits fails the test
+([transactions](mysql.md#transactions-a-missing-commit-fails-the-test)).
 
 ## Matching
 
@@ -192,6 +194,7 @@ fails with the first difference for each candidate stub.
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `kit.expect_no_stub(target=None, *, any_thread=False)` | `with` block for a test that calls AWS without a stub on purpose; any other such call fails the test at the end. Counts the calls of the thread that entered the block; `target` (`"sqs.SendMessage"`) names the operation; the block fails when there was no such call |
+| `kit.mysql` | The MySQL server: `.committed`, `.rolled_back`, `.failover()`, `.drop_connections()`, `.down()`, `.reader` ([MySQL](mysql.md)) |
 | `MockError` | Raised for every stub problem (subclass of `AssertionError`) |
 
 ## Long jobs: `mockkit.jobs`

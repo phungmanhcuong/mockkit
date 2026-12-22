@@ -73,7 +73,19 @@ MYSQL = {
         "properties": {"code": {"type": "integer"}, "state": S, "message": S},
     },
     "delay": {"type": "number"},
-    "fault": {"enum": sorted(MYSQL_FAULTS)},
+    "fault": {
+        "enum": sorted(MYSQL_FAULTS),
+        "description": "The connection breaks instead of the answer, or in the middle of it with after_rows",
+    },
+    "after_rows": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "With fault: break the connection after this many rows",
+    },
+    "connect": {
+        "const": True,
+        "description": "The stub answers a login instead of a statement: with error, fault or delay",
+    },
     "data_api": {"type": "boolean", "description": "Also answer rds-data ExecuteStatement with the same rows"},
 }
 MYSQL_SERVER = {
@@ -84,6 +96,14 @@ MYSQL_SERVER = {
         "flavor": {"enum": ["mysql", "rds", "aurora"]},
         "instance_id": S,
         "role": {"enum": ["writer", "reader"]},
+        "reader_instance_id": {
+            **S,
+            "description": "@@aurora_server_id of the reader endpoint ({mysql_reader_port})",
+        },
+        "open_transactions": {
+            "enum": ["fail", "ignore"],
+            "description": "What a missing commit does: fail (the default) fails the test, ignore lets it through",
+        },
         "require_tls": {"type": "boolean"},
         "default_plugin": {"enum": list(PLUGINS[:2])},
         "users": {

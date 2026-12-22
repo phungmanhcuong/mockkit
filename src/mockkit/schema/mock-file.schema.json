@@ -501,7 +501,17 @@
             "enum": [
               "connection_reset",
               "empty_response"
-            ]
+            ],
+            "description": "The connection breaks instead of the answer, or in the middle of it with after_rows"
+          },
+          "after_rows": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With fault: break the connection after this many rows"
+          },
+          "connect": {
+            "const": true,
+            "description": "The stub answers a login instead of a statement: with error, fault or delay"
           },
           "last_insert_id": {
             "type": "integer",
@@ -602,6 +612,17 @@
             "writer",
             "reader"
           ]
+        },
+        "reader_instance_id": {
+          "type": "string",
+          "description": "@@aurora_server_id of the reader endpoint ({mysql_reader_port})"
+        },
+        "open_transactions": {
+          "enum": [
+            "fail",
+            "ignore"
+          ],
+          "description": "What a missing commit does: fail (the default) fails the test, ignore lets it through"
         }
       }
     },

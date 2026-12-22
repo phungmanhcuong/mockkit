@@ -20,7 +20,7 @@ import threading
 import traceback
 import weakref
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -42,6 +42,7 @@ from . import events, jobs, limits, paste
 from .calllog import CallLog
 from .clock import Clock
 from .memory import Memory, Unset, jsonable, refers
+from .rds import DataApiTransactions
 from .spec import MockError, available, matches, pairing, prepare, read_json, unused
 
 _SER = TypeSerializer()
@@ -482,7 +483,7 @@ def answer_problems(value: Any, shape: Shape, path: str = "response") -> list[st
         return []
     if t in _NUMBER:
         ok = isinstance(value, _NUMBER[t]) and not isinstance(value, bool)
-        ok = ok or value == "{mysql_port}"  # a placeholder mockkit fills in when the test starts
+        ok = ok or value in ("{mysql_port}", "{mysql_reader_port}")  # filled in when the test starts
         return [] if ok else wrong(", ".join(str(x) for x in _NUMBER[t]))
     if t == "boolean":
         return [] if isinstance(value, bool) else wrong("<class 'bool'>")
@@ -849,6 +850,30 @@ def _async_patchers() -> list[Any]:
     return [mock.patch.object(AioBaseClient, "_make_api_call", wrapper)]
 
 
+def _token_patcher() -> Any:
+    """A token of `generate_db_auth_token` is dated by the test's clock: botocore signs it without a call, with the real
+    time, so after `clock.advance()` a new token would look as old as one the code kept. The signature is not made
+    again (mockkit checks its form only). aiobotocore has a signer of its own, which is left alone."""
+    from botocore.signers import RequestSigner
+
+    original = RequestSigner.generate_presigned_url
+
+    def presign(self: Any, *args: Any, **kwargs: Any) -> str:
+        url = str(original(self, *args, **kwargs))
+        clock = _ACTIVE[-1].clock if _ACTIVE else Clock()
+        moved = 0.0 if clock.is_frozen else clock.elapsed()  # in frozen() botocore sees the clock itself
+        if kwargs.get("signing_name") != "rds-db" or not moved:
+            return url
+
+        def later(m: re.Match) -> str:
+            made = datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ") + timedelta(seconds=moved)
+            return f"X-Amz-Date={made:%Y%m%dT%H%M%SZ}"
+
+        return re.sub(r"X-Amz-Date=(\w+)", later, url)
+
+    return mock.patch.object(RequestSigner, "generate_presigned_url", presign)
+
+
 def _waiter_config(kwargs: dict) -> dict:
     """A waiter sleeps between tries (20 s for a DynamoDB table). A stubbed answer does not need the time: the
     delay is 0 while a mock is active. A mock that records talks to real AWS, so then the delay stays. The delay
@@ -1059,6 +1084,12 @@ def _answer_one(
                 "error": {k: over[k] for k in ("code", "message", "status")},
             }
             return active[-1]._build(refusal, model, request, _is_async(client))
+        lost = active[0].transactions.refuse(service, op, request, [e for m in active for e in m.entries])
+        if lost:
+            for log, c in logged:
+                log.answered(c, "transactions")
+            refusal = {"service": service, "operation": op, "_src": "transactions", "error": lost}
+            return active[-1]._build(refusal, model, request, _is_async(client))
     for m in reversed(active):
         if m.record:
             context["mockkit_record"] = m
@@ -1067,7 +1098,9 @@ def _answer_one(
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
-            return m._build(hit, model, request, _is_async(client))
+            built = m._build(hit, model, request, _is_async(client))
+            active[0].transactions.follow(service, op, request, built[0].status_code, built[1])
+            return built
     if any(service in m.moto for m in active):
         from . import moto_backend
 
@@ -1166,6 +1199,7 @@ class AwsMock:
         self.suggested: list[dict] = []  # a stub to start from for each call no stub answered (--mockkit-fill)
         self.notes: list[str] = []  # doubts about stubs that load all the same, for the end report and `mockkit check`
         self.memory = Memory()
+        self.transactions = DataApiTransactions()  # the ids the RDS Data API has given out
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures
@@ -1245,6 +1279,7 @@ class AwsMock:
                 patchers = [mock.patch.object(BaseClient, "_make_api_call", wrapper)]
                 patchers += _async_patchers()
                 patchers += _waiter_patchers()
+                patchers.append(_token_patcher())
                 for p in patchers:
                     p.start()
                 _STATE["patch"] = patchers
@@ -1359,6 +1394,8 @@ class AwsMock:
 
     def _build(self, e: dict, model: OperationModel, params: dict, is_async: bool = False) -> tuple:
         plain = bool(e.get("plain"))
+        if "_choose" in e:  # the answer depends on the request: {"response": ...} or {"error": ...}
+            e = {**{k: v for k, v in e.items() if k not in ("response", "error")}, **e["_choose"](e, params)}
         if "error" in e:
             err = e["error"]
             sm, code = model.service_model, str(err["code"])
