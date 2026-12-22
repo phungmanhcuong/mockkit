@@ -1172,8 +1172,11 @@ def _own_limit(arn: str) -> int | None:
     return moto_backend.max_message_size(arn)
 
 
-def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> None:
+def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> Any:
     rec = context.get("mockkit_record")
+    streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
+    if rec is not None and inspect.iscoroutinefunction(getattr(parsed.get(streaming), "read", None)):
+        return _keep_async(http_response, parsed, model, context, streaming)  # aiobotocore awaits it
     if rec is not None:
         rec._keep(http_response, parsed, model, context)
     with _STATE["lock"]:
@@ -1189,6 +1192,15 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
         ):
             for fn in listeners:
                 fn(message)
+
+
+async def _keep_async(http_response: Any, parsed: dict, model: OperationModel, context: dict, name: str) -> None:
+    """Record an answer whose body has to be awaited: it is read here, and the code gets a new body with the same
+    bytes."""
+    data = await parsed[name].read()
+    parsed[name] = StreamingBody(io.BytesIO(data), len(data))
+    _keep(http_response, parsed, model, context)
+    parsed[name] = _body(data, True)
 
 
 def _untyped(shape: Shape | None, v: Any) -> Any:
