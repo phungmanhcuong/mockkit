@@ -4,7 +4,6 @@ Stubs still come first (a throttle, an error), and every other service stays str
 from __future__ import annotations
 
 import json
-import re
 import threading
 import weakref
 from collections.abc import Iterable, Iterator
@@ -18,7 +17,6 @@ from .flow import MAX_DELAY, MAX_VISIBILITY, check_seconds
 from .spec import MockError
 
 if TYPE_CHECKING:
-    from .aws import AwsMock
     from .clock import Clock
 
 
@@ -117,14 +115,6 @@ def setup() -> Iterator[None]:
         yield
     finally:
         SETUP.on = before
-
-
-def cap_list(active: list[AwsMock], service: str, request: dict[str, Any]) -> None:
-    """S3 lists at most 1,000 keys whatever MaxKeys asks for; moto gives all. "The response might contain fewer keys but
-    will never contain more" (https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html)."""
-    if service == "s3" and all(m.limits for m in active):
-        url = str(request.get("url", ""))
-        request["url"] = re.sub(r"(?<=[?&]max-keys=)\d+", lambda m: str(min(int(m.group()), 1000)), url)
 
 
 def _kind(value: Any) -> str:

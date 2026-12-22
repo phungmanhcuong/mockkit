@@ -40,7 +40,7 @@ class Kit:
         apply_env: bool = True,
         aws: bool = True,
         tls: bool = False,
-        limits: bool | str = True,
+        limits: bool | str | None = None,
         require_sigv4: str | None = None,
         sigv4_credentials: SigV4Credentials | None = None,
         opensearch: dict | None = None,

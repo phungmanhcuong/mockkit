@@ -962,20 +962,24 @@ def _stash(params: dict, context: dict, model: OperationModel | None = None, **_
     if _ACTIVE:  # handlers stay attached after a mock ends; they do nothing then
         context["mockkit_params"] = snapshot(params)
         if model is not None:
-            _cap(params, model)
+            _for_moto(params, model)
             weather.prepare(params, context, model)
 
 
-def _cap(params: dict, model: OperationModel) -> None:
+def _for_moto(params: dict, model: OperationModel) -> None:
     """MaxKeys=5000 is no error on AWS, the page just holds 1,000 keys. moto would return all of them, so it gets the
-    number AWS uses; the call list keeps what the code sent."""
+    number AWS uses, and an entry AWS refuses in a form it refuses too; the call list keeps what the code sent."""
     service = model.service_model.service_name
     with _STATE["lock"]:
         active = list(_ACTIVE)
-    if all(m.limits and not m.record for m in active) and any(service in m.moto for m in active):
-        for name, most in limits.caps(service, model.name).items():
-            if isinstance(params.get(name), int) and params[name] > most:
-                params[name] = most
+    switch = limits.in_force(active)
+    if not switch or any(m.record for m in active) or not any(service in m.moto for m in active):
+        return
+    for name, most in limits.caps(service, model.name).items():
+        if isinstance(params.get(name), int) and params[name] > most:
+            params[name] = most
+    if switch is True and not getattr(SETUP, "on", False):
+        limits.for_moto(service, model.name, params)
 
 
 def _respond(model: OperationModel, params: dict, context: dict, client: BaseClient | None = None, **_: Any) -> Any:
@@ -1003,10 +1007,6 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
     while True:
         response = _answer(active, model, request, context, client, attempts, waited)
         if response is None:  # an outer record-mode mock takes the call, or moto
-            if "mockkit_moto" in context:
-                from . import moto_backend
-
-                moto_backend.cap_list(active, model.service_model.service_name, params)
             return None
         if response[0].status_code < 300 or client is None:
             return _attempted(response, attempts)
@@ -1124,12 +1124,12 @@ def _answer_one(
         )
         if denied:
             return _denied(active, denied, model, request, client, logged)
-    if not any(m.record for m in active) and all(m.limits for m in active):
+    if not any(m.record for m in active) and limits.in_force(active):
         # before any stub or moto: AWS refuses these whatever else is true. The typed request: bytes count as bytes
         sent, on_moto = context.get("mockkit_params", {}), any(service in m.moto for m in active)
         over = limits.check(service, op, sent, _own_limit if on_moto else None)
         failed = limits.failed_entries(service, op, sent)
-        if any(m.limits == "warn" for m in active):
+        if limits.in_force(active) == "warn":
             notes = ([over["hint"]] if over else []) + [f"entry {f['Id']}: {f['Message']}" for f in failed]
             for note in notes:
                 warnings.warn(f"{service}.{op}: {note}", stacklevel=2)
@@ -1179,7 +1179,7 @@ def _answer_one(
         for log, c in logged:
             log.answered(c, "moto")
         moto_backend.attach(client)
-        context["mockkit_moto"] = True
+        context["mockkit_moto"], context["mockkit_failed"] = True, failed
         return weather.from_moto(model, context)
     stub = paste.aws_stub(
         service,
@@ -1237,6 +1237,8 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
         return _keep_async(http_response, parsed, model, context, streaming)  # aiobotocore awaits it
     if rec is not None:
         rec._keep(http_response, parsed, model, context)
+    if context.get("mockkit_failed"):
+        limits.reword(parsed, context["mockkit_failed"])
     weather.after(http_response, parsed, model, context)
     with _STATE["lock"]:
         listeners = [fn for m in _ACTIVE for fn in m.listeners]
@@ -1295,7 +1297,7 @@ class AwsMock:
         self,
         entries: list[dict] | None = None,
         record: bool = False,
-        limits: bool | str = True,
+        limits: bool | str | None = None,
         complete_answers: bool = False,
     ):
         self.entries: list[dict] = []
@@ -1303,8 +1305,9 @@ class AwsMock:
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
         self.clock = Clock()  # replaced by the Kit's own: event times and delays read it
-        # refuse requests over the documented AWS limits (mockkit.limits); "warn": say so and answer all the same
-        self.limits: bool | str = limits_mode(limits, "AwsMock")
+        # refuse requests over the documented AWS limits (mockkit.limits); "warn": say so and answer all the same;
+        # None: the mock around this one says it, and with none around it they are refused
+        self.limits: bool | str | None = None if limits is None else limits_mode(limits, "AwsMock")
         self.refused: list[str] = []  # what the limits and permissions refused, for the test report
         self.access = access.Access()  # `deny` and `policy`
         self.complete_answers = complete_answers  # required output members must be there; `partial` lets a stub out

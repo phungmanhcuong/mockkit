@@ -308,3 +308,66 @@ def test_a_rule_about_the_whole_request_counts_once_and_names_no_table(service, 
 
 def test_a_path_through_a_list_keeps_the_name_of_the_table():
     assert list(limits._nodes({"a": {"t": [1, 2]}}, ["a", "*", "[]"])) == [("t", 1), ("t", 2)]
+
+
+# --- after the review: what moto gets, whose switch counts, values with no type or two --------------------------------
+
+
+def test_moto_gets_a_refused_entry_with_a_value_it_refuses_and_the_others_as_they_are():
+    good, bad = {"Id": "a", "DelaySeconds": 900}, {"Id": "b", "DelaySeconds": -1, "MessageBody": "x"}
+    request = {"QueueUrl": "q", "Entries": [good, bad, {"Id": "c"}, "no entry"]}
+    limits.for_moto("sqs", "SendMessageBatch", request)
+    assert request["Entries"] == [good, {**bad, "DelaySeconds": 901}, {"Id": "c"}, "no entry"]
+    assert bad["DelaySeconds"] == -1  # the caller's own entry
+    events = {"Entries": [{"Detail": "[]"}, {"Detail": "{}"}, {"Detail": 5}]}  # 5: botocore refuses it later
+    limits.for_moto("events", "PutEvents", events)
+    assert events == {"Entries": [{"Detail": "not JSON"}, {"Detail": "{}"}, {"Detail": 5}]}
+    for odd in ({}, {"Entries": "text"}):
+        before = dict(odd)
+        limits.for_moto("events", "PutEvents", odd)
+        assert odd == before
+    limits.for_moto("s3", "GetObject", {})
+    assert limits.failed_entries("sqs", "SendMessageBatch", {"Entries": [{"Id": "a", "DelaySeconds": "5"}]}) == []
+
+
+def test_the_failed_list_of_moto_says_the_value_the_code_sent():
+    answer = {"Failed": [{"Id": "a", "Message": "moto a"}, {"Id": "b", "Message": "moto b"}]}
+    limits.reword(answer, [{"Id": "b", "Message": "ours"}])
+    assert [f["Message"] for f in answer["Failed"]] == ["moto a", "ours"]
+    limits.reword(events := {"Entries": []}, [{"Id": "0", "Message": "ours"}])
+    assert events == {"Entries": []}
+
+
+def test_the_innermost_switch_is_in_force_and_none_means_on():
+    class Mock:
+        def __init__(self, switch):
+            self.limits = switch
+
+    def force(*switches):
+        return limits.in_force([Mock(s) for s in switches])
+
+    assert force() is True and force(None) is True
+    assert force(False, True) is True and force(True, False) is False
+    assert force(False, None) is False and force("warn", None, None) == "warn"
+
+
+def test_the_own_limit_is_asked_for_the_topic_or_the_target():
+    def raised(arn):
+        return {"arn:big": 300000}.get(arn)
+
+    for field in ("TopicArn", "TargetArn"):
+        request = {field: "arn:big", "Message": "x" * 300000}
+        assert limits.check("sns", "Publish", request, raised) is None
+        assert limits.check("sns", "Publish", {**request, "Message": "x" * 300001}, raised)
+    both = {"TopicArn": "arn:big", "TargetArn": "arn:other", "Message": "x" * 300000}
+    assert limits.check("sns", "Publish", both, raised) is None
+
+
+def test_a_value_with_no_type_or_two_is_counted_as_it_is():
+    assert limits.item_size({"v": {}}) == 1
+    assert limits.item_size({"v": {"BOOL": True, "NULL": True}}) == 3
+    assert limits.item_size({"v": {"S": "abc", "L": [{"S": "d"}]}}) == 1 + 3 + 3 + 1 + 1
+    assert limits.item_size({"v": {"N": "7", "M": {"k": {}}}}) == 1 + 2 + 3 + 1 + 1
+    assert limits.item_size({"v": {"M": {}, "S": "ab"}}) == 1 + 3 + 2
+    message = "1 validation error detected: One or more parameter values were invalid: An %s set  may not be empty"
+    assert text("dynamodb", "PutItem", {"Item": {"v": {"S": "a", "SS": []}}}) == message % "string"

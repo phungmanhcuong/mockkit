@@ -617,12 +617,16 @@ def limits_page() -> str:
         "| Where | Value | For |",
         "|---|---|---|",
         '| `"limits"` at the top of a mock file | `true` (default), `"warn"`, `false` | the test that loads the file |',
-        "| `Kit(limits=...)`, `AwsMock(limits=...)` | the same, in Python | one Kit |",
-        "| ini `mockkit_limits` | `true`, `warn`, `false` | the whole test run |",
+        "| `Kit(limits=...)`, `AwsMock(limits=...)` | the same, in Python | one Kit or mock |",
+        "| ini `mockkit_limits` | `true`, `warn`, `false` (also `1`, `on`, `yes`, `0`, `off`, `no`) | the whole test run |",
+        "",
+        'In the `[tool.pytest]` table of pytest 9 write the value in quotes: `mockkit_limits = "false"`.',
         "",
         "- `warn` answers the call and gives a Python warning. `false` does nothing.",
         "- A mock file wins over the Kit and the ini file. Of several files, the first that has the key wins: a test's",
         "  own file comes before its module's.",
+        "- Mocks inside each other: the innermost one that has a switch decides. A mock without one keeps what is around",
+        "  it, so `limits = false` for the run also holds in an `AwsMock([...])` your test opens.",
         "- `--mockkit-record` talks to AWS, so nothing is checked here.",
         "",
         "## What your code sees",
@@ -663,6 +667,8 @@ def limits_page() -> str:
         "",
         "| Limit | Why |",
         "|---|---|",
+        '| A DynamoDB value with no type or two (`{}`, `{"S": ..., "N": ...}`) | It is no size or count. AWS refuses it, a '
+        "stub answers it |",
         "| Two puts of one item with other attributes, in a batch or a transaction | The request does not name the key. "
         "Seen when another action on the table names it, or with `moto` for transactions |",
         "| The size of an item after `UpdateItem` | Only the key and the values the expression sets are known; `moto` "

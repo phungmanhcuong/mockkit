@@ -81,8 +81,8 @@ BUGS = [
     (
         "limits-skipped",
         "src/mockkit/aws.py",
-        "all(m.limits for m in active)",
-        "False",
+        "and limits.in_force(active):",
+        "and False:",
         "tests/test_limits.py::test_a_request_over_the_limit_is_refused_before_moto_answers",
     ),
     (
