@@ -36,6 +36,8 @@ jobs:
           uv run coverage run --rcfile=pyproject.toml -m pytest -q -c pyproject.toml
           --junitxml="$RUNNER_TEMP/junit.xml" -o junit_family=xunit1
           && uv run coverage report --rcfile=pyproject.toml
+      - name: The examples once more in rough weather (docs/weather.md)
+        run: uv run python -I tools/rough_weather.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: junit-${{ matrix.python-version }}

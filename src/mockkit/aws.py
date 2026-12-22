@@ -384,6 +384,18 @@ def _known_codes(sm: ServiceModel) -> set[str]:
     return _codes(sm.error_shapes) | GENERIC_ERRORS | {*COMMON_STATUS, *_wire_codes(sm.service_name).values()}
 
 
+def _other_region(e: dict) -> str | None:
+    """A note for a `region` that a global service is not signed for. No error: a client with its own `endpoint_url`
+    signs for the Region it was made with."""
+    here = signing_region(e["service"], e["region"]) if "region" in e else None
+    if here == e.get("region"):
+        return None
+    return (
+        f"{e['_src']}: {e['service']} is a global service: its calls count as {here}, so `region` {e['region']} "
+        "matches only a client with its own endpoint_url"
+    )
+
+
 def undeclared_code(e: dict) -> str | None:
     """A note for an error stub whose code belongs to the service but not to the operation: AWS would not answer it
     there. A note and no error, because the models are not complete."""
@@ -418,12 +430,25 @@ _NUMBER = {"integer": (int,), "long": (int,), "float": (float, Decimal, int), "d
 
 @functools.cache
 def signing_region(service: str, region: str) -> str:
-    """The Region a call belongs to: the client's own, but for a global service (IAM, Route 53; the client says
-    `aws-global`) the one botocore's endpoint data signs its requests for, us-east-1 in the `aws` partition."""
+    """The Region botocore's endpoint data signs a service's requests for: the client's own, but for a global service
+    (IAM, Route 53; the client says `aws-global`) one of the partition, us-east-1 in `aws`."""
     endpoint = EndpointResolver(_SESSION.get_data("endpoints")).construct_endpoint(service, region) or {}
-    if str(endpoint.get("endpointName", "")).endswith("-global"):
-        return str(endpoint.get("credentialScope", {}).get("region", region))
+    if str(endpoint.get("endpointName", "")).endswith("-global") and "credentialScope" in endpoint:
+        return str(endpoint["credentialScope"]["region"])
+    for partition in _SESSION.get_data("partitions")["partitions"]:
+        if region == f"{partition['id']}-global":
+            return str(partition["outputs"]["implicitGlobalRegion"])
     return region
+
+
+def _call_region(service: str, context: dict, client: Any) -> str:
+    """The Region this call is signed for. The endpoint rules of the service decide (Billing: us-east-1 from anywhere);
+    botocore has just asked them. Where they name none (a custom `endpoint_url`), the client's signer knows."""
+    region = str((context.get("signing") or {}).get("region") or "*")
+    if "*" in region:  # none, or a signature for every Region
+        signer = getattr(client, "_request_signer", None)
+        region = str(getattr(signer, "region_name", None) or context.get("client_region") or "us-east-1")
+    return signing_region(service, region) if region.endswith("-global") else region
 
 
 ENUM_HINT = ' (a service may add values the model lacks: `"open_enums": true` in the stub lets one through)'
@@ -736,12 +761,6 @@ def check_entry(e: dict) -> None:
         close = difflib.get_close_matches(e["operation"], sm.operation_names, n=3)
         raise MockError(f"{e['_src']}: {e['service']} has no operation {e['operation']!r}; did you mean {close}?")
     model = sm.operation_model(e["operation"])
-    here = signing_region(e["service"], e["region"]) if "region" in e else None
-    if here != e.get("region"):
-        raise MockError(
-            f"{e['_src']}: `region` {e['region']} can never match: {e['service']} is a global service, all its calls "
-            f"count as {here}; write that, or leave `region` out"
-        )
     if not isinstance(e.get("match", {}), dict):
         raise MockError(f"{e['_src']}: `match` must be an object")
     members = set(model.input_shape.members) if model.input_shape else set()
@@ -943,20 +962,24 @@ def _stash(params: dict, context: dict, model: OperationModel | None = None, **_
     if _ACTIVE:  # handlers stay attached after a mock ends; they do nothing then
         context["mockkit_params"] = snapshot(params)
         if model is not None:
-            _cap(params, model)
+            _for_moto(params, model)
             weather.prepare(params, context, model)
 
 
-def _cap(params: dict, model: OperationModel) -> None:
+def _for_moto(params: dict, model: OperationModel) -> None:
     """MaxKeys=5000 is no error on AWS, the page just holds 1,000 keys. moto would return all of them, so it gets the
-    number AWS uses; the call list keeps what the code sent."""
+    number AWS uses, and an entry AWS refuses in a form it refuses too; the call list keeps what the code sent."""
     service = model.service_model.service_name
     with _STATE["lock"]:
         active = list(_ACTIVE)
-    if all(m.limits and not m.record for m in active) and any(service in m.moto for m in active):
-        for name, most in limits.caps(service, model.name).items():
-            if isinstance(params.get(name), int) and params[name] > most:
-                params[name] = most
+    switch = limits.in_force(active)
+    if not switch or any(m.record for m in active) or not any(service in m.moto for m in active):
+        return
+    for name, most in limits.caps(service, model.name).items():
+        if isinstance(params.get(name), int) and params[name] > most:
+            params[name] = most
+    if switch is True and not getattr(SETUP, "on", False):
+        limits.for_moto(service, model.name, params)
 
 
 def _respond(model: OperationModel, params: dict, context: dict, client: BaseClient | None = None, **_: Any) -> Any:
@@ -984,10 +1007,6 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
     while True:
         response = _answer(active, model, request, context, client, attempts, waited)
         if response is None:  # an outer record-mode mock takes the call, or moto
-            if "mockkit_moto" in context:
-                from . import moto_backend
-
-                moto_backend.cap_list(active, model.service_model.service_name, params)
             return None
         if response[0].status_code < 300 or client is None:
             return _attempted(response, attempts)
@@ -1096,20 +1115,21 @@ def _answer_one(
     service, op = model.service_model.service_name, model.name
     near: list[str] = []
     failed: list[dict] = []  # batch entries AWS refuses one by one, in the answer of a call that succeeds
-    region = signing_region(service, context.get("client_region") or "us-east-1")
+    region = _call_region(service, context, client)
     if not any(m.record for m in active):  # permissions first: AWS's answer to a caller who may not do it at all
         on_moto = any(service in m.moto for m in active)
+        spared = tuple(m.access for m in active if m.access.spares(m.weather.is_the_tests_own))
         denied = access.check(
-            [m.access for m in active], service, op, context.get("mockkit_params", {}), region, client, on_moto
+            [m.access for m in active], service, op, context.get("mockkit_params", {}), region, client, on_moto, spared
         )
         if denied:
             return _denied(active, denied, model, request, client, logged)
-    if not any(m.record for m in active) and all(m.limits for m in active):
+    if not any(m.record for m in active) and limits.in_force(active):
         # before any stub or moto: AWS refuses these whatever else is true. The typed request: bytes count as bytes
         sent, on_moto = context.get("mockkit_params", {}), any(service in m.moto for m in active)
         over = limits.check(service, op, sent, _own_limit if on_moto else None)
         failed = limits.failed_entries(service, op, sent)
-        if any(m.limits == "warn" for m in active):
+        if limits.in_force(active) == "warn":
             notes = ([over["hint"]] if over else []) + [f"entry {f['Id']}: {f['Message']}" for f in failed]
             for note in notes:
                 warnings.warn(f"{service}.{op}: {note}", stacklevel=2)
@@ -1159,7 +1179,7 @@ def _answer_one(
         for log, c in logged:
             log.answered(c, "moto")
         moto_backend.attach(client)
-        context["mockkit_moto"] = True
+        context["mockkit_moto"], context["mockkit_failed"] = True, failed
         return weather.from_moto(model, context)
     stub = paste.aws_stub(
         service,
@@ -1217,6 +1237,8 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
         return _keep_async(http_response, parsed, model, context, streaming)  # aiobotocore awaits it
     if rec is not None:
         rec._keep(http_response, parsed, model, context)
+    if context.get("mockkit_failed"):
+        limits.reword(parsed, context["mockkit_failed"])
     weather.after(http_response, parsed, model, context)
     with _STATE["lock"]:
         listeners = [fn for m in _ACTIVE for fn in m.listeners]
@@ -1275,7 +1297,7 @@ class AwsMock:
         self,
         entries: list[dict] | None = None,
         record: bool = False,
-        limits: bool | str = True,
+        limits: bool | str | None = None,
         complete_answers: bool = False,
     ):
         self.entries: list[dict] = []
@@ -1283,8 +1305,9 @@ class AwsMock:
         self.calls: list[dict] = []
         self.recorded: list[dict] = []
         self.clock = Clock()  # replaced by the Kit's own: event times and delays read it
-        # refuse requests over the documented AWS limits (mockkit.limits); "warn": say so and answer all the same
-        self.limits: bool | str = limits_mode(limits, "AwsMock")
+        # refuse requests over the documented AWS limits (mockkit.limits); "warn": say so and answer all the same;
+        # None: the mock around this one says it, and with none around it they are refused
+        self.limits: bool | str | None = None if limits is None else limits_mode(limits, "AwsMock")
         self.refused: list[str] = []  # what the limits and permissions refused, for the test report
         self.access = access.Access()  # `deny` and `policy`
         self.complete_answers = complete_answers  # required output members must be there; `partial` lets a stub out
@@ -1319,9 +1342,7 @@ class AwsMock:
             if e.get("strict_pages"):
                 self._add_page(e)
             self.memory.declare(e)
-            note = undeclared_code(e)
-            if note:
-                self.notes.append(note)
+            self.notes += [note for note in (undeclared_code(e), _other_region(e)) if note]
             with self._lock:
                 self.entries.append(e)
 

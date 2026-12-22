@@ -39,7 +39,7 @@ allowed ones, and a key given twice in one object fails with its place (JSON rea
 | `response_file` + `merge` | path + object | Load a response from a file and apply an RFC 7386 merge patch (`null` deletes) |
 | `from_document` + `features` | path + list | Textract `AnalyzeDocument`, `DetectDocumentText`, `GetDocumentAnalysis`, `GetDocumentTextDetection` built from a .docx or PDF |
 | `remember` | object | Name → path in the request; later stubs use `${name}` ([flows](flows.md#own-stubs)) |
-| `region` | string | Answer only calls from a client in this Region. For a global service (IAM, Route 53, CloudFront) that is the Region its requests are signed for, `us-east-1` outside China and GovCloud; any other fails at load |
+| `region` | string | Answer only calls signed for this Region. That is the client's own, except where AWS has one place for all: IAM, Route 53, CloudFront, Support and Billing count as `us-east-1` (China and GovCloud have their own). A `region` that a global service is not signed for is a note, not an error: a client with its own `endpoint_url` signs for the Region it was made with |
 | `strict_pages` | bool | `true`: this stub is one page of a listing; see [pages](#pages) |
 | `open_enums` | bool | `true`: lets a value (or map key) through that the botocore model's list for that field lacks, because the service added it later |
 | `complete` | bool | `true`: the stub does not load while its answer leaves out a member the botocore model calls required; the message lists them |
@@ -176,7 +176,7 @@ fails with the first difference for each candidate stub.
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)`, and between them `.subscription(...)`, `.rule(...)`, `.notification(...)` ([routing](flows.md#routing-subscriptions-rules-and-notifications)) |
 | ini `mockkit_complete_answers` | `true`: every AWS stub must hold the members the botocore model calls required (default `false`: a stub needs only the fields your code reads). `"partial": true` lets one stub out |
-| ini `mockkit_limits` | `true` (default): a request over a documented AWS limit gets AWS's error. `warn`: only a warning. `false`: not checked. A `limits` key in a mock file wins ([limits](limits.md)) |
+| ini `mockkit_limits` | `true` (default): a request over a documented AWS limit gets AWS's error. `warn`: only a warning. `false`: not checked. In `[tool.pytest]` of pytest 9 in quotes. A `limits` key in a mock file wins ([limits](limits.md)) |
 | `--mockkit-weather=rough`, marker `weather=` | Messages come twice or out of order, reads are stale, batches done in part, calls throttled: what AWS documents it may do. `calm` (default), `rough`, or effects by name. The marker wins, then a `weather` key in a mock file ([weather](weather.md)) |
 | `--mockkit-seed=7`, marker `seed=` | The same weather again. Without it a new seed each run, shown at the top and with a failed test |
 | ini `mockkit_settle` | Seconds the end check waits for late calls while a stub is unused (default `1.0`; `0` does not wait) |
@@ -193,9 +193,9 @@ fails with the first difference for each candidate stub.
 
 | Object | Use |
 |---|---|
-| `AwsMock(entries, record=False, limits=True)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
+| `AwsMock(entries, record=False, limits=None)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
-| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=True, complete_answers=False, strict_age=False, deny=None, policy=None, weather=None, seed=None)` | Both, from files; `verify()` with no arguments runs the teardown checks |
+| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=None, complete_answers=False, strict_age=False, deny=None, policy=None, weather=None, seed=None)` | Both, from files; `verify()` with no arguments runs the teardown checks |
 | `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order. An SDK's own retries are calls too: `.attempt` is 1, 2, 3, …, and `.waited` the seconds the SDK would have slept so far. "Gave up after 3 attempts, about 3 seconds": `kit.calls[-1].attempt == 3 and kit.calls[-1].waited <= 3` |
 | `kit.clock` | The clock of the test: `.now()`, `.advance(minutes=15)`, `.set(datetime)`, `with .frozen(using=None):` for the code under test ([time](flows.md#time)) |
 | `kit.weather` | `.applied`: what the [weather](weather.md) did to this test; `.seed`; `.report()` as in a failed test |
@@ -203,6 +203,7 @@ fails with the first difference for each candidate stub.
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `kit.deny(action, resource="*", *, lenient=False)` | From now on such a call gets the service's access-denied error ([permissions](permissions.md#deny)) |
+| `kit.as_role()` | `with` block: calls the test makes itself are under `deny` and `policy` too ([whose calls are checked](permissions.md#whose-calls-are-checked)) |
 | `kit.expect_no_stub(target=None, *, any_thread=False)` | `with` block for a test that calls AWS without a stub on purpose; any other such call fails the test at the end. Counts the calls of the thread that entered the block; `target` (`"sqs.SendMessage"`) names the operation; the block fails when there was no such call |
 | `kit.mysql` | The MySQL server: `.committed`, `.rolled_back`, `.failover()`, `.drop_connections()`, `.down()`, `.reader` ([MySQL](mysql.md)) |
 | `kit.invoke(handler, event, *, function_name=None, timeout=3.0)` | Call a Lambda handler as AWS does; an HTTP request gives a checked `Response` ([requests](event-sources.md#a-request-and-its-answer)) |

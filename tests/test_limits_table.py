@@ -268,7 +268,7 @@ def test_warn_answers_and_warns_with_the_limit():
         send_batch(ELEVEN[:10])
 
 
-@pytest.mark.parametrize("value", ["off", "true", 1, None, "Warn"])
+@pytest.mark.parametrize("value", ["off", "true", 1, "on", "Warn"])
 def test_another_value_of_the_switch_is_an_error(value):
     message = r'`limits` is true, false or "warn", got '
     with pytest.raises(MockError, match=message):
@@ -281,7 +281,7 @@ def test_a_file_that_does_not_load_does_not_change_the_switch():
     kit = Kit()
     with pytest.raises(MockError):
         kit.load_doc({"limits": False, "expect": {"nothing": 1}})
-    assert kit.aws.limits is True
+    assert kit.aws.limits is None
 
 
 INI = """

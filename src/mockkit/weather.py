@@ -85,6 +85,7 @@ class _Call:
     one_message: bool = False
     paid: list[tuple[tuple[str, int], Any]] = field(default_factory=list)  # entries done now, and their answers
     done: bool = False  # the weather gave the whole answer itself
+    old: dict[str, list] = field(default_factory=dict)  # table -> the items a write to moto is about to change
 
 
 class Weather:
@@ -104,7 +105,10 @@ class Weather:
         self.seed = random.randrange(1_000_000) if seed is None else seed
         self.node = node
         self.applied: list[str] = []
-        self.resting = False  # set by the story: a Given or a Then
+        # Set by the story: a Given or a Then. One flag for all threads on purpose: a Then may look through the thread
+        # pool of the code under test, and that has to be calm. A thread that outlives its When meets no weather
+        # meanwhile, which fails nobody.
+        self.resting = False
         self._value, self._default = None, default
         self._test_file = None if test_file is None else str(test_file)
         self._effects = effects(default)
@@ -114,7 +118,7 @@ class Weather:
         self._kept: dict[str, dict] = {}  # request -> the answer of a stub that is given the next time
         self._reads: dict[str, _Read] = {}
         self._before: dict[tuple[str, str], tuple[float, list]] = {}  # Region and table -> time of the write, old items
-        self._pages: dict[str, tuple[Any, Any]] = {}  # request -> the made-up LastEvaluatedKey, the key it stands for
+        self._pages: dict[str, tuple[Any, Any]] = {}  # made-up LastEvaluatedKey -> the key it stands for, a stub's page
         if value is not None:
             self.choose(value)
 
@@ -169,8 +173,8 @@ class Weather:
         with self._lock:
             self.applied.append(f"{effect}: {text}")
 
-    def _is_the_tests_own(self) -> bool:
-        """The call comes from the test file or a conftest.py, not from the code under test."""
+    def is_the_tests_own(self) -> bool:
+        """The call comes from the test file or a conftest.py, not from the code under test. Permissions ask it too."""
         if self.resting:
             return True
         if self._test_file is None:
@@ -183,8 +187,9 @@ class Weather:
         service, target = model.service_model.service_name, f"{model.service_model.service_name}.{model.name}"
         sent, region = context["mockkit_params"], context.get("client_region") or "us-east-1"
         call = _Call(mock, service, target, sent, region)
-        on_moto, own = service in mock.moto, self._is_the_tests_own()
-        self._next_page(params, call, on_moto)
+        on_moto, own = service in mock.moto, self.is_the_tests_own()
+        if on_moto and "ExclusiveStartKey" in params:
+            self._next_page(params, call)
         if on_moto and service == "dynamodb" and "stale_read" in self._effects:
             self._remember(call, own)
         if own:
@@ -203,35 +208,44 @@ class Weather:
                 params["MaxNumberOfMessages"] = 1
 
     def _throttle(self, call: _Call, model: Any, params: dict, client: Any, again: Callable[[], Any]) -> Any:
+        """The service's own error; the common one for a client that retries, but does not know this code. That happens:
+        in botocore 1.43 a client for Organizations changes the retry table of its session, and Lambda clients made
+        after it no longer try a 429 again in legacy mode. One that retries neither has its retries off."""
         from .aws import ask_retry
 
         call.throttled = False
-        row = _throttled(model)
-        stub = {"service": call.service, "operation": model.name, "error": {k: row[k] for k in _ERROR}}
-        response = call.mock._build(stub, model, {})
-        asked = ask_retry(client, model, response, 1, params)
+        rows = _throttled(model)
+        answers = [call.mock._build(_refusal(call, row), model, {}) for row in rows]
+        asked = [functools.partial(ask_retry, client, model, answer, 1, params) for answer in answers]
 
-        def survives(answers: Any) -> bool:
-            retry = first_non_none_response(answers)
+        def survives(n: int, answer: Any) -> bool:
+            retry = first_non_none_response(answer)
             ok = retry is not None and retry is not False
-            what = "the SDK tried again" if ok else "this client does not try again, the code got the error"
-            self._did("throttle", f"{call.target} got {row['code']}; {what}")
+            if ok or n == len(rows) - 1:
+                what = "the SDK tried again" if ok else "this client does not try again, the code got the error"
+                self._did("throttle", f"{call.target} got {rows[n if ok else 0]['code']}; {what}")
             return ok
 
-        if not inspect.isawaitable(asked):
-            return None if survives(asked) else response
+        first = asked[0]()
+        if not inspect.isawaitable(first):
+            survived = survives(0, first) or any(survives(n, ask()) for n, ask in enumerate(asked) if n)
+            return None if survived else answers[0]
 
         async def later() -> Any:
-            if not survives(await asked):
-                return response
-            answer = again()
-            return await answer if inspect.isawaitable(answer) else answer
+            for n, ask in enumerate(asked):
+                if survives(n, await (ask() if n else first)):
+                    answer = again()
+                    return await answer if inspect.isawaitable(answer) else answer
+            return answers[0]
 
         return later()
 
     def _debts(self, call: _Call, model: Any, request: dict) -> tuple[dict, Any]:
         """What an earlier answer of a stub left out is given now, so the stub is not asked a second time: a whole
         answer, or entries of a batch. Returns the request without those entries, and the answer if none is left."""
+        page = self._pages.get(_page_name(call.sent, call.sent.get("ExclusiveStartKey")), (None, None))[1]
+        if page is not None:
+            return request, _ready(page)
         with self._lock:
             kept = self._kept.pop(_key(call.target, request), None)
             if kept is not None:
@@ -256,6 +270,10 @@ class Weather:
         if call.paid and stubbed:
             for (group, n), answer in call.paid:
                 _pay(call.target, parsed, group, n, _entry(call.target, call.sent, (group, n)), answer)
+        if not stubbed:  # a write that failed changed nothing: the one before it can still be seen late
+            now = call.mock.clock.timestamp()
+            with self._lock:
+                self._before.update({(call.region, table): (now, old) for table, old in call.old.items()})
         if call.held is not None:
             self._hold(call, model, parsed, stubbed)
         if call.one_message:
@@ -306,57 +324,44 @@ class Weather:
             return False
         return self._strikes("empty_page", f"{call.target} {_table_of(call.sent)}")
 
-    def _empty_page(self, call: _Call, key: dict) -> dict:
-        """The answer; the next request with this key goes on where this one started."""
+    def _empty_page(self, call: _Call, key: dict, answer: dict | None = None) -> dict:
+        """The answer; every request with this key gets the page this one asked for: from moto, or `answer`."""
         page: dict = {"Count": 0, "ScannedCount": 1, "LastEvaluatedKey": copy.deepcopy(key)}
         if call.sent.get("Select") != "COUNT":
             page["Items"] = []
         with self._lock:
-            start = call.sent.get("ExclusiveStartKey")
-            self._pages[_key(call.target, call.sent, "ExclusiveStartKey")] = (key, start)
+            self._pages[_page_name(call.sent, key)] = (call.sent.get("ExclusiveStartKey"), copy.deepcopy(answer))
         self._did("empty_page", f"{call.target} on {_table_of(call.sent)}: no items, and a LastEvaluatedKey")
         return page
 
-    def _next_page(self, params: dict, call: _Call, on_moto: bool) -> None:
-        """With moto the made-up key is taken out of the request."""
-        if not self._pages or "ExclusiveStartKey" not in call.sent:
-            return
-        with self._lock:
-            name = _key(call.target, call.sent, "ExclusiveStartKey")
-            made_up, start = self._pages.get(name, (None, None))
-            if call.sent["ExclusiveStartKey"] != made_up:
-                return
-            del self._pages[name]
-        if on_moto:
-            params.pop("ExclusiveStartKey")
-            if start is not None:
-                params["ExclusiveStartKey"] = start
+    def _next_page(self, params: dict, call: _Call) -> None:
+        """moto does not know the made-up key: it gets the one the empty page was asked with."""
+        page = self._pages.get(_page_name(call.sent, call.sent.get("ExclusiveStartKey")))
+        if page is not None:
+            del params["ExclusiveStartKey"]
+            params.update({} if page[0] is None else {"ExclusiveStartKey": page[0]})
 
     # -- stale reads and pages, answered by stubs ----------------------------------------------------------------
     def _after_stub(self, call: _Call, model: Any, parsed: dict) -> None:
         from .aws import to_json
 
         body = {k: v for k, v in parsed.items() if k != "ResponseMetadata"}
-        request = to_json(model.input_shape, call.sent)
-        swapped = None
         if call.target in ("dynamodb.Query", "dynamodb.Scan") and self._page_strikes(call):
-            swapped = self._empty_page(call, _made_up_key(body))
-            following = {**call.sent, "ExclusiveStartKey": swapped["LastEvaluatedKey"]}
-            request = to_json(model.input_shape, following)
+            page = self._empty_page(call, _made_up_key(body, len(self._pages)), body)
+            _replace(parsed, body, page)
         elif self._applies("stale_read", call.target) and not _consistent(call.sent):
-            swapped = self._old_answer(call, _key(call.target, request), body)
+            name = _key(call.target, to_json(model.input_shape, call.sent))
+            old = self._old_answer(call, name, body)
+            if old is not None:
+                with self._lock:
+                    self._kept[name] = body
+                _replace(parsed, body, old)
         elif call.target.rpartition(".")[2] in _WRITES:
             with self._lock:
                 for name, read in list(self._reads.items()):
                     if read.tables & set(_tables(call.sent)):
                         read.written = call.mock.clock.timestamp()
                         self._kept.pop(name, None)  # the next stub answers with what is there now
-        if swapped is not None:
-            with self._lock:
-                self._kept[_key(call.target, request)] = body
-            for k in body:
-                del parsed[k]
-            parsed.update(copy.deepcopy(swapped))
 
     def _old_answer(self, call: _Call, name: str, body: dict) -> dict | None:
         """What the same read got before the last write, when this is the read to answer so."""
@@ -411,9 +416,7 @@ class Weather:
             if own or self._over("stale_read", table):
                 self._before.pop(place, None)
                 continue
-            old = moto_stale.items(call.region, table, attributes)
-            with self._lock:
-                self._before[place] = (call.mock.clock.timestamp(), old)
+            call.old[table] = moto_stale.items(call.region, table, attributes)
 
     # -- messages on their way to a consumer ---------------------------------------------------------------------
     def reorder(self, waiting: Any, item: tuple[Any, Any]) -> tuple[Any, Any]:
@@ -422,9 +425,8 @@ class Weather:
         behind = next((x for x in waiting.visible if x[1] is consumer and x[0] is not message), None)
         if behind is None or not self._loose("reorder", consumer) or not self._strikes("reorder", consumer.source):
             return item
-        a, b = (next(i for i, x in enumerate(waiting.visible) if x is y) for y in (item, behind))
-        waiting.visible[a], waiting.visible[b] = behind, item
-        self._did("reorder", f"{consumer.source}: {_short(behind[0].preview)} before {_short(message.preview)}")
+        waiting.swap(item, behind)
+        self._did("reorder", f"{consumer.source}: {_told(behind[0].preview)} before {_told(message.preview)}")
         return behind
 
     def again(self, delivery: str, consumer: Any, handled: list[Any]) -> list[Any]:
@@ -434,7 +436,7 @@ class Weather:
         if not self._strikes("duplicate", consumer.source):
             return []
         message = self._random("message", consumer.source).choice(handled)
-        self._did("duplicate", f"{consumer.source}: {_short(message.preview)}")
+        self._did("duplicate", f"{consumer.source}: {_told(message.preview)}")
         return [message]
 
     def _loose(self, effect: str, consumer: Any) -> bool:
@@ -487,7 +489,6 @@ def after(http_response: Any, parsed: dict, model: Any, context: dict) -> None:
 
 
 # -- requests and answers ----------------------------------------------------------------------------------------------
-_ERROR = ("code", "status", "message")
 _WRITES = ("PutItem", "UpdateItem", "DeleteItem", "BatchWriteItem", "TransactWriteItems")
 _BATCH_KEYS = ("RequestItems", "Entries", "PublishBatchRequestEntries")
 _EMPTY: dict[str, dict] = {
@@ -562,12 +563,23 @@ def _without(target: str, request: dict, places: list[tuple[str, int]]) -> dict:
     return {**request, **left}
 
 
-def _key(target: str, request: dict, *without: str) -> str:
+def _key(target: str, request: dict) -> str:
     """One text for the same request. A receive is told by its queue; ConsistentRead is no part of what is asked."""
     if target == "sqs.ReceiveMessage":
         return f"{target} {request.get('QueueUrl')}"
-    kept = {k: v for k, v in request.items() if k not in (*without, "ConsistentRead")}
+    kept = {k: v for k, v in request.items() if k != "ConsistentRead"}
     return f"{target} {json.dumps(kept, sort_keys=True, default=repr)}"
+
+
+def _page_name(request: dict, key: Any) -> str:
+    """A made-up key is one page for every request on its table or index, whatever Limit comes with it."""
+    return json.dumps([_table_of(request), request.get("IndexName"), key], sort_keys=True, default=repr)
+
+
+def _replace(parsed: dict, body: dict, new: dict) -> None:
+    for name in body:
+        del parsed[name]
+    parsed.update(copy.deepcopy(new))
 
 
 def _table_of(request: dict) -> str:
@@ -599,23 +611,31 @@ def _consistent(request: dict) -> bool:
     return any(p.get("ConsistentRead") for p in (request, *parts))
 
 
-def _made_up_key(answer: dict) -> dict:
+def _made_up_key(answer: dict, number: int) -> dict:
     """A LastEvaluatedKey for a stub's table, whose key is not known: as in the stub's own, else some name."""
-    texts = {"S": "mockkit-weather", "N": "0", "B": b"mockkit-weather"}
+    text = f"mockkit-weather-{number}"
+    texts = {"S": text, "N": f"-{number}.0001", "B": text.encode()}
     own = answer.get("LastEvaluatedKey") or {"pk": {"S": ""}}
     return {name: {kind: texts.get(kind, "") for kind in value} for name, value in own.items()}
 
 
-def _throttled(model: Any) -> dict:
-    """The service's own error for too many requests, where the operation declares it; else the common one."""
+def _throttled(model: Any) -> list[dict]:
+    """The service's own error for too many requests, where the operation declares it, and the common one."""
     from .aws import _codes, _error_shape
 
     rows, sm = _data()["throttled"], model.service_model
     row = rows.get(sm.service_name)
-    if row is None:
-        return dict(rows["*"])
-    unknown = _error_shape(sm, row["code"]) is not None and row["code"] not in _codes(model.error_shapes)
-    return dict(rows["*"] if unknown else row)
+    unknown = row and _error_shape(sm, row["code"]) is not None and row["code"] not in _codes(model.error_shapes)
+    return [rows["*"]] if row is None or unknown else [row, rows["*"]]
+
+
+def _refusal(call: _Call, row: dict) -> dict:
+    operation = call.target.rpartition(".")[2]
+    return {
+        "service": call.service,
+        "operation": operation,
+        "error": {k: row[k] for k in ("code", "status", "message")},
+    }
 
 
 def _ready(body: dict) -> tuple:
@@ -672,6 +692,25 @@ def _pay(target: str, parsed: dict, group: str, n: int, entry: Any, answer: Any)
         parsed.setdefault("Entries", []).insert(n, answer)
     elif target in ("sqs.SendMessageBatch", "sns.PublishBatch"):
         parsed.setdefault("Successful", []).append({**answer, "Id": entry["Id"]})
+
+
+def _told(text: str) -> str:
+    """What tells one message from another. A message that SNS, EventBridge or S3 put into a queue has the same first
+    lines as every other: the part the sender wrote is shown."""
+    try:
+        found = json.loads(text)
+    except ValueError:
+        found = None
+    if isinstance(found, dict):
+        records = found["Records"] if isinstance(found.get("Records"), list) else []
+        if found.get("Type") == "Notification" and isinstance(found.get("Message"), str):
+            return _told(found["Message"])
+        if "detail-type" in found:
+            return _short(f"{found['detail-type']} {json.dumps(found.get('detail'))}")
+        if records and all(isinstance(r, dict) and "s3" in r for r in records):
+            names = (f"{r.get('eventName')} {r['s3']['bucket']['name']}/{r['s3']['object']['key']}" for r in records)
+            return _short(", ".join(names))
+    return _short(text)
 
 
 def _short(value: Any) -> str:

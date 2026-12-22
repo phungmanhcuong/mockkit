@@ -287,6 +287,10 @@ with mockkit.clock.frozen():
     mockkit.clock.advance(minutes=15)  # remind_handler runs, and sees 15 minutes later
 ```
 
+Until you call `set()`, the code under test sees 1 January 1970 there (one microsecond past midnight, because programs take
+time 0 for "never"). Code that checks a certificate, a token or a date field needs a real date: call `mockkit.clock.set(...)`
+first.
+
 A test that ends before a delayed message is visible fails and says how far to move the clock.
 
 ## When a link breaks

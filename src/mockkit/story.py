@@ -529,8 +529,9 @@ class Story:
         stack = self._stack.__dict__.setdefault("steps", [])
         outer, self._outer = self._outer, self._outer or step
         stack.append(step)
-        try:
-            yield
+        try:  # a When is the code under test, also a handler written in the test file
+            with self.kit.aws.access.as_role() if step.keyword == "When" else nullcontext():
+                yield
         finally:
             stack.pop()
             self._outer = outer
@@ -595,10 +596,13 @@ class Story:
                 self.kit.clock.timestamp(),
                 (message.record["eventSourceARN"], message.record["attributes"]["MessageDeduplicationId"]),
             )
-            if now - self._deduplicated.get(key, -DEDUPLICATION_SECONDS) < DEDUPLICATION_SECONDS:
+            with self._waiting.lock:  # two threads may send the same id
+                duplicate = now - self._deduplicated.get(key, -DEDUPLICATION_SECONDS) < DEDUPLICATION_SECONDS
+                if not duplicate:
+                    self._deduplicated[key] = now
+            if duplicate:
                 self._moto(message, "delete")  # accepted, and not delivered
                 return
-            self._deduplicated[key] = now
         self._send(message)
 
     def _sender(self) -> tuple[str, tuple[Consumer, ...], Step | None]:
@@ -698,9 +702,11 @@ class Story:
         while (item := self._waiting.next(only)) is not None:
             message, c = self.kit.weather.reorder(self._waiting, item)
             if c.poller:
-                self._poll(c, self._waiting.take(c, c.batch_size))
+                if batch := self._waiting.take(c, c.batch_size):
+                    self._poll(c, batch)
                 continue
-            self._waiting.remove(message, c)
+            if not self._waiting.remove(message, c):  # another thread hands it over
+                continue
             for _ in range(2 if self._delivery == "twice" else 1):
                 self._run_now(message, c)
 
@@ -724,12 +730,14 @@ class Story:
         clock = self.kit.clock
         started, wall = clock.now(), time.monotonic()
         context = LambdaContext(c, region, request, clock, started) if c.runtime else None
-        self._running += 1
+        with self._waiting.lock:
+            self._running += 1
         try:
             with self._inside(step), lambda_env(context, region) if context else nullcontext():
                 value = c.handler(event, context)
         finally:
-            self._running -= 1
+            with self._waiting.lock:
+                self._running -= 1
         if inspect.iscoroutine(value):
             value.close()
             raise MockError("the handler returned a coroutine: AWS Lambda calls a plain function")
@@ -774,7 +782,7 @@ class Story:
             m.backoff = m.deleted = False
             m.receipt = self._moto(m, "receive") or f"mockkit-receipt-{m.group}-{m.receives + 1}"
             records += m.deliver(clock.millis())["Records"]
-        c.in_flight += batch
+        self._waiting.start(batch, c)
         result: Result[Any] = Result(step, self)
         result._checked = True  # a function error is the poller's business, not the test's
         failed: list[Message] = []
@@ -798,7 +806,7 @@ class Story:
                 self._fail(step, e)
             raise
         finally:
-            c.in_flight = [m for m in c.in_flight if m not in batch]
+            self._waiting.done(batch, c)
         handled = [m for m in batch if m not in failed]
         for m in handled:
             self._moto(m, "delete")
