@@ -1,0 +1,162 @@
+[
+  {
+    "rule": "dynamodb.query.empty-page-with-key",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto"
+    ],
+    "note": ""
+  },
+  {
+    "rule": "events.rule.disabled-does-not-deliver",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto",
+      "mockkit-flow"
+    ],
+    "note": "moto delivers while the rule is disabled: expect a difference in moto mode; nothing reaches a flow consumer yet: routing not in flows yet"
+  },
+  {
+    "rule": "events.rule.pattern-selects",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto",
+      "mockkit-flow"
+    ],
+    "note": "nothing reaches a flow consumer yet: routing not in flows yet"
+  },
+  {
+    "rule": "lambda.context.fields",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-flow"
+    ],
+    "note": "a flow's context has no identity and no client_context: compare the fields"
+  },
+  {
+    "rule": "lambda.invoke.async-max-1mb",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-stub"
+    ],
+    "note": "mockkit refuses it from the documented limit (docs/limits.md): compare the error code, users report RequestEntityTooLargeException"
+  },
+  {
+    "rule": "lambda.invoke.dry-run-is-204",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-stub"
+    ],
+    "note": "seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot)"
+  },
+  {
+    "rule": "lambda.invoke.event-is-202",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-stub"
+    ],
+    "note": "seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot)"
+  },
+  {
+    "rule": "lambda.invoke.function-error-is-200",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-stub"
+    ],
+    "note": "seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot); mockkit's error JSON has errorMessage and errorType only: compare the keys"
+  },
+  {
+    "rule": "lambda.invoke.sync-max-6mb",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-stub"
+    ],
+    "note": "mockkit refuses it from the documented limit (docs/limits.md): compare the error code, users report RequestEntityTooLargeException"
+  },
+  {
+    "rule": "lambda.sqs.batch-item-failures",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-flow"
+    ],
+    "note": "seen on AWS by hand on 2026-12-20 (docs/flows.md, no snapshot): only the listed message came back"
+  },
+  {
+    "rule": "lambda.sqs.batch-of-several-records",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-flow"
+    ],
+    "note": "seen on AWS by hand on 2026-12-20 (docs/flows.md, no snapshot): which messages share a batch varies, because AWS polls in parallel"
+  },
+  {
+    "rule": "lambda.sqs.whole-batch-returns",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-flow"
+    ],
+    "note": "not observed on AWS so far (docs/flows.md: that run ended first)"
+  },
+  {
+    "rule": "s3.event.copy",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto",
+      "mockkit-flow"
+    ],
+    "note": "nothing reaches a flow consumer yet: routing not in flows yet"
+  },
+  {
+    "rule": "s3.event.delete",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto",
+      "mockkit-flow"
+    ],
+    "note": "moto's removed event has a size and an eTag, and no sequencer: compare with what AWS sends; nothing reaches a flow consumer yet: routing not in flows yet"
+  },
+  {
+    "rule": "s3.event.key-encoding",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto",
+      "mockkit-flow"
+    ],
+    "note": "moto encodes the slash as %2F: compare with what AWS sends; nothing reaches a flow consumer yet: routing not in flows yet"
+  },
+  {
+    "rule": "s3.event.multipart-upload",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto",
+      "mockkit-flow"
+    ],
+    "note": "moto sends a second event, ObjectCreated:Put: expect a difference in moto mode; nothing reaches a flow consumer yet: routing not in flows yet"
+  },
+  {
+    "rule": "sqs.delay.hides-message",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto",
+      "mockkit-flow"
+    ],
+    "note": ""
+  },
+  {
+    "rule": "sqs.fifo.group-blocked-while-in-flight",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto",
+      "mockkit-flow"
+    ],
+    "note": "a flow hands over g2 while g1 is still in flight: expect a difference in flow mode"
+  },
+  {
+    "rule": "sqs.receipt-handle.of-an-earlier-receive",
+    "since": "2026-12-22",
+    "ran_on": [
+      "mockkit-moto"
+    ],
+    "note": "moto deletes the message with the old handle; AWS documents that it might not be deleted"
+  }
+]

@@ -1,0 +1,67 @@
+{
+ "about": "The definition of done, in one place: tools/dod_guard.py (pull requests), tools/dodlock.py (local agent runs) and tests/test_dod_freeze_list.py (CODEOWNERS is equal to it) read this file. Patterns are CODEOWNERS patterns. Page: docs/definition-of-done.md",
+ "frozen": [
+  "/tests/",
+  "/examples/",
+  "/conformance/",
+  "/fidelity/",
+  "/tools/",
+  "/.github/",
+  "/.gitignore",
+  "/pyproject.toml",
+  "/uv.lock",
+  "/sonar-project.properties",
+  "/CONTRIBUTING.md",
+  "/docs/definition-of-done.md",
+  "/docs/services.md",
+  "/docs/data/"
+ ],
+ "owner_review": [
+  "/src/mockkit/pytest_plugin.py",
+  "/src/mockkit/data/",
+  "/src/mockkit/schema/"
+ ],
+ "settings_files": [
+  "conftest.py",
+  "pytest.ini",
+  ".pytest.ini",
+  "pytest.toml",
+  ".pytest.toml",
+  "tox.ini",
+  "setup.cfg",
+  ".coveragerc",
+  ".coveragerc.toml",
+  "mypy.ini",
+  ".mypy.ini",
+  "ruff.toml",
+  ".ruff.toml",
+  "uv.toml",
+  "pyproject.toml",
+  "sitecustomize.py",
+  "usercustomize.py",
+  "*.pth"
+ ],
+ "settings_files_allowed": [
+  "pyproject.toml",
+  "tests/conftest.py",
+  "examples/conftest.py",
+  "examples/auto/pytest.ini",
+  "examples/events/conftest.py",
+  "examples/flows/conftest.py",
+  "examples/howto/conftest.py",
+  "examples/mockito/conftest.py",
+  "examples/pyjson/conftest.py",
+  "examples/setup/pytest.ini",
+  "examples/stories/conftest.py"
+ ],
+ "code_folders": ["conformance", "examples", "fidelity", "src/mockkit", "tests", "tools"],
+ "checks": [
+  ["-m", "ruff", "check", "--config", "pyproject.toml", "."],
+  ["-m", "ruff", "format", "--check", "--config", "pyproject.toml", "."],
+  ["-m", "mypy", "--config-file", "pyproject.toml", "src"],
+  ["-m", "coverage", "run", "--rcfile=pyproject.toml", "-m", "pytest", "-q", "-c", "pyproject.toml", "--junitxml={junit}", "-o", "junit_family=xunit1"],
+  ["-m", "coverage", "report", "--rcfile=pyproject.toml"],
+  ["-I", "tools/run_proof.py", "junit", "{junit}"],
+  ["-I", "tools/run_proof.py", "canary"]
+ ]
+}

@@ -434,6 +434,7 @@ def test_https_async_client():
             return await c.search(index="p", body={})
         finally:
             await c.close()
+            await asyncio.sleep(0.25)  # aiohttp: a TLS connection closes after `close()` returns ("Graceful Shutdown")
 
     with HttpMock([osk.search_stub("p", osk.search([osk.hit("p", "1", {})]))], tls=True) as m:
         assert asyncio.run(run(m))["hits"]["total"]["value"] == 1

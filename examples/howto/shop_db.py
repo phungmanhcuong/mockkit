@@ -48,6 +48,7 @@ def get_order_data_api(order_id: str) -> dict | None:
         secretArn=os.environ["DB_SECRET_ARN"],
         sql="SELECT id, customer, total FROM orders WHERE id = :id",
         parameters=[{"name": "id", "value": {"stringValue": order_id}}],
+        includeResultMetadata=True,
     )
     names = [c["name"] for c in r["columnMetadata"]]
     rows = [[next(iter(f.values())) for f in rec] for rec in r["records"]]

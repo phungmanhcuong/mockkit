@@ -53,10 +53,10 @@ def main(argv: list[str] | None = None) -> int:
             from .aws import AwsMock
 
             doc: dict = load(a.file)
-            AwsMock(doc.get("aws", []))  # AWS stubs: botocore model checks (raises MockError -> exit 2)
+            notes = AwsMock(doc.get("aws", [])).notes  # botocore model checks (raises MockError -> exit 2)
             spec_path = a.spec or (doc.get("openapi") and str(Path(a.file).parent / str(doc["openapi"])))
             problems = openapi.check(openapi.load_spec(spec_path), doc.get("http", [])) if spec_path else []
-            print("\n".join(problems) or f"{a.file}: ok")
+            print("\n".join([*(f"note: {n}" for n in notes), *(problems or [f"{a.file}: ok"])]))
             return 1 if problems else 0
         else:
             from .llm import fake
@@ -78,6 +78,8 @@ def _doctor(root: Path) -> str:
 
     import botocore
 
+    from .age import doubts
+
     rows = []
     for f in sorted(root.rglob("*.json")):
         try:
@@ -88,7 +90,7 @@ def _doctor(root: Path) -> str:
             continue
         head = doc.get("recorded")
         if not isinstance(head, dict) or "date" not in head:
-            rows.append((date.max, f"{f}: no recording header (hand-written or recorded before 0.11)"))
+            rows.append((date.max, f"{f}: no recording header, age unknown (hand-written or recorded before 0.11)"))
             continue
         try:
             when = date.fromisoformat(str(head["date"]))
@@ -99,7 +101,8 @@ def _doctor(root: Path) -> str:
         regions = ",".join(head.get("regions", [])) or "-"
         note = "" if head.get("botocore") == botocore.__version__ else " (a different botocore is installed)"
         line = f"{f}: {when} ({age} days) botocore {head.get('botocore', '?')} -> {botocore.__version__}{note}"
-        rows.append((when, f"{line}; Regions {regions}"))
+        why = "".join(f"; record again: {w}" for w in doubts(head))
+        rows.append((when, f"{line}; Regions {regions}{why}"))
     rows.sort(key=lambda r: r[0])
     return "\n".join(r[1] for r in rows) or f"{root}: no mock files with AWS stubs"
 

@@ -17,7 +17,14 @@ uv run mypy src                                       # types (strict)
 uv run pytest                                         # library tests + examples + docs checks
 ```
 
-CI runs the same on Python 3.10, 3.13 and 3.14.
+CI runs the same on Python 3.10, 3.13 and 3.14, and then checks from outside pytest that every test ran.
+
+## The definition of done
+
+Tests, examples, AWS snapshots, tools, workflows and settings are frozen: a pull request that changes them needs the
+label `dod-change` from the owner. New tests are such a change too; after adding some, run
+`uv run python -I tools/run_proof.py counts --write`. What is frozen, how an agent works against it, and how to dispute
+a check that is wrong: [The definition of done](docs/definition-of-done.md).
 
 ## Rules for changes
 

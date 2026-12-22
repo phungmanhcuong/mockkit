@@ -56,7 +56,7 @@ def test_two_stubs_for_two_regions_each_answer_their_own():
                     "operation": "GetQueueAttributes",
                     "region": r,
                     "lenient": True,
-                    "response": {"Attributes": {"R": r}},
+                    "response": {"Attributes": {"QueueArn": r}},
                 }
                 for r in ("us-east-1", "eu-west-1")
             ]
@@ -64,7 +64,7 @@ def test_two_stubs_for_two_regions_each_answer_their_own():
     )
     with k:
         got = [
-            boto3.client("sqs", region_name=r).get_queue_attributes(QueueUrl=Q)["Attributes"]["R"]
+            boto3.client("sqs", region_name=r).get_queue_attributes(QueueUrl=Q)["Attributes"]["QueueArn"]
             for r in ("eu-west-1", "us-east-1")
         ]
     assert got == ["eu-west-1", "us-east-1"]

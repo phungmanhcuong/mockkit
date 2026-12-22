@@ -13,6 +13,10 @@
     "openapi": {
       "type": "string"
     },
+    "limits": {
+      "description": "Requests over documented AWS limits: true refuses them as AWS does (default), \"warn\" only warns, false does nothing. Wins over Kit(limits=...) and ini mockkit_limits.",
+      "enum": [true, false, "warn"]
+    },
     "recorded": {
       "description": "Written by --mockkit-record: when, with which botocore and mockkit, and in which Regions.",
       "type": "object",
@@ -73,6 +77,32 @@
           "region": {
             "type": "string",
             "description": "Answer only calls from a client in this Region; from another Region AWS says the resource does not exist"
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "Refuse this stub at load when its answer leaves out a member the botocore model calls required (ini mockkit_complete_answers says it for every stub)"
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "With mockkit_complete_answers: this answer is short on purpose"
+          },
+          "strict_pages": {
+            "type": "boolean",
+            "description": "This stub is one page of a listing: the next strict_pages stub answers only the token this one returned"
+          },
+          "idempotent": {
+            "type": "string",
+            "description": "The request parameter that makes a start idempotent (ClientRequestToken): the same value gets the same answer again, not counted for times; with other parameters it is IdempotentParameterMismatchException"
+          },
+          "paged": {
+            "type": "object",
+            "required": ["list", "size"],
+            "additionalProperties": false,
+            "properties": {
+              "list": {"type": "string", "description": "The list in the response, e.g. Blocks"},
+              "size": {"type": "integer", "minimum": 1, "description": "The largest page, and the page without MaxResults"}
+            },
+            "description": "Serve the list of the response in pages of MaxResults, with a NextToken"
           },
           "open_enums": {
             "type": "boolean",
@@ -347,11 +377,13 @@
     "expect": {
       "description": "Checked when the test body has passed, with the mocks still on. Exact: nothing more and nothing less. Match operators ($regex, $exists, $json, $unordered) work inside messages and items.",
       "type": "object",
+      "minProperties": 1,
       "additionalProperties": false,
       "properties": {
         "queues": {
           "description": "Queue name -> every message it must hold (JSON bodies as JSON), in any order; in order for a .fifo queue.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "array"
           }
@@ -359,6 +391,7 @@
         "tables": {
           "description": "Table name -> every item it must hold, in any order.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "array",
             "items": {
@@ -369,6 +402,7 @@
         "buckets": {
           "description": "Bucket name -> every key it must hold, with its content.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "object",
             "additionalProperties": {
@@ -408,6 +442,7 @@
         "calls": {
           "description": "Call -> how often it must have happened, e.g. {\"sqs.SendMessage\": 1, \"s3.DeleteObject\": 0}.",
           "type": "object",
+          "minProperties": 1,
           "additionalProperties": {
             "type": "integer",
             "minimum": 0
@@ -470,7 +505,17 @@
             "enum": [
               "connection_reset",
               "empty_response"
-            ]
+            ],
+            "description": "The connection breaks instead of the answer, or in the middle of it with after_rows"
+          },
+          "after_rows": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With fault: break the connection after this many rows"
+          },
+          "connect": {
+            "const": true,
+            "description": "The stub answers a login instead of a statement: with error, fault or delay"
           },
           "last_insert_id": {
             "type": "integer",
@@ -571,6 +616,17 @@
             "writer",
             "reader"
           ]
+        },
+        "reader_instance_id": {
+          "type": "string",
+          "description": "@@aurora_server_id of the reader endpoint ({mysql_reader_port})"
+        },
+        "open_transactions": {
+          "enum": [
+            "fail",
+            "ignore"
+          ],
+          "description": "What a missing commit does: fail (the default) fails the test, ignore lets it through"
         }
       }
     },

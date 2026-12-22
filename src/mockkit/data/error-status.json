@@ -1,0 +1,142 @@
+[
+ {
+  "for": "any",
+  "source": "https://docs.aws.amazon.com/kms/latest/APIReference/CommonErrors.html",
+  "checked": "2026-12-22",
+  "status": {
+   "400": ["MalformedHttpRequestException", "RequestAbortedException", "ThrottlingException", "ValidationError"],
+   "401": ["NotAuthorized"],
+   "403": ["AccessDeniedException", "ExpiredTokenException", "IncompleteSignature", "OptInRequired",
+    "UnrecognizedClientException"],
+   "404": ["UnknownOperationException"],
+   "408": ["RequestTimeoutException"],
+   "413": ["RequestEntityTooLargeException"],
+   "500": ["InternalFailure"],
+   "503": ["ServiceUnavailable"]
+  }
+ },
+ {
+  "for": "any",
+  "source": "https://docs.aws.amazon.com/STS/latest/APIReference/CommonErrors.html",
+  "checked": "2026-12-22",
+  "note": "the older common-errors list; its rows the page above does not have",
+  "status": {
+   "400": ["InvalidParameterCombination", "InvalidParameterValue", "InvalidQueryParameter", "MissingAction",
+    "MissingParameter", "RequestExpired"],
+   "403": ["InvalidClientTokenId", "MissingAuthenticationToken"],
+   "404": ["MalformedQueryString"]
+  }
+ },
+ {
+  "for": "any",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html",
+  "checked": "2026-12-22",
+  "status": {
+   "500": ["InternalServerError"]
+  }
+ },
+ {
+  "for": "any",
+  "source": "botocore 1.43.117: most services that model this name give it 503",
+  "checked": "2026-12-22",
+  "status": {
+   "503": ["ServiceUnavailableException"]
+  }
+ },
+ {
+  "for": "any",
+  "unverified": true,
+  "source": "mockkit's choice: no AWS page read gives the number. S3 lists AccessDenied as 403; the SDK guide lists RequestTimeout as a transient code (https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html) and RequestTimeoutException is 408",
+  "checked": "2026-12-22",
+  "status": {
+   "403": ["AccessDenied"],
+   "408": ["RequestTimeout"]
+  }
+ },
+ {
+  "for": "protocol:json",
+  "source": "https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html",
+  "checked": "2026-12-22",
+  "note": "services that speak AWS JSON answer 400 where REST and Query services answer 403",
+  "status": {
+   "400": ["AccessDeniedException", "IncompleteSignatureException", "MissingAuthenticationTokenException",
+    "RequestLimitExceeded", "UnrecognizedClientException"]
+  }
+ },
+ {
+  "for": "service:s3",
+  "source": "https://docs.aws.amazon.com/AmazonS3/latest/developerguide/ErrorResponses.html",
+  "checked": "2026-12-22",
+  "status": {
+   "301": ["PermanentRedirect", "PermanentRedirectControlError"],
+   "304": ["NotModified"],
+   "307": ["Redirect", "TemporaryRedirect"],
+   "400": ["AccessControlListNotSupported", "AmbiguousGrantByEmailAddress", "AuthorizationHeaderMalformed",
+    "AuthorizationQueryParametersError", "BadDigest", "BucketHasAccessPointsAttached", "ConnectionClosedByRequester",
+    "CredentialsNotSupported", "DeviceNotActiveError", "EndpointNotFound", "EntityTooLarge", "EntityTooSmall",
+    "ExpiredToken", "IllegalLocationConstraintException", "IllegalVersioningConfigurationException",
+    "IncompleteBody", "IncorrectEndpoint", "IncorrectNumberOfFilesInPostRequest", "InlineDataTooLarge",
+    "InvalidAccessPoint", "InvalidAccessPointAliasError", "InvalidArgument", "InvalidBucketAclWithObjectOwnership",
+    "InvalidBucketName", "InvalidBucketOwnerAWSAccountID", "InvalidDigest", "InvalidEncryptionAlgorithmError",
+    "InvalidHostHeader", "InvalidHttpMethod", "InvalidLocationConstraint", "InvalidPart", "InvalidPartOrder",
+    "InvalidPolicyDocument", "InvalidRequest", "InvalidSessionException", "InvalidSignature", "InvalidStorageClass",
+    "InvalidTag", "InvalidTargetBucketForLogging", "InvalidToken", "InvalidURI", "KMS.DisabledException",
+    "KMS.InvalidKeyUsageException", "KMS.KMSInvalidStateException", "KMS.NotFoundException", "KeyTooLongError",
+    "MalformedACLError", "MalformedPOSTRequest", "MalformedPolicy", "MalformedXML", "MaxMessageLengthExceeded",
+    "MaxPostPreDataLengthExceededError", "MetadataTooLarge", "MissingRequestBodyError", "MissingSecurityHeader",
+    "NoLoggingStatusForKey", "NotDeviceOwnerError", "RequestHeaderSectionTooLarge", "RequestTimeout",
+    "RequestTorrentOfBucketError", "ResponseInterrupted", "ServerSideEncryptionConfigurationNotFoundError",
+    "TagPolicyException", "TokenCodeInvalidError", "TokenRefreshRequired", "TooManyAccessPoints", "TooManyBuckets",
+    "TooManyMultiRegionAccessPointregionsError", "TooManyMultiRegionAccessPoints", "UnexpectedContent",
+    "UnresolvableGrantByEmailAddress", "UnsupportedArgument", "UnsupportedSignature", "UserKeyMustBeSpecified"],
+   "403": ["AccessDenied", "AccountProblem", "AllAccessDisabled", "InvalidAccessKeyId", "InvalidObjectState",
+    "InvalidPayer", "InvalidRegion", "InvalidSecurity", "MissingAuthenticationToken", "NotSignedUp",
+    "RequestTimeTooSkewed", "SignatureDoesNotMatch", "UnauthorizedAccessError", "UnexpectedIPError"],
+   "404": ["NoSuchAccessPoint", "NoSuchAsyncRequest", "NoSuchBucket", "NoSuchBucketPolicy",
+    "NoSuchCORSConfiguration", "NoSuchKey", "NoSuchLifecycleConfiguration", "NoSuchMultiRegionAccessPoint",
+    "NoSuchObjectLockConfiguration", "NoSuchPart", "NoSuchTagSet", "NoSuchUpload", "NoSuchVersion",
+    "NoSuchWebsiteConfiguration", "NoTransformationDefined", "ObjectLockConfigurationNotFoundError",
+    "OwnershipControlsNotFoundError"],
+   "405": ["MethodNotAllowed"],
+   "409": ["AccessPointAlreadyOwnedByYou", "BucketAlreadyExists", "BucketAlreadyOwnedByYou", "BucketNotEmpty",
+    "ClientTokenConflict", "ConditionalRequestConflict", "InvalidBucketState", "OperationAborted",
+    "RestoreAlreadyInProgress"],
+   "411": ["MissingContentLength"],
+   "412": ["PreconditionFailed", "RequestIsNotMultiPartContent"],
+   "416": ["InvalidRange"],
+   "500": ["InternalError"],
+   "501": ["NotImplemented"],
+   "503": ["ServiceUnavailable", "SlowDown"]
+  }
+ },
+ {
+  "for": "service:ec2",
+  "source": "https://docs.aws.amazon.com/ec2/latest/devguide/errors-overview.html",
+  "checked": "2026-12-22",
+  "note": "the page's server error codes; it says 500-series and gives no number",
+  "status": {
+   "500": ["BandwidthLimitExceeded", "InsufficientAddressCapacity", "InsufficientCapacity",
+    "InsufficientHostCapacity", "InsufficientInstanceCapacity", "InsufficientReservedInstanceCapacity",
+    "InsufficientVolumeCapacity", "InternalError", "RequestLimitExceeded", "ServerInternal", "Unavailable"]
+  }
+ },
+ {
+  "for": "service:sqs",
+  "source": "https://github.com/boto/botocore/blob/1.31.80/botocore/data/sqs/2012-11-05/service-2.json",
+  "checked": "2026-12-22",
+  "note": "the code AWS sends for an exception name; the last model with these codes, because the SQS model of today leaves them out",
+  "wire": {
+   "BatchEntryIdsNotDistinct": "AWS.SimpleQueueService.BatchEntryIdsNotDistinct",
+   "BatchRequestTooLong": "AWS.SimpleQueueService.BatchRequestTooLong",
+   "EmptyBatchRequest": "AWS.SimpleQueueService.EmptyBatchRequest",
+   "InvalidBatchEntryId": "AWS.SimpleQueueService.InvalidBatchEntryId",
+   "MessageNotInflight": "AWS.SimpleQueueService.MessageNotInflight",
+   "PurgeQueueInProgress": "AWS.SimpleQueueService.PurgeQueueInProgress",
+   "QueueDeletedRecently": "AWS.SimpleQueueService.QueueDeletedRecently",
+   "QueueDoesNotExist": "AWS.SimpleQueueService.NonExistentQueue",
+   "QueueNameExists": "QueueAlreadyExists",
+   "TooManyEntriesInBatchRequest": "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
+   "UnsupportedOperation": "AWS.SimpleQueueService.UnsupportedOperation"
+  }
+ }
+]

@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .age import doubts
 from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
 from .http import HttpMock, SigV4Credentials
 from .mysql import MysqlMock
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
-from .spec import MockError, load, prepare_doc
+from .spec import MockError, check_operators, load, prepare_doc
 from .tlsutil import TlsMaterial
 
 __all__ = ["Kit", "AwsMock", "HttpMock", "MockError", "Call", "load"]
@@ -35,10 +37,12 @@ class Kit:
         apply_env: bool = True,
         aws: bool = True,
         tls: bool = False,
-        limits: bool = True,
+        limits: bool | str = True,
         require_sigv4: str | None = None,
         sigv4_credentials: SigV4Credentials | None = None,
         opensearch: dict | None = None,
+        complete_answers: bool = False,
+        strict_age: bool | int = False,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -49,19 +53,21 @@ class Kit:
         self.base, self.record, self.strict = Path(base), record, strict
         self.aws_on = aws  # False: AWS calls are left to another tool (a simulator, moto, LocalStack)
         self.fill = fill  # --mockkit-fill: a missing mock file is fine, write_suggestions() creates it
+        self.strict_age = strict_age  # an old recording is an error; a number is the limit in days
+        self._age_notes: list[str] = []
         self.settle = float(settle)  # seconds the end check waits for late calls while a stub is unused
         self._thread = 0  # id of the thread that entered the Kit (the test's thread)
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
         self._gave_up = False  # a drain already timed out
         self.moto, self._moto = tuple(moto), None
-        self.aws = AwsMock(record=record, limits=limits)
+        self.aws = AwsMock(record=record, limits=limits, complete_answers=complete_answers)
         self.clock = self.aws.clock  # one clock: event times, S3 sequencers, SQS delays (see clock.py)
         self.aws.moto = self.moto
         self.http = HttpMock(
             tls=tls, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials, opensearch=opensearch
         )
         self.http.clock = self.clock  # signature dates and search contexts follow it once the test moved it
-        self.mysql = MysqlMock(tls=tls)
+        self.mysql = MysqlMock(tls=tls, clock=self.clock)
         self._twins: list[tuple[dict, dict]] = []  # (mysql stub, its rds-data twin)
         self.mysql_wanted = False  # a file has `mysql` stubs or `mysql_server`: the server starts with the test
         self._tls_on = tls
@@ -73,6 +79,7 @@ class Kit:
         self._env, self._apply_env = dict(env or {}), apply_env  # the pytest plugin sets env through monkeypatch
         self._env_before: dict[str, str | None] = {}
         self._entered = self._settled = False
+        self._file_limits = False  # a file set `limits`: the first one (the test's own) wins over later files
         for f in files:
             self.load(f)
 
@@ -84,18 +91,34 @@ class Kit:
             return {}
         doc = load(p) if not self.fill else self._load_skipping_todo(p)
         self.files.append(p)
+        self._check_age(doc, p)
         return self._add(doc, p.parent, p.name)
+
+    def _check_age(self, doc: dict, p: Path) -> None:
+        """A recording whose botocore is far from the installed one is noted, and refused with `strict_age`."""
+        if self.record or not doc.get("aws"):  # recording now: the old answers are replaced
+            return
+        name = f"{p.parent.name}/{p.name}"
+        if "recorded" not in doc:
+            if self.strict_age is not False:
+                self._age_notes.append(f"{name}: age unknown: no recording header (hand-written, or from before 0.11)")
+            return
+        days = None if isinstance(self.strict_age, bool) else self.strict_age
+        why = doubts(doc["recorded"], days)
+        if why:
+            text = f"{name}: {'; '.join(why)}. Record it again (--mockkit-record)"
+            if self.strict_age is not False:
+                raise MockError(f"{text}, or run without --mockkit-strict-age")
+            self._age_notes.append(text)
 
     @staticmethod
     def _load_skipping_todo(p: Path) -> dict:
         """--mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the
         test. Another test that shares the file (pytest-xdist) may have just added it."""
-        import json
-
-        from .spec import unfinished
+        from .spec import read_file, unfinished
 
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            raw = read_file(p)
         except (OSError, ValueError) as e:
             raise MockError(f"mock file {p}: {e}") from None
         if isinstance(raw, dict):
@@ -129,6 +152,8 @@ class Kit:
             self._add_checked(doc, folder)
             self.http.configure(doc, name)
             self.scene.add(doc, name, folder)  # last: it only changes the scene when everything in it is valid
+            if "limits" in doc and not self._file_limits:
+                self.aws.limits, self._file_limits = doc["limits"], True
             return doc
         except BaseException:  # a file that fails to load leaves nothing behind
             del self.aws.entries[n_aws:]
@@ -194,8 +219,9 @@ class Kit:
             ]
 
     def _fill_aws_endpoints(self) -> None:
-        """`{mysql_host}` / `{mysql_port}` inside an AWS stub's response: the endpoint a DescribeDBInstances shows."""
-        values = {"{mysql_host}": self.mysql.host, "{mysql_port}": self.mysql.port}
+        """`{mysql_host}` / `{mysql_port}` (and `{mysql_reader_...}`) inside an AWS stub's response: the endpoint a
+        DescribeDBInstances shows."""
+        values = self.mysql.places()
 
         def fill(v: Any) -> Any:
             if isinstance(v, dict):
@@ -203,12 +229,17 @@ class Kit:
             if isinstance(v, list):
                 return [fill(x) for x in v]
             if isinstance(v, str) and v in values:
-                return values[v]  # the whole value: a port stays a number
+                return values[v]()  # the whole value: a port stays a number
+            for key in values if isinstance(v, str) and "{mysql_" in v else ():  # inside a secret's JSON text
+                port = key.endswith("_port}")
+                v = v.replace(f'"{key}"', str(values[key]()) if port else f'"{key}"')
+                v = v.replace(key, str(values[key]())) if key in v else v
             return v
 
         for e in self.aws.entries:
-            if "response" in e and _wants_mysql([e]):
-                e["response"] = fill(e["response"])
+            for part in ("response", "_versions"):
+                if part in e and _wants_mysql(e[part]):
+                    e[part] = fill(e[part])
 
     @property
     def tls(self) -> bool:
@@ -216,10 +247,8 @@ class Kit:
         return bool(self._tls_on)
 
     def _mysql_value(self, key: str) -> str:
-        """`{mysql_host}`, `{mysql_port}` or `{mysql_url}` of the test's MySQL server (started if it was not)."""
-        return {"{mysql_host}": lambda: self.mysql.host, "{mysql_port}": lambda: str(self.mysql.port)}.get(
-            key, lambda: self.mysql.url
-        )()
+        """The address behind a MySQL placeholder (the server is started if it was not)."""
+        return str(self.mysql.places()[key]())
 
     def _ca(self) -> str:
         """The CA file of a `tls=True` test (shared by the HTTP and MySQL servers)."""
@@ -295,7 +324,7 @@ class Kit:
     def environment(self, extra: dict[str, str] | None = None, part: str | None = None) -> dict[str, str]:
         """The environment variables of this test: `env` from the mock files, then `extra` (the marker's `env=`,
         which wins). `{url}` is the HTTP server, `{ca}` the CA file of a `tls=True` test, `{mysql_host}` /
-        `{mysql_port}` / `{mysql_url}` the MySQL server,
+        `{mysql_port}` / `{mysql_url}` the MySQL server (`{mysql_reader_host}` / ... its reader endpoint),
         `{queue.NAME}` a declared queue's URL, `{topic.NAME}` a topic's
         ARN; other braces are kept as they are. `part="before"` gives the values that need nothing from the
         start (set before the resources are made), `part="after"` the others."""
@@ -303,17 +332,14 @@ class Kit:
 
         out = {}
         for k, v in {**self.scene.env, **(extra or {})}.items():
-            late = (
-                any(k in v for k in ("{url}", "{ca}", "{mysql_host}", "{mysql_port}", "{mysql_url}"))
-                or PLACE.search(v) is not None
-            )
+            late = any(k in v for k in ("{url}", "{ca}", *self.mysql.places())) or PLACE.search(v) is not None
             if part is not None and late != (part == "after"):
                 continue
             if late:
                 v = self.scene.expand(k, v)
                 v = v.replace("{url}", self.url) if "{url}" in v else v
                 v = v.replace("{ca}", self._ca()) if "{ca}" in v else v
-                for key in ("{mysql_host}", "{mysql_port}", "{mysql_url}"):
+                for key in self.mysql.places():
                     if key in v:
                         v = v.replace(key, self._mysql_value(key))
             out[k] = v
@@ -427,13 +453,38 @@ class Kit:
             self._moto = None
 
     def table(
-        self, name: str, *items: dict, key: str = "pk", sort: str | None = None, region: str | None = None
+        self,
+        name: str,
+        *items: dict,
+        key: str = "pk",
+        sort: str | None = None,
+        region: str | None = None,
+        stream: bool | str = False,
     ) -> Any:
-        """With moto: create a DynamoDB table holding these items; returns the boto3 Table."""
+        """With moto: create a DynamoDB table holding these items; returns the boto3 Table. `stream=True` turns its
+        stream on for later writes (NEW_AND_OLD_IMAGES; or name another StreamViewType)."""
         self._needs_moto("dynamodb")
         from . import moto_backend
 
-        return moto_backend.table(name, items, key, sort, region)
+        return moto_backend.table(name, items, key, sort, region, stream)
+
+    def stream(self, name: str, *, shards: int = 1, region: str | None = None) -> str:
+        """With moto: create a Kinesis data stream and return its name."""
+        self._needs_moto("kinesis")
+        from . import moto_backend
+
+        return moto_backend.stream(name, shards, region)
+
+    def invoke(
+        self, handler: Callable[..., Any], event: dict, *, function_name: str | None = None, timeout: float = 3.0
+    ) -> Any:
+        """Call a Lambda handler as AWS does: a copy of the event, a context object, AWS_LAMBDA_FUNCTION_NAME and
+        AWS_REGION set. For an HTTP request (`sources.rest_api`, `http_api`, `function_url`, `alb`) the answer is
+        checked against the format AWS documents and returned as a `sources.Response` (`.status`, `.headers`,
+        `.json()`); for any other event the handler's own value is returned. An error of the handler is raised."""
+        from . import sources
+
+        return sources.invoke(self, handler, event, function_name=function_name, timeout=timeout)
 
     def queue(self, name: str, region: str | None = None) -> str:
         """With moto: create an SQS queue and return its URL."""
@@ -664,6 +715,7 @@ class Kit:
 
         if match is not None and not isinstance(match, dict):
             raise MockError(f"{label}: match must be an object, e.g. {{'json': {{'amount': 3000}}}}; got {match!r}")
+        check_operators(match, f"{label}: match")  # `"$exists": "false"` would make times=0 pass
         text = json.dumps(match, default=repr) if match is not None else ""
         unknown = sorted(set(REF.findall(text)) - self.memory.names)
         if unknown:  # a misspelt name would be compared as plain text, and times=0 would pass
@@ -800,7 +852,11 @@ class Kit:
                 lines.append(f"{said} (in thread {name})")
                 if kind == "no stub":  # why each stub for this operation said no
                     lines += _stub_reasons(text)
+        lines += dict.fromkeys(self.aws.refused)
         lines += [self._mysql_problem(r) for r in self.mysql.unmatched]
+        lines += [
+            f"MySQL refused {c['user']!r}: {c['iam_problem']}" for c in self.mysql.connections if "iam_problem" in c
+        ]
         lines += self._url_hint()
         handler = self.http._errors + self.http._server_errors()
         lines += [f"HTTP stub handler failed: {err!r}" for err in handler]
@@ -854,11 +910,21 @@ class Kit:
             if ident != self._thread or kind in ("answer", "no stub")  # these count in any thread, caught or not
         ]
 
-    def expect_no_stub(self) -> _ExpectNoStub:
+    def expect_no_stub(self, target: str | None = None, *, any_thread: bool = False) -> _ExpectNoStub:
         """`with kit.expect_no_stub():` for a test that calls AWS without a stub on purpose (and catches the
         MockError). A no-stub call anywhere else fails the test at the end, even when the code under test caught
-        the error; here it is expected, and the block fails if no such call happens."""
-        return _ExpectNoStub(self)
+        the error; here it is expected, and the block fails if no such call happens. Only calls of the thread that
+        entered the block count, unless `any_thread=True`; `target`, such as "sqs.SendMessage", names the operation."""
+        if target is not None:
+            kind, target, _ = parse_target(target)
+            if kind != "aws":
+                raise MockError(f"{target!r}: expect_no_stub takes an AWS target, e.g. 'sqs.SendMessage'")
+        return _ExpectNoStub(self, target, any_thread)
+
+    def notes(self) -> list[str]:
+        """What looks wrong in the loaded files but is no error. The pytest plugin prints it at the end of the run: a
+        Python warning would fail the test under `filterwarnings = error`."""
+        return self._age_notes + self.aws.notes
 
     def _end_checks(self) -> None:
         problems = self._thread_errors()
@@ -873,37 +939,55 @@ class Kit:
         problems += [f"request {v}" for v in self.http.contract_violations]
         problems += [self._mysql_problem(r) for r in self.mysql.unmatched]
         problems += [f"MySQL stub handler failed: {err!r}" for err in self.mysql.errors]
-        if problems:
-            raise MockError("\n".join(problems))
+        if self.mysql.open_transactions == "fail":
+            problems += self.mysql.missing_commits()
+        if problems:  # code that caught the refusal went on without the call the unused stub waits for
+            raise MockError("\n".join([*problems, *dict.fromkeys(self.aws.refused)]))
 
 
 class _ExpectNoStub:
-    """The calls with no stub made inside the block are expected: they leave the end-of-test problems."""
+    """The calls with no stub made inside the block are expected: they leave the end-of-test problems. They are kept
+    in `aws.expected`, so that an enclosing block sees them too."""
 
-    def __init__(self, kit: Kit) -> None:
-        self.kit = kit
+    def __init__(self, kit: Kit, target: str | None, any_thread: bool) -> None:
+        self.kit, self.target, self.any_thread = kit, target, any_thread
 
     def __enter__(self) -> _ExpectNoStub:
+        import threading
+
+        self.thread = threading.get_ident()
         with self.kit.aws._lock:
-            self.start = len(self.kit.aws.errors)
+            self.before = self.kit.aws.errors + self.kit.aws.expected
         return self
 
+    def _fits(self, error: tuple) -> bool:
+        (thread, _), target, _, _ = error
+        return (self.any_thread or thread == self.thread) and self.target in (None, target)
+
     def __exit__(self, exc_type: Any, *rest: Any) -> None:
-        with self.kit.aws._lock:
-            errors = self.kit.aws.errors
-            seen = [e for e in errors[self.start :] if e[2] == "no stub"]
-            errors[self.start :] = [e for e in errors[self.start :] if e[2] != "no stub"]
+        aws, before = self.kit.aws, {id(e) for e in self.before}
+        with aws._lock:
+            new = [e for e in aws.errors + aws.expected if id(e) not in before and e[2] == "no stub"]
+            seen = [e for e in new if self._fits(e)]
+            taken = {id(e) for e in seen}
+            aws.expected += [e for e in aws.errors if id(e) in taken]
+            aws.errors[:] = [e for e in aws.errors if id(e) not in taken]
         if exc_type is None and not seen:
-            raise MockError("expected a call with no stub inside kit.expect_no_stub(), but there was none")
+            what = f" to {self.target}" if self.target else ""
+            others = ", ".join(dict.fromkeys(f"{target} in thread {name}" for (_, name), target, _, _ in new))
+            raise MockError(
+                f"expected a call with no stub{what} inside kit.expect_no_stub(), but there was none"
+                + (f"; other calls with no stub: {others} (any_thread=True counts every thread)" if others else "")
+            )
 
 
 def _wants_mysql(stubs: Any) -> bool:
-    """Does an AWS stub's response hold `{mysql_host}` or `{mysql_port}`?"""
+    """Does an AWS stub's response hold `{mysql_host}`, `{mysql_port}` or those of the reader?"""
     if isinstance(stubs, dict):
         return any(_wants_mysql(v) for k, v in stubs.items() if k != "match")
     if isinstance(stubs, list):
         return any(_wants_mysql(v) for v in stubs)
-    return stubs in ("{mysql_host}", "{mysql_port}")
+    return isinstance(stubs, str) and re.search(r"\{mysql_(reader_)?(host|port|url)\}", stubs) is not None
 
 
 def _tidy_query(q: Any) -> Any:

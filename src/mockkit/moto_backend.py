@@ -21,7 +21,33 @@ def start(services: tuple[str, ...]) -> Any:
         raise MockError(f"moto={list(services)}: moto is not installed; install mockkit[moto]") from None
     m = mock_aws()
     m.start()
+    if "sns" in services:  # moto refuses 256 KiB whatever the topic says; mockkit.limits knows the topic's own limit
+        import moto.sns.models as sns
+
+        return _Raised(m, sns)
     return m
+
+
+class _Raised:
+    """moto running with SNS messages up to the most AWS takes (1 MiB)."""
+
+    def __init__(self, moto: Any, sns: Any) -> None:
+        self._moto, self._sns, self._before = moto, sns, sns.MAXIMUM_MESSAGE_LENGTH
+        sns.MAXIMUM_MESSAGE_LENGTH = 1_048_576  # https://docs.aws.amazon.com/sns/latest/api/API_SetTopicAttributes.html
+
+    def stop(self) -> None:
+        self._sns.MAXIMUM_MESSAGE_LENGTH = self._before
+        self._moto.stop()
+
+
+def max_message_size(arn: str) -> int | None:
+    """`MaximumMessageSize` of a topic moto holds; None when the topic does not set it."""
+    from moto.sns.models import sns_backends
+
+    parts = arn.split(":")
+    topics = sns_backends[parts[4]][parts[3]].topics if len(parts) == 6 else {}
+    size = getattr(topics.get(arn), "maximum_message_size", None)
+    return int(size) if size else None
 
 
 _HOOKED: weakref.WeakSet[Any] = weakref.WeakSet()
@@ -59,7 +85,9 @@ def _kind(value: Any) -> str:
     return "N" if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) else "S"
 
 
-def table(name: str, items: tuple[dict, ...], key: str, sort: str | None, region: str | None) -> Any:
+def table(
+    name: str, items: tuple[dict, ...], key: str, sort: str | None, region: str | None, stream: bool | str = False
+) -> Any:
     import boto3
 
     from .aws import _decimals
@@ -76,7 +104,18 @@ def table(name: str, items: tuple[dict, ...], key: str, sort: str | None, region
         )
         for item in items:
             t.put_item(Item=_decimals(item))
+        if stream:  # after the first items: they were there before the test, so the stream does not have them
+            view = stream if isinstance(stream, str) else "NEW_AND_OLD_IMAGES"
+            t.update(StreamSpecification={"StreamEnabled": True, "StreamViewType": view})
     return t
+
+
+def stream(name: str, shards: int, region: str | None) -> str:
+    import boto3
+
+    with setup():
+        boto3.client("kinesis", region_name=region).create_stream(StreamName=name, ShardCount=shards)
+    return name
 
 
 def queue(name: str, region: str | None) -> str:
