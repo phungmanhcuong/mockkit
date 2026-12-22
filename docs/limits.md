@@ -59,9 +59,9 @@ the wording is from: recorded, seen on AWS by someone else (link), or general, s
 
 | Operation | AWS allows | Else | Error text | Source | Verified on AWS |
 |---|---|---|---|---|---|
-| `PutEvents` | 10 entries | `ValidationException`, 400 | as recorded | [page](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html), 2026-12-20 | [2026-12-20](../conformance/snapshots/aws/events.put-events.max-10.json) |
+| `PutEvents` | 10 entries | `ValidationException`, 400 | general | [page](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html), 2026-12-20 | [2026-12-20](../conformance/snapshots/aws/events.put-events.max-10.json) |
 | `PutEvents` | 1 MB (1,048,576 bytes) for all entries together: source, detail type, detail, resources and 14 for a time | `ValidationException`, 400 | [seen here](https://github.com/localstack/localstack/blob/main/tests/aws/services/events/test_events.snapshot.json) | [page](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-putevents.html), 2026-12-22 | not yet |
-| `PutEvents` | `Detail` a JSON object | `MalformedDetail`, 200, for that entry only: the call succeeds | as recorded | [page](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEventsResultEntry.html), 2026-12-22 | [2026-12-20](../conformance/snapshots/aws/events.put-events.malformed-detail.json) |
+| `PutEvents` | `Detail` a JSON object | `MalformedDetail`, 200, for that entry only: the call succeeds | general | [page](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEventsResultEntry.html), 2026-12-22 | [2026-12-20](../conformance/snapshots/aws/events.put-events.malformed-detail.json) |
 
 ### Kinesis Data Streams
 

@@ -21,8 +21,10 @@ from conformance.framework import (
     compare,
     differences,
     known_differences,
+    message_differences,
     not_applicable,
     observe_case,
+    other_messages,
     read_snapshot,
     services_of,
     verdict,
@@ -41,16 +43,24 @@ def compared(target: str) -> list[str]:
 
 
 @cache
-def found(rule: str, target: str) -> dict:
-    c, aws = CASES[rule], read_snapshot(rule)["observed"]
+def seen_by(rule: str, target: str) -> dict:
+    c = CASES[rule]
     if target == MOTO:
-        return compare(c, aws, observe_case(c, MotoTarget(services_of(c))))
+        return observe_case(c, MotoTarget(services_of(c)))
     if target == STUB:
-        return compare(c, aws, observe_case(c, StubTarget(c, aws)), PLANS[rule].own)
+        return observe_case(c, StubTarget(c, read_snapshot(rule)["observed"]))
     t = flow_target(rule, services_of(c))
     seen = observe_case(c, t, BODIES.get(rule))
     assert t.story._consumers, f"{rule}: no consumer took part, so this says nothing about flows"
-    return compare(c, aws, seen)
+    return seen
+
+
+def own(rule: str, target: str) -> tuple | None:
+    return PLANS[rule].own if target == STUB else None
+
+
+def found(rule: str, target: str) -> dict:
+    return compare(CASES[rule], read_snapshot(rule)["observed"], seen_by(rule, target), own(rule, target))
 
 
 def test_every_case_has_an_aws_snapshot_or_is_listed_as_waiting_and_every_snapshot_has_a_case():
@@ -94,6 +104,30 @@ def test_every_known_difference_still_differs():
         if k["observation"] not in found(k["rule"], k["target"])
     ]
     assert not stale, f"no longer different, remove from known-differences.json: {stale}"
+
+
+@pytest.mark.parametrize("target", MODES)
+def test_an_error_text_that_is_not_awss_is_listed_so_equal_is_true_as_written(target):
+    """It fails nothing by itself: the page then says "equal, other text" and shows both."""
+    here = {
+        (rule, name): got
+        for rule in compared(target)
+        for name, (_, got) in message_differences(
+            read_snapshot(rule)["observed"], seen_by(rule, target), own(rule, target)
+        ).items()
+    }
+    assert here == {(k["rule"], k["observation"]): k["text"] for k in other_messages(target=target)}
+    assert all(k["reason"] for k in other_messages(target=target))
+
+
+def test_a_changed_error_text_in_a_snapshot_is_seen():
+    """Must-fail check of the text comparison; code and status alone would call this equal."""
+    rule = "sqs.queue.missing"
+    aws = json.loads(json.dumps(read_snapshot(rule)["observed"]))
+    assert message_differences(aws, seen_by(rule, MOTO)) == {}
+    aws["get_url"]["message"] = "Something else."
+    assert list(message_differences(aws, seen_by(rule, MOTO))) == ["get_url"]
+    assert compare(CASES[rule], aws, seen_by(rule, MOTO)) == {}
 
 
 def test_the_known_differences_have_reason_owner_and_date():

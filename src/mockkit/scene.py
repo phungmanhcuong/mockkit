@@ -54,10 +54,12 @@ def _only(value: Any, kind: type | tuple[type, ...], what: str, example: str) ->
     return value
 
 
-def _keys(given: dict, allowed: Any, what: str) -> None:
+def _keys(given: dict, allowed: Any, what: str, places: bool = False) -> None:
+    """`places`: `region` and `account` are allowed too; access.places() has read and removed them by now."""
     bad = sorted(set(given) - set(allowed))
     if bad:
-        raise MockError(f"{what}: unknown key(s) {bad}; allowed {sorted(allowed)}")
+        known = {*allowed, "region", "account"} if places else allowed
+        raise MockError(f"{what}: unknown key(s) {bad}; allowed {sorted(known)}")
 
 
 def _body(value: Any, folder: Path, what: str) -> bytes:
@@ -273,7 +275,7 @@ class Scene:
         if isinstance(q, str):
             return {"name": q}
         _only(q, (str, dict), f"{what}: a queue", 'a name or an object like {"name": "jobs", "delay_seconds": 5}')
-        _keys(q, RESOURCE_KEYS["queues"], what)
+        _keys(q, RESOURCE_KEYS["queues"], what, places=True)
         if not isinstance(q.get("name"), str):
             raise MockError(f"{what}: a queue needs a name; got {q!r}")
         return dict(q)
@@ -294,7 +296,7 @@ class Scene:
         if isinstance(t, list):
             t = {"items": t}
         _only(t, dict, what, 'a list of items, or {"key": "pk", "sort": "sk", "items": [...]}')
-        _keys(t, RESOURCE_KEYS["tables"], what)
+        _keys(t, RESOURCE_KEYS["tables"], what, places=True)
         out = {**t, "key": t.get("key", "pk"), "sort": t.get("sort"), "items": t.get("items", [])}
         _only(out["key"], str, f"{what}.key", "the name of the partition key")
         if out["sort"] is not None:

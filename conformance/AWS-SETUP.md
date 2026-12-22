@@ -42,8 +42,9 @@ others are still written, but the run is red and opens no pull request.
 
 Each new snapshot holds, in its header, the request id AWS gave to every call (for S3 also `x-amz-id-2`), whether the
 workflow or a person recorded it (no name), and the workflow run. The first 36 have none of this, and the parity table
-says "no request id" for them; `no-request-ids.json` pins each by the hash of its file, so a changed or a new snapshot
-cannot join that list. Recording a rule again takes it off the list.
+says "no request id" for them; `no-request-ids.json` and `test_provenance.py` pin each by the hash of its file, so a changed or a new
+snapshot cannot join that list unless both are changed with it. Those three are frozen files: only your review of such a
+change stops it. Recording a rule again takes it off the list.
 
 **A request id proves nothing by itself: anybody can type one.** It gives you, who own the account, something to look up:
 

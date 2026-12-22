@@ -19,6 +19,7 @@ from .framework import (
     STUB,
     documented_not_observed,
     known_differences,
+    other_messages,
     read_snapshot,
     verdict,
     waiting,
@@ -27,7 +28,8 @@ from .stub_mode import PLANS
 
 OUT = Path(__file__).resolve().parents[1] / "docs" / "conformance.md"
 NAMES = {MOTO: "moto", STUB: "stub", FLOW: "flow"}
-KINDS = ("equal", "differs", "n.a.", "waiting")
+OTHER = "equal, other text"
+KINDS = ("equal", OTHER, "differs", "n.a.", "waiting")
 
 
 def _recorded(rule: str) -> tuple[str, str]:
@@ -44,10 +46,15 @@ def _recorded(rule: str) -> tuple[str, str]:
     return when, f"by hand, {len(head['requests'])} request ids"
 
 
+def _observed(rule: str) -> dict[str, Any]:
+    return (read_snapshot(rule) or {"observed": {}})["observed"]
+
+
 def _cell(rule: str, mode: str) -> str:
     kind = verdict(rule, mode)
+    texts = ", ".join(f"`{k['observation']}`" for k in other_messages(rule, mode))
     if kind != "differs":
-        return kind
+        return f"equal, other text: {texts}" if kind == "equal" and texts else kind
     return "**differs**: " + ", ".join(f"`{k['observation']}`" for k in known_differences(rule, mode))
 
 
@@ -71,9 +78,9 @@ def render() -> str:
         "three modes on every change.",
         "",
     ]
-    counts = {m: Counter(verdict(r, m) for r in rules) for m in MODES}
+    counts = {m: Counter(OTHER if _cell(r, m).startswith(OTHER) else verdict(r, m) for r in rules) for m in MODES}
     lines += _table(
-        "| Mode | equal | differs | n.a. | waiting | rules |",
+        f"| Mode | {' | '.join(KINDS)} | rules |",
         [
             f"| {NAMES[m]} | " + " | ".join(str(counts[m][k]) for k in KINDS) + f" | {sum(counts[m].values())} |"
             for m in MODES
@@ -88,12 +95,13 @@ def render() -> str:
         "| moto | mockkit with moto answering |",
         "| stub | mockkit with stubs, no moto: only what mockkit does itself is compared, not what the stub says |",
         "| flow | what a `story.on` consumer is handed |",
-        "| equal | the same observations as in the AWS snapshot |",
+        "| equal | the same observations as in the AWS snapshot, error texts included, in what the mode compares |",
+        "| equal, other text | the same but for the words of an error: see [Error texts](#error-texts) |",
         "| **differs** | not the same: see [Differences](#differences) |",
         "| n.a. | this mode cannot show the rule: see [Not applicable](#not-applicable) |",
         "| waiting | written, never recorded on AWS, so nothing is claimed: see [Waiting for AWS](#waiting-for-aws) |",
         "| no request id | recorded before request ids were kept: nothing in the file lets a reader check with AWS "
-        "that it came from there |",
+        "that it came from there. [What stops a false one](#what-stops-a-false-snapshot) |",
         "",
         "## Rules",
         "",
@@ -120,6 +128,23 @@ def render() -> str:
             f"| `{k['rule']}` | {NAMES[k['target']]} | `{k['observation']}` | {_text(k['differs'])} "
             f"| {_text(k['reason'])} | {k['owner']} | {k['since']} |"
             for k in sorted(known_differences(), key=lambda k: (MODES.index(k["target"]), k["rule"]))
+        ],
+    )
+    lines += [
+        "## Error texts",
+        "",
+        "Code and status are AWS's, the words are not. Listed in `conformance/other-messages.json`; this fails",
+        "nothing, but a text that differs and is not listed does. Account numbers, names and times are left out, and a",
+        "snapshot keeps the first 240 characters.",
+        "",
+    ]
+    lines += _table(
+        "| Rule | Mode | Observation | AWS | mockkit | Reason |",
+        [
+            f"| `{k['rule']}` | {NAMES[k['target']]} | `{k['observation']}` "
+            f"| {_text(_observed(k['rule'])[k['observation']]['message'])} | {_text(k['text'] or '(no text)')} "
+            f"| {_text(k['reason'])} |"
+            for k in sorted(other_messages(), key=lambda k: (MODES.index(k["target"]), k["rule"]))
         ],
     )
     lines += ["## What stub mode compares", ""]
@@ -176,6 +201,19 @@ def render() -> str:
         ],
     )
     lines += [
+        "## What stops a false snapshot",
+        "",
+        "| Somebody | Stopped by |",
+        "|---|---|",
+        "| adds or changes a snapshot and gives no request ids | a test |",
+        "| changes one of the first 36 and its hash in `no-request-ids.json` | a test, which holds the 36 hashes too |",
+        "| changes a snapshot, the list and the test, or types request ids and a run number "
+        "| **only the owner's review** |",
+        "",
+        "These files are part of the definition of done, so a change to them needs the owner's label; no test can tell",
+        "a typed answer from AWS's. The owner can: `conformance/AWS-SETUP.md` says how to look a request id up.",
+        "Recording the first 36 again would give them ids.",
+        "",
         "Record again: `python -m conformance.record` (needs a sandbox AWS account, see `conformance/AWS-SETUP.md`).",
         "",
     ]

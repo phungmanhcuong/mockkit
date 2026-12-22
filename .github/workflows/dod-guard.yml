@@ -12,6 +12,7 @@ name: dod-guard
 
 on:
   pull_request_target:
+    branches: [main]  # a check counts for the head commit: one for another base would count for main as well
     types: [opened, reopened, synchronize, edited, labeled, unlabeled]  # edited: the base branch can change
 
 permissions: {}

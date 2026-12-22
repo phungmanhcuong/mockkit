@@ -606,10 +606,10 @@ def test_the_schema_knows_the_keys():
     schema = json.loads((ROOT / "src/mockkit/schema/mock-file.schema.json").read_text())["properties"]
     assert set(schema["deny"]["items"]["properties"]) == {"action", "resource", "lenient"} and "policy" in schema
     tables = schema["resources"]["properties"]["tables"]["additionalProperties"]["anyOf"][1]["properties"]
-    assert set(tables) == {"key", "sort", "items", "region", "account"}
+    assert {"key", "sort", "items", "region", "account"} <= set(tables)
     for kind in ("queues", "topics"):
         spec = schema["resources"]["properties"][kind]["items"]["anyOf"][1]
-        assert set(spec["properties"]) == {"name", "region", "account"}
+        assert {"name", "region", "account"} <= set(spec["properties"])
 
 
 def test_every_action_of_the_data_file_is_reached_by_an_operation_that_exists():

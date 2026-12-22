@@ -8,8 +8,8 @@ names of the changed files. When GitHub's answer is not complete, it fails.
 The label counts only when
 - an owner named in CODEOWNERS put it there, by hand and not through an app. Everybody with triage or write access can
   set a label, so the label alone says nothing about who agreed;
-- it is newer than the last push to the pull request's branch and the last change of its base. A push after the label
-  is not covered by it: remove the label, read the new changes, set it again.
+- it is newer than the last push to the pull request's branch and the last change of its base, by hand
+  or by GitHub. A push after the label is not covered by it: remove the label, read the new changes, set it again.
 
 Standard library only; run with `python3 -I`."""
 
@@ -29,6 +29,9 @@ sys.path.append(str(Path(__file__).resolve().parent))  # -I leaves the script's 
 import dod_paths  # noqa: E402
 
 LABEL = "dod-change"
+# https://docs.github.com/en/rest/using-the-rest-api/issue-event-types; the second: GitHub does it by itself when the
+# base branch is deleted after its merge
+NEW_BASE = {"base_ref_changed", "automatic_base_change_succeeded"}
 MAX_FILES = 3000  # GitHub lists no more: https://docs.github.com/en/rest/pulls/pulls#list-pull-requests-files
 
 
@@ -42,7 +45,7 @@ def touched(files: list[dict], spec: dict) -> list[str]:
     out = []
     for f in files:
         for path in filter(None, (f["filename"], f.get("previous_filename"))):
-            why = dod_paths.stray(path, spec) if f["status"] != "removed" else None
+            why = dod_paths.unlisted(path, spec) if f["status"] != "removed" else None
             if why:
                 out.append(f"{path} ({f['status']}): {why}")
             elif dod_paths.frozen(path, spec):
@@ -66,7 +69,7 @@ def label_problem(pr: dict, events: list[dict], pushes: list[dict], who: set[str
     push = max(pushes, key=lambda p: p["timestamp"], default=None)
     if push is None or push["after"] != pr["head"]["sha"]:
         return "GitHub does not say when the last push was; run the job again in a minute"
-    changes = [push["timestamp"], *(e["created_at"] for e in events if e["event"] == "base_ref_changed")]
+    changes = [push["timestamp"], *(e["created_at"] for e in events if e["event"] in NEW_BASE)]
     if last["created_at"] <= max(changes):
         return "the label is older than the last push or change of base: remove it, read the changes, set it again"
     return None
@@ -76,6 +79,9 @@ def decide(
     pr: dict, files: list[dict], events: list[dict], pushes: list[dict], spec: dict, who: set[str]
 ) -> tuple[bool, list[str]]:
     """(passes, the lines to print)."""
+    base, main = pr["base"]["ref"], pr["base"]["repo"]["default_branch"]
+    if base != main:  # a check belongs to the head commit, so a green one from here would count for `main` too
+        return False, [f"the base is {base}: this guard judges pull requests into {main} only"]
     if len(files) != pr["changed_files"] or len(files) >= MAX_FILES:
         return False, [f"GitHub listed {len(files)} of {pr['changed_files']} changed files: split the pull request"]
     review = [f["filename"] for f in files if dod_paths.any_match(spec["owner_review"], f["filename"])]

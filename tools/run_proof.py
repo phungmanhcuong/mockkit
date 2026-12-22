@@ -4,7 +4,8 @@
         the report of the run (pytest --junitxml=REPORT.xml -o junit_family=xunit1): no failure, error, skip or xfail;
         every test function of the tree is in it; no file has fewer tests than docs/data/test-counts.json says
     python -I tools/run_proof.py canary
-        a test that must fail, with a name made up now: pytest must exit with 1 and name it
+        a test that must fail, put for a moment into one of the test files, with names and a file drawn now: pytest
+        must exit with 1 and name it
     python -I tools/run_proof.py counts --write
         after adding tests: collect them and rewrite the counts
 
@@ -26,27 +27,34 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 COUNTS = "docs/data/test-counts.json"
 SKIP_FOLDERS = {".git", ".venv", "venv", "mutants", "__pycache__"}
-CANARY = '''"""Written by tools/run_proof.py and deleted again: one test must fail, one must error, one must pass."""
+CANARY = """
 
-import pytest
+import pytest  # noqa: E402
 
 
 @pytest.fixture
-def broken():
-    raise RuntimeError("canary")
+def {fixture}():
+    raise RuntimeError("no {noun} here")
 
 
-def test_{name}_fails():
-    assert False, "canary"
+def {fails}():
+    {noun} = [{number}]
+    assert {noun} == [{number} + 1]
 
 
-def test_{name}_errors(broken):
-    pass
+def {errors}({fixture}):
+    assert {fixture}
 
 
-def test_{name}_passes():
-    pass
-'''
+def {passes}():
+    assert {number} > 0
+"""
+WORDS = (
+    "a an_old a_new the_first the_last an_empty a_second every one_more a_late".split(),
+    "order invoice message parcel table bucket queue record payment batch topic reader key page region".split(),
+    "is_sent is_kept is_refused comes_back is_counted is_retried has_a_date is_sorted is_found fails expires".split(),
+    "once twice at_the_end in_time without_a_name by_id after_a_retry with_its_key when_empty on_a_monday".split(),
+)
 
 
 def read_report(report: Path) -> tuple[dict[str, set[str]], list[str]]:
@@ -98,25 +106,39 @@ def check_report(report: Path, root: Path, counts: dict[str, int] | None = None)
     return problems
 
 
-def pytest_run(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_", "COVERAGE_"))}
-    cmd = [sys.executable, "-m", "pytest", "-c", "pyproject.toml", "-p", "no:cacheprovider", *args]
+def pytest_run(root: Path, *args: str, python: str = sys.executable) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "COV_", "COVERAGE_", "GITHUB_"))}
+    cmd = [python, "-m", "pytest", "-c", "pyproject.toml", "-p", "no:cacheprovider", *args]
     return subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, timeout=600)
 
 
 def canary(root: Path) -> list[str]:
-    """[] when pytest, started as CI starts it, reports a failing and an erroring test and exits with 1. The name is
-    new each time, so no plugin can know it; the file is in tests/, where the root's and tests/' settings apply."""
-    name = "c" + secrets.token_hex(6)
-    file = root / "tests" / f"test_{name}.py"
-    file.write_text(CANARY.format(name=name), encoding="utf-8")
+    """[] when pytest, started as CI starts it, reports a failing and an erroring test and exits with 1. The names are
+    ordinary ones and the file is a real test file, both drawn now, so code that hides failures cannot tell the canary
+    by its name. It can by other signs, e.g. that so few tests run: docs/definition-of-done.md says so."""
+    spec = json.loads((root / COUNTS).read_text(encoding="utf-8"))
+    where = secrets.choice([f for f in written_tests(root, spec) if f.endswith(".py")])
+    file, names = root / where, set()
+    while len(names) < 4:
+        names.add("_".join(secrets.choice(words) for words in WORDS))
+    fixture, fails, errors, passes = names
+    before = file.read_bytes()
+    text = CANARY.format(
+        fixture=fixture,
+        fails=f"test_{fails}",
+        errors=f"test_{errors}",
+        passes=f"test_{passes}",
+        noun=secrets.choice(WORDS[1]),
+        number=secrets.randbelow(900) + 1,
+    )
     try:
-        done = pytest_run(root, "-q", f"tests/{file.name}")
+        file.write_bytes(before + text.encode())
+        done = pytest_run(root, "-q", *(f"{where}::test_{n}" for n in (fails, errors, passes)))
     finally:
-        file.unlink()
+        file.write_bytes(before)
     text = done.stdout + done.stderr
     problems = [] if done.returncode == 1 else [f"pytest exited with {done.returncode}, not 1, though a test fails"]
-    for line in (f"FAILED tests/{file.name}::test_{name}_fails", f"ERROR tests/{file.name}::test_{name}_errors"):
+    for line in (f"FAILED {where}::test_{fails}", f"ERROR {where}::test_{errors}"):
         if line not in text:
             problems.append(f"the output does not say: {line}")
     if "1 failed, 1 passed, 1 error" not in text:
@@ -124,9 +146,9 @@ def canary(root: Path) -> list[str]:
     return problems + ([f"--- output\n{text[-1500:]}"] if problems else [])
 
 
-def collect(root: Path) -> dict[str, int]:
+def collect(root: Path, python: str = sys.executable) -> dict[str, int]:
     """Tests per file, as pytest collects them (nothing runs)."""
-    done = pytest_run(root, "--collect-only", "-qq")
+    done = pytest_run(root, "--collect-only", "-qq", python=python)
     if done.returncode != 0:
         raise SystemExit(f"pytest could not collect the tests:\n{done.stdout[-1500:]}{done.stderr[-500:]}")
     return dict(sorted((m[1], int(m[2])) for m in re.finditer(r"^(\S.*): (\d+)$", done.stdout, re.M)))

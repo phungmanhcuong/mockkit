@@ -10,7 +10,7 @@
   "examples/auto/"
  ],
  "counts": {
-  "conformance/test_conformance.py": 109,
+  "conformance/test_conformance.py": 113,
   "conformance/test_provenance.py": 9,
   "conformance/test_report.py": 1,
   "conformance/test_stub_mode.py": 56,
@@ -73,6 +73,7 @@
   "tests/test_lambda_runtime.py": 6,
   "tests/test_learned.py": 35,
   "tests/test_limits.py": 65,
+  "tests/test_limits_page.py": 1,
   "tests/test_limits_pinned.py": 22,
   "tests/test_limits_rules.py": 44,
   "tests/test_limits_table.py": 75,
