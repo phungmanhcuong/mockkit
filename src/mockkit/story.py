@@ -333,6 +333,12 @@ class Story:
         `policy` is the IAM policy of this function's role (a document, a path, or `{"file": ..., "values": ...}`). It
         holds while the handler runs, instead of the `policy` of the test (see docs/permissions.md)."""
         wanted, queue_arn = queue_source(source)
+        service = wanted.partition(":")[0]
+        if service in self.kit.simulators and service in ("sqs", "sns", "dynamodb"):
+            raise MockError(
+                f"story.on({source!r}): a flow takes its messages from moto, and simulators=[{service!r}] answers "
+                f"here; use moto=[{service!r}] for this test (docs/simulators.md)"
+            )
         self._follow_moto()
         if function_name is not None and ":function:" in function_name:
             function_name = function_name.rpartition(":function:")[2].partition(":")[0]

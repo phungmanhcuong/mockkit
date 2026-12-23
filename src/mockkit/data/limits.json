@@ -786,14 +786,14 @@
   "max": 6291456,
   "says": "6 MB (6,291,456 bytes) for a synchronous call",
   "error": {
-   "code": "RequestTooLargeException",
+   "code": "RequestEntityTooLargeException",
    "status": 413,
-   "message": "Request must be smaller than 6291456 bytes for the InvokeFunction operation"
+   "message": "{n} byte payload is too large for the RequestResponse invocation type (limit 6291456 bytes)"
   },
   "source": "https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html",
   "checked": "2026-12-22",
   "verified_on_aws": null,
-  "message_source": "https://github.com/aws/aws-sdk-go/issues/3080"
+  "message_source": "https://github.com/phungmanhcuong/aws-lambda-simulator/blob/main/tests/fixtures/real%403.13/features_0_2.json"
  },
  {
   "service": "lambda",
@@ -808,14 +808,14 @@
   "max": 1048576,
   "says": "1 MB (1,048,576 bytes) for an asynchronous call (`Event`)",
   "error": {
-   "code": "RequestTooLargeException",
+   "code": "RequestEntityTooLargeException",
    "status": 413,
-   "message": "Request must be smaller than 1048576 bytes for the InvokeFunction operation"
+   "message": "{n} byte payload is too large for the Event invocation type (limit 1048576 bytes)"
   },
   "source": "https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html",
   "checked": "2026-12-22",
   "verified_on_aws": null,
-  "message_verified": false
+  "message_source": "https://github.com/phungmanhcuong/aws-lambda-simulator/blob/main/tests/fixtures/real%403.13/features_0_2.json"
  },
  {
   "service": "s3",

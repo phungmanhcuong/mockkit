@@ -73,7 +73,8 @@ needs the HTTP server's URL (`mockkit.url`) or the call log (`mockkit.aws.calls`
 
 > [!NOTE]
 > `@pytest.mark.mockkit("file.json", strict=False)` turns off the teardown checks (unused stubs, unmatched calls,
-> contract violations), for files shared by several tests. Load-time checks always run.
+> contract violations), for files shared by several tests. An AWS call that has no stub still fails the test, and
+> load-time checks always run.
 
 ## Next
 

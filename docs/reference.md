@@ -96,7 +96,7 @@ one that the same `match` fits counts as a dropped token: give the two a `match`
 | `InvocationType` `RequestResponse` (the default) | the stub's `Payload`; the return value of a function given with `kit.answer` |
 | `Event` | 202 and an empty payload; a function given with `kit.answer` runs |
 | `DryRun` | 204 and an empty payload; the function does not run |
-| a function given with `kit.answer` raises | 200, `FunctionError: "Unhandled"`, and `errorMessage`, `errorType`, `stackTrace` as payload |
+| a function given with `kit.answer` raises | 200, `FunctionError: "Unhandled"`, and `errorMessage`, `errorType`, `requestId`, `stackTrace` as payload |
 
 A stub whose `match` says `Event` or `DryRun` and whose response has a `Payload` does not load: AWS never sends one.
 
@@ -174,7 +174,8 @@ fails with the first difference for each candidate stub.
 | `@pytest.mark.no_mockkit` | With `mockkit_auto`: leave this test, class or module without the mocks |
 | ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
 | ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
-| `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches |
+| `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches, `simulators=["dynamodb"]` a [service simulator](simulators.md) |
+| ini `mockkit_simulators` | Services a [simulator](simulators.md) answers in every test, when no stub matches: `dynamodb`, `sqs`, `sns`, `s3`. A marker's `simulators=[...]` wins |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)`, and between them `.subscription(...)`, `.rule(...)`, `.notification(...)` ([routing](flows.md#routing-subscriptions-rules-and-notifications)) |
 | ini `mockkit_complete_answers` | `true`: every AWS stub must hold the members the botocore model calls required (default `false`: a stub needs only the fields your code reads). `"partial": true` lets one stub out |
 | ini `mockkit_limits` | `true` (default): a request over a documented AWS limit gets AWS's error. `warn`: only a warning. `false`: not checked. In `[tool.pytest]` of pytest 9 in quotes. A `limits` key in a mock file wins ([limits](limits.md)) |

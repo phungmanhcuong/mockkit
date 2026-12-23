@@ -35,6 +35,7 @@ class Kit:
         record: bool = False,
         strict: bool = True,
         moto: tuple[str, ...] | list[str] = (),
+        simulators: tuple[str, ...] | list[str] = (),
         settle: float = 1.0,
         fill: bool = False,
         env: dict[str, str] | None = None,
@@ -71,6 +72,14 @@ class Kit:
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
         self._gave_up = False  # a drain already timed out
         self.moto, self._moto = tuple(moto), None
+        if isinstance(simulators, str) or {*simulators} & {*moto}:
+            raise MockError(
+                f"simulators={simulators!r} takes a list of services, none of them in moto={list(moto)}: "
+                "one of the two holds a service's state"
+            )
+        if simulators and (record or not aws):
+            raise MockError("simulators answer AWS calls here; they do not go with record mode or aws=False")
+        self.simulators = tuple(simulators)
         self._stoppers: list[Callable[[], None]] = []  # run before moto stops
         self.aws = AwsMock(record=record, limits=limits, complete_answers=complete_answers)
         # what AWS is allowed to do to the code: "rough", or effects by name (see weather.py)
@@ -346,7 +355,7 @@ class Kit:
         self._thread = threading.get_ident()
         self._settled = False  # a Kit entered again starts, checks and waits again
         self.scene.reset()
-        need = self.scene.services()
+        need = tuple(s for s in self.scene.services() if s not in self.simulators)
         if need and self.record:
             raise MockError("record mode writes real answers; a mock file with `resources` (moto) cannot be recorded")
         if need:  # the file names its resources, so it names the moto services too
@@ -361,6 +370,10 @@ class Kit:
                 from . import moto_backend
 
                 self._moto = moto_backend.start(self.moto, self.clock)
+            if self.simulators:
+                from .simulators import start
+
+                self.aws.simulators = start(self.simulators, self.clock)
             if self.aws_on:
                 self.aws.__enter__()
                 started = True
@@ -743,6 +756,8 @@ class Kit:
         return moto_backend.topic(name, region)
 
     def _needs_moto(self, service: str) -> None:
+        if service in self.aws.simulators:
+            return
         if self._moto is None or service not in self.moto:
             raise MockError(f"this needs moto for {service}: @pytest.mark.mockkit(moto=[{service!r}])")
 

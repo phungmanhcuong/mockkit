@@ -96,6 +96,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
     )
     parser.addini(
+        "mockkit_simulators",
+        "services a simulator recorded on AWS answers, not moto: dynamodb, sqs, sns, s3 (docs/simulators.md)",
+        type="args",
+        default=[],
+    )
+    parser.addini(
         "mockkit_limits",
         "requests over documented AWS limits (docs/limits.md): true (default) refuses them as AWS does, warn only "
         "warns, false does nothing; `limits` in a mock file wins",
@@ -325,6 +331,7 @@ OPTIONS = (  # of the marker
     "policy",
     "weather",
     "seed",
+    "simulators",
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
@@ -358,6 +365,10 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
     moto = next((m.kwargs["moto"] for m in _markers(request.node) if "moto" in m.kwargs), ())
+    simulators = next(
+        (m.kwargs["simulators"] for m in _markers(request.node) if "simulators" in m.kwargs),
+        request.config.getini("mockkit_simulators"),
+    )
     aws = next(
         (bool(m.kwargs["aws"]) for m in _markers(request.node) if "aws" in m.kwargs),
         bool(request.config.getini("mockkit_aws")),
@@ -390,6 +401,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         record=record,
         strict=strict is not False,
         moto=moto,
+        simulators=simulators,
         settle=settle,
         fill=fill,
         apply_env=False,  # through monkeypatch below

@@ -509,6 +509,12 @@ class Scene:
         """Every message the queue holds, oldest first: also one that was received and not deleted, and one that
         is delayed. They are read from moto's own list, so nothing is taken out of the queue and a worker thread
         that still reads it is not disturbed."""
+        from .aws import _ACTIVE
+
+        for mock in _ACTIVE:
+            if "sqs" in mock.simulators:
+                found = mock.simulators["sqs"].engine.find(name, sqs.meta.region_name)
+                return [_message(m.body) for m in found.messages] if found else []  # `inspect` groups them
         try:
             from moto.core.models import DEFAULT_ACCOUNT_ID
             from moto.sqs.models import sqs_backends
