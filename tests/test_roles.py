@@ -194,3 +194,85 @@ def test_unused_permissions_names_what_no_call_needed(shop):
             boto3.client("dynamodb").get_item(TableName="orders", Key={"pk": {"S": "x"}})
         (left,) = kit.unused_permissions()
         assert left.startswith("the policy of the test: dynamodb:UpdateItem")
+
+
+def with_test_file(make, **options):
+    return make(weather=Weather(default="calm", test_file=Path(__file__)), **options)
+
+
+def write_in_a_thread(event=None, context=None):
+    """A handler written in the test file that writes in a thread of its own; returns the error code, or "written"."""
+    said = []
+
+    def write():
+        try:
+            boto3.client("dynamodb").put_item(TableName="orders", Item={"pk": {"S": "t"}})
+            said.append("written")
+        except ClientError as e:
+            said.append(e.response["Error"]["Code"])
+
+    t = threading.Thread(target=write)
+    t.start()
+    t.join()
+    return said[0]
+
+
+def test_the_thread_of_a_handler_in_the_test_file_is_not_the_tests_own(shop):
+    with with_test_file(shop, policy=WORKER) as kit:
+        assert kit.invoke(write_in_a_thread, {}) == "AccessDeniedException"
+        with kit.as_role():
+            assert write_in_a_thread() == "AccessDeniedException"
+            assert kit.together(write_in_a_thread, write_in_a_thread) == ["AccessDeniedException"] * 2
+        assert write_in_a_thread() == "written"  # now it is the test's
+    with with_test_file(shop) as kit:
+        kit.deny("dynamodb:PutItem")
+        assert kit.invoke(write_in_a_thread, {}) == "AccessDeniedException"
+
+
+def test_callers_of_together_have_the_role_of_the_block_they_are_in(shop):
+    def put(_):
+        boto3.client("dynamodb").put_item(TableName="orders", Item={"pk": {"S": "t"}})
+
+    with with_test_file(shop) as kit:
+        kit.together(2, put)
+        with kit.as_role(WORKER, "w"), pytest.raises(ClientError, match="PutItem"):
+            kit.together(2, put)
+
+
+def test_a_policy_without_statements_allows_nothing(shop):
+    nothing = {"Version": "2012-10-17", "Statement": []}
+    with shop() as kit, pytest.raises(ClientError, match="not authorized to perform: dynamodb:PutItem"):
+        kit.invoke(take, {}, policy=nothing)
+    with shop(policy=nothing) as kit, pytest.raises(ClientError, match="not authorized"):
+        kit.invoke(take, {})
+
+
+def test_the_thread_of_a_consumer_does_not_have_the_role_of_the_waiting_sender(shop):
+    said = []
+    with shop() as kit:
+        story = flow(kit)
+        story.delivery = "at_once"
+        story.on("ship", "tries to write", lambda e, c: said.append(write_in_a_thread()), policy=WORKER)
+        story.when("an order comes", kit.invoke, take, {}, policy=API)
+    assert said == ["AccessDeniedException"]
+
+
+def test_callers_at_the_same_moment_share_one_role_object(shop):
+    with shop() as kit:
+        kit.together(8, lambda n: kit.invoke(take, {}, policy=json.loads(json.dumps(API))))
+        assert len(kit.aws.access.roles) == 1
+        assert kit.unused_permissions() == []
+
+
+def test_what_a_function_sets_itself_stays_when_a_function_inside_it_ends(shop, monkeypatch):
+    seen = []
+
+    def outer(event, context):
+        os.environ["AWS_REGION"] = "eu-west-1"
+        kit.invoke(lambda e, c: seen.append(os.environ["AWS_REGION"]), {}, function_name="inner")
+        seen.append(os.environ["AWS_REGION"])
+
+    monkeypatch.setenv("AWS_REGION", "ap-southeast-1")
+    with shop() as kit:
+        kit.invoke(outer, {})
+    assert seen == ["us-east-1", "eu-west-1"] and os.environ["AWS_REGION"] == "ap-southeast-1"

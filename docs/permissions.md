@@ -109,7 +109,9 @@ def test_the_role_has_nothing_to_spare(mockkit):
     assert mockkit.unused_permissions() == []
 ```
 
-It knows the calls of this test only, so let the test do all of the work. What Lambda itself needs of the role
+It knows the calls of this test only, so let the test do all of the work. It looks at each action as the policy writes it:
+`s3:*` is needed when one S3 call was, a second table in `Resource` that no call used is not noticed, and `NotAction` is not
+listed. What Lambda itself needs of the role
 (`logs:PutLogEvents`, `sqs:ReceiveMessage` of a poller, the queue of an on-failure destination) is no call of your code and
 is always listed.
 

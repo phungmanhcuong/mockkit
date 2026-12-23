@@ -8,7 +8,7 @@ import os
 import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 
 class MockError(AssertionError):
@@ -138,7 +138,16 @@ def _objects(v: Any, where: str = "") -> Iterator[tuple[str, dict]]:
             yield from _objects(x, f"{where}[{i}]")
 
 
-def included(doc: dict, name: str, base: Path, inside: tuple[Path, ...] = ()) -> dict:
+class Reading(NamedTuple):
+    """How a mock file is read: the files a test has already, those whose `include` led here, and whether an unfinished
+    stub (`$todo`) is left out, as --mockkit-fill wants it."""
+
+    done: set[Path]
+    inside: tuple[Path, ...] = ()
+    skip_todo: bool = False
+
+
+def included(doc: dict, name: str, base: Path, how: Reading) -> dict:
     """The document with the files of its `include` put under it. What the document says itself wins: for each variable
     of `env`, each table, queue, ... of `resources`, each check of `expect` and each other key. Its stubs come first."""
     names = doc.get("include", [])
@@ -147,12 +156,20 @@ def included(doc: dict, name: str, base: Path, inside: tuple[Path, ...] = ()) ->
         raise MockError(f'{name}: `include` is a file or a list of files, e.g. "../world.json"; got {doc["include"]!r}')
     out = {k: v for k, v in doc.items() if k != "include"}
     for path in (base / n for n in names):
-        if path.resolve() in inside:
-            raise MockError(f"{name}: `include` goes round in a circle: {' -> '.join(p.name for p in inside)}")
-        under = load(path, inside)
+        if path.resolve() in how.inside:
+            raise MockError(f"{name}: `include` goes round in a circle: {' -> '.join(p.name for p in how.inside)}")
+        if path.resolve() in how.done:  # two files may build on the same one
+            continue
+        how.done.add(path.resolve())
+        under = load(path, how)
         _absolute(under, path.parent)
         under.pop("description", None)
-        under.pop("recorded", None)
+        if "recorded" in under or under.get("aws"):
+            out.setdefault("_recordings", []).append((path, under.pop("recorded", None)))
+        contract = under.pop("openapi", None)
+        for e in under.get("http", []):
+            e.setdefault("_openapi", contract)  # checked against the contract of their own file
+        out["_recordings"] = [*out.get("_recordings", []), *under.pop("_recordings", [])]
         for section in ("aws", "http", "mysql"):
             if section in under:
                 out[section] = [*out.get(section, []), *under.pop(section)]
@@ -172,12 +189,13 @@ def _under(own: dict, theirs: dict, deeper: bool) -> dict:
             out[part] = {**b, **a}
         elif isinstance(a, list) and isinstance(b, list):
             said = {_named(x) for x in a} - {None}
-            out[part] = [*a, *(x for x in b if _named(x) not in said)]
+            out[part] = [*a, *(x for x in b if _named(x) not in said and x not in a)]
     return out
 
 
 def _named(x: Any) -> Any:
-    return x if isinstance(x, str) else x.get("name") if isinstance(x, dict) else None
+    name = x.get("name") if isinstance(x, dict) else x
+    return name if isinstance(name, str) else None
 
 
 def _absolute(doc: dict, folder: Path) -> None:
@@ -198,29 +216,33 @@ def _absolute(doc: dict, folder: Path) -> None:
                     body["file"] = str((folder / body["file"]).resolve())
 
 
-def load(path: str | Path, inside: tuple[Path, ...] = ()) -> dict:
-    """Read one mock file. Every entry gets `_src` (file#section[i]) and `_dir` (for relative paths). `inside`: the
-    files whose `include` led here."""
-    p = Path(path)
+def load(path: str | Path, how: Reading | None = None) -> dict:
+    """Read one mock file. Every entry gets `_src` (file#section[i]) and `_dir` (for relative paths)."""
+    p, how = Path(path), how or Reading(done=set())
     try:
         doc = read_file(p)
     except (OSError, ValueError) as e:
         raise MockError(f"mock file {p}: {e}") from None
-    return prepare_doc(doc, p.name, p.parent, (*inside, p.resolve()))
+    if how.skip_todo and isinstance(doc, dict):
+        for section in ("aws", "http"):
+            if isinstance(doc.get(section), list):
+                doc[section] = [e for e in doc[section] if not (isinstance(e, dict) and unfinished(e))]
+    return prepare_doc(doc, p.name, p.parent, how._replace(inside=(*how.inside, p.resolve())))
 
 
-def prepare_doc(doc: Any, name: str, base: Path, inside: tuple[Path, ...] = ()) -> dict:
+def prepare_doc(doc: Any, name: str, base: Path, how: Reading | None = None) -> dict:
     """Check a mock document (from a file or built in Python) and prepare its entries."""
     if not isinstance(doc, dict):
         raise MockError(f"{name}: the top level must be an object with `aws` and/or `http` lists")
     bad = set(doc) - TOP_KEYS
     if bad:
         raise MockError(f"{name}: unknown top-level key(s) {sorted(bad)}; allowed {sorted(TOP_KEYS)}")
-    if "include" in doc:
-        doc = included(doc, name, base, inside)
     for section in ("aws", "http", "mysql"):
         if not isinstance(doc.get(section, []), list) or not all(isinstance(x, dict) for x in doc.get(section, [])):
             raise MockError(f"{name}: `{section}` must be a list of objects")
+    if "include" in doc:
+        doc = included(doc, name, base, how or Reading(done=set()))
+    for section in ("aws", "http", "mysql"):
         for i, entry in enumerate(doc.get(section, [])):
             if section == "mysql":
                 from .mysql import prepare_stub

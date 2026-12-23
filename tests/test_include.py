@@ -156,3 +156,86 @@ def test_what_moto_holds_is_read_without_a_call_a_permission_or_weather(files):
         assert kit.objects("docs") == {"raw": b"\xff\x00"}
     with pytest.raises(MockError, match="this needs moto for dynamodb"):
         Kit(settle=0).items("t")
+
+
+def test_a_file_that_two_files_include_counts_once(files):
+    named = {**TOKEN, "name": "token"}
+    base = files(
+        token={"aws": [named], "resources": {"queues": ["q"]}},
+        a={"include": "token.json", "env": {"A": "1"}},
+        b={"include": "token.json", "env": {"B": "2"}},
+        test={"include": ["a.json", "b.json"]},
+    )
+    with Kit("test.json", base=base, settle=0, apply_env=False) as kit:
+        assert kit.environment() == {"A": "1", "B": "2"}
+        boto3.client("ssm").get_parameter(Name="x")
+    with Kit("a.json", "b.json", base=base, settle=0, apply_env=False):  # two files of one marker
+        boto3.client("ssm").get_parameter(Name="x")
+
+
+def test_each_files_stubs_keep_to_the_contract_of_their_own_file(files):
+    def contract(path):
+        paths = {path: {"get": {"responses": {"200": {"description": "ok"}}}}}
+        return {"openapi": "3.0.3", "info": {"title": "t", "version": "1"}, "paths": paths}
+
+    def stub(path):
+        return {"method": "GET", "path": path, "lenient": True}
+
+    base = files(
+        spec_a=contract("/a"),
+        spec_b=contract("/b"),
+        free={"http": [stub("/free")]},
+        b={"openapi": "spec_b.json", "http": [stub("/b")]},
+        good={"include": ["free.json", "b.json"], "openapi": "spec_a.json", "http": [stub("/a")]},
+        bad={"include": "wrong.json", "http": [stub("/a")]},
+        wrong={"openapi": "spec_b.json", "http": [stub("/a")]},
+    )
+    kit = Kit("good.json", base=base, settle=0)
+    assert ["_spec" in e for e in kit.http.entries] == [True, False, True]
+    with pytest.raises(MockError, match="mock file breaks its contract"):
+        Kit("bad.json", base=base, settle=0)
+
+
+def test_recording_filling_and_the_age_check_know_included_files(files):
+    old = {"botocore": "1.2.3", "date": "2015-01-01", "mockkit": "0.1", "regions": []}
+    todo = {"service": "ssm", "operation": "GetParameter", "response": {"$todo": "fill in"}}
+    base = files(
+        old={"aws": [TOKEN], "recorded": old},
+        test={"include": "old.json", "env": {"A": "1"}},
+        open={"aws": [todo]},
+        filling={"include": "open.json"},
+    )
+    with pytest.raises(MockError, match="old.json: .*Record it again"):
+        Kit("test.json", base=base, settle=0, strict_age=True)
+    with pytest.raises(MockError, match="a file with `include` cannot be recorded into"):
+        Kit("test.json", base=base, settle=0, record=True)
+    assert Kit("filling.json", base=base, settle=0, fill=True).aws.entries == []
+    with pytest.raises(MockError, match="todo"):
+        Kit("filling.json", base=base, settle=0)
+
+
+def test_a_notification_both_files_declare_is_one(files):
+    wired = {"queues": ["q"], "buckets": {"docs": {}}, "notifications": [{"bucket": "docs", "to": "q"}]}
+    base = files(world={"resources": wired}, test={"include": "world.json", "resources": wired})
+    with Kit("test.json", base=base, settle=0) as kit:
+        boto3.client("s3").put_object(Bucket="docs", Key="a", Body=b"")
+        assert len([m for m in kit.messages("q") if "Records" in m]) == 1
+
+
+QUEUE_LISTS = [[["q"]], [{"name": []}]]
+
+
+@pytest.mark.parametrize("wrong", [{"aws": 5}, *({"resources": {"queues": q}} for q in QUEUE_LISTS)])
+def test_a_wrong_type_next_to_include_is_said_in_words(files, wrong):
+    base = files(world={"resources": {"queues": ["q"]}}, test={"include": "world.json", **wrong})
+    with pytest.raises(MockError, match="test.json"):
+        Kit("test.json", base=base, settle=0)
+
+
+def test_mockkit_check_reads_what_a_file_includes(files, capsys):
+    from mockkit.cli import main
+
+    base = files(world={"aws": [{**TOKEN, "operation": "GetParamter"}]}, test={"include": "world.json"}, fine=WORLD)
+    assert main(["check", str(base / "test.json")]) == 2
+    assert "world.json#aws[0]" in capsys.readouterr().err
+    assert main(["check", str(base / "fine.json")]) == 0

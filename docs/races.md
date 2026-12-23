@@ -32,6 +32,7 @@ def test_two_workers_ship_once(mockkit):
 
 - It works for stubs, for moto and for web requests (`"POST /v1/labels"`). `match=` and `plain=` pick calls as in
   [`verify`](mockito.md#verify-how-often).
+- A client that gives up and tries again makes a second call, so with a short client timeout one caller can meet itself.
 - Only the next `count` calls wait. When fewer come within `timeout=5` seconds they go on, and the test fails and says how many
   came.
 - It cannot hold a call made inside an event loop, because the others could never come. The test fails and says so.

@@ -170,11 +170,14 @@ What many tests need can live in one file. A test's own file names it and says o
 |---|---|
 | `env`, `expect`, each part of `resources` | Both; for a name both have (a variable, a table, a queue) the file's own wins as a whole |
 | `aws`, `http`, `mysql` | Both; the file's own stubs are asked first |
-| Every other key (`policy`, `limits`, `openapi`, ...) | The file's own, if it has the key |
+| `openapi` | Each file's contract checks its own `http` stubs |
+| Every other key (`policy`, `limits`, ...) | The file's own, if it has the key |
 
 - A path in an included file counts from that file. It may include others; a circle is an error.
 - A stub that some tests do not use needs `"lenient": true` there, or those tests fail with "unused stub".
-- With several files, the first one named wins: `"include": ["orders.json", "carrier.json"]`.
+- With several files, the first one named wins: `"include": ["orders.json", "carrier.json"]`. A file that two of them
+  include counts once.
+- `--mockkit-record` does not write into a file with `include`: record a file of its own.
 
 ### `resources`
 

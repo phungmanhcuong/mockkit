@@ -54,8 +54,12 @@ def main(argv: list[str] | None = None) -> int:
 
             doc: dict = load(a.file)
             notes = AwsMock(doc.get("aws", [])).notes  # botocore model checks (raises MockError -> exit 2)
-            spec_path = a.spec or (doc.get("openapi") and str(Path(a.file).parent / str(doc["openapi"])))
-            problems = openapi.check(openapi.load_spec(spec_path), doc.get("http", [])) if spec_path else []
+            stubs = doc.get("http", [])
+            if a.spec:
+                problems = openapi.check(openapi.load_spec(a.spec), stubs)
+            else:
+                found = openapi.contracts(doc, Path(a.file).parent)
+                problems = [p for spec, at in found for p in openapi.check(spec, [stubs[i] for i in at])]
             print("\n".join([*(f"note: {n}" for n in notes), *(problems or [f"{a.file}: ok"])]))
             return 1 if problems else 0
         else:

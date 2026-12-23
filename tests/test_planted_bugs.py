@@ -561,6 +561,20 @@ BUGS = [
         "out[section] = [*under.pop(section), *out.get(section, [])]",
         "tests/test_include.py::test_a_file_builds_on_another_and_wins_where_both_speak",
     ),
+    (
+        "thread-of-a-function-is-the-tests-own",
+        "src/mockkit/access.py",
+        "return bool(self._stacks if mine is None else mine)",
+        "return bool(mine)",
+        "tests/test_roles.py::test_the_thread_of_a_handler_in_the_test_file_is_not_the_tests_own",
+    ),
+    (
+        "file-included-twice",
+        "src/mockkit/spec.py",
+        "if path.resolve() in how.done:",
+        "if False:",
+        "tests/test_include.py::test_a_file_that_two_files_include_counts_once",
+    ),
 ]
 
 

@@ -8,6 +8,7 @@ import functools
 import threading
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from typing import Any
 
 from .calllog import Call
@@ -51,7 +52,7 @@ class Meeting:
         return self._problem or (self._short("") if self._came < self.count else None)
 
 
-def together(calls: tuple[Any, ...], timeout: float) -> list[Any]:
+def together(calls: tuple[Any, ...], timeout: float, role: Callable[[], AbstractContextManager[None]]) -> list[Any]:
     """See `Kit.together`."""
     if calls and isinstance(calls[0], int) and not isinstance(calls[0], bool):
         if len(calls) != 2 or not callable(calls[1]):
@@ -68,7 +69,8 @@ def together(calls: tuple[Any, ...], timeout: float) -> list[Any]:
     def one(n: int) -> None:
         start.wait()
         try:
-            values[n] = run[n]()
+            with role():
+                values[n] = run[n]()
         except BaseException as e:  # also pytest.fail(): raised again in the test's own thread
             errors[n] = e
 

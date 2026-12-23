@@ -18,7 +18,7 @@ from .mysql import MysqlMock
 from .races import Meeting, together
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
-from .spec import MockError, check_operators, load, prepare_doc
+from .spec import MockError, Reading, check_operators, load, prepare_doc
 from .tlsutil import TlsMaterial
 from .weather import Weather
 
@@ -95,6 +95,7 @@ class Kit:
         self._entered = self._settled = False
         self._file_limits = False  # a file set `limits`: the first one (the test's own) wins over later files
         self.meetings: list[Meeting] = []
+        self._read: set[Path] = set()  # mock files read so far: one that two files include counts once
         self.aws.meetings = self.http.meetings = self.meetings
         self._add_access({"deny": deny, "policy": policy}, "Kit", self.base)
         for f in files:
@@ -103,7 +104,7 @@ class Kit:
     def _add_access(self, doc: dict, name: str, folder: Path) -> None:
         """The rules of `deny` and `policy`; those of every file and of the Kit count together."""
         new = rules(doc, name, folder)
-        if (new.deny or new.policy) and not self.aws_on:
+        if (new.deny or new.policy is not None) and not self.aws_on:
             raise MockError(f"{name}: `deny` and `policy` refuse AWS calls, and AWS stubs are off for this test")
         self.aws.access.add(new)
 
@@ -131,7 +132,7 @@ class Kit:
         `kit.together(10, fn)` calls `fn(0)` to `fn(9)`; `kit.together(ship, read)` calls each once. The first error is
         raised when all have ended. Threads stand for Lambdas: they share this process, so its globals and its
         environment too. `meet` makes their calls overlap at a point you choose."""
-        return together(calls, timeout)
+        return together(calls, timeout, self.aws.access.lend())
 
     def meet(
         self, target: str, count: int = 2, *, match: Any = None, plain: bool = False, timeout: float = 5.0
@@ -168,49 +169,44 @@ class Kit:
         if new:  # a new test: its first file is written at the end
             self.files.append(p)
             return {}
-        doc = load(p) if not self.fill else self._load_skipping_todo(p)
+        # --mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the test.
+        # Another test that shares the file (pytest-xdist) may have just added it
+        doc = load(p, Reading(self._read, skip_todo=self.fill))
+        self._read.add(p.resolve())
+        if self.record and "_recordings" in doc:
+            raise MockError(f"{p.name}: a file with `include` cannot be recorded into: record a file of its own first")
         self.files.append(p)
-        self._check_age(doc, p)
+        recordings = doc.pop("_recordings", [])
+        own = [e for e in doc.get("aws", []) if e["_src"].startswith(f"{p.name}#")]
+        for path, header in [*recordings, *([(p, doc.get("recorded"))] if own else [])]:
+            self._check_age(header, path)
         return self._add(doc, p.parent, p.name)
 
-    def _check_age(self, doc: dict, p: Path) -> None:
+    def _check_age(self, header: dict | None, p: Path) -> None:
         """A recording whose botocore is far from the installed one is noted, and refused with `strict_age`."""
-        if self.record or not doc.get("aws"):  # recording now: the old answers are replaced
+        if self.record:  # recording now: the old answers are replaced
             return
         name = f"{p.parent.name}/{p.name}"
-        if "recorded" not in doc:
+        if header is None:
             if self.strict_age is not False:
                 self._age_notes.append(f"{name}: age unknown: no recording header (hand-written, or from before 0.11)")
             return
         days = None if isinstance(self.strict_age, bool) else self.strict_age
-        why = doubts(doc["recorded"], days)
+        why = doubts(header, days)
         if why:
             text = f"{name}: {'; '.join(why)}. Record it again (--mockkit-record)"
             if self.strict_age is not False:
                 raise MockError(f"{text}, or run without --mockkit-strict-age")
             self._age_notes.append(text)
 
-    @staticmethod
-    def _load_skipping_todo(p: Path) -> dict:
-        """--mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the
-        test. Another test that shares the file (pytest-xdist) may have just added it."""
-        from .spec import read_file, unfinished
-
-        try:
-            raw = read_file(p)
-        except (OSError, ValueError) as e:
-            raise MockError(f"mock file {p}: {e}") from None
-        if isinstance(raw, dict):
-            for section in ("aws", "http"):
-                if isinstance(raw.get(section), list):
-                    raw[section] = [e for e in raw[section] if not (isinstance(e, dict) and unfinished(e))]
-        return prepare_doc(raw, p.name, p.parent)
-
     def load_doc(self, doc: dict, name: str = "inline") -> dict:
         """Add a mock document built in Python (same format and checks as a file)."""
         import copy
 
-        return self._add(prepare_doc(copy.deepcopy(doc), name, self.base), self.base, name)
+        ready = prepare_doc(copy.deepcopy(doc), name, self.base, Reading(self._read))
+        for path, header in ready.pop("_recordings", []):
+            self._check_age(header, path)
+        return self._add(ready, self.base, name)
 
     def _add(self, doc: dict, folder: Path, name: str = "mock document") -> dict:
         names = [e["name"] for e in self.aws.entries + self.http.entries + self.mysql.entries if "name" in e]
@@ -263,16 +259,16 @@ class Kit:
             self.mysql_wanted = True
         if _wants_mysql(doc.get("aws", [])):
             self.mysql_wanted = True
-        if doc.get("openapi"):
+        if any(e.get("_openapi") for e in doc.get("http", [])) or doc.get("openapi"):
             from . import openapi
 
-            spec = openapi.load_spec(folder / doc["openapi"])
-            problems = openapi.check(spec, doc.get("http", []))
-            if problems:
-                raise MockError("mock file breaks its contract:\n" + "\n".join(problems))
-            added = len(doc.get("http", []))
-            for e in self.http.entries[len(self.http.entries) - added :]:
-                e["_spec"] = spec  # requests answered by these stubs are checked against the contract too
+            stubs = self.http.entries[len(self.http.entries) - len(doc["http"]) :] if "http" in doc else []
+            for spec, at in openapi.contracts(doc, folder):
+                problems = openapi.check(spec, [doc["http"][i] for i in at])
+                if problems:
+                    raise MockError("mock file breaks its contract:\n" + "\n".join(problems))
+                for i in at:
+                    stubs[i]["_spec"] = spec  # requests answered by these stubs are checked against the contract too
         return doc
 
     @property

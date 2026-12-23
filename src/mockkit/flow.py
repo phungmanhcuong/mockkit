@@ -322,8 +322,7 @@ class LambdaContext:
 
 
 _ENV_LOCK = threading.Lock()
-_RUNNING: list[dict[str, str]] = []  # the variables of the functions that run now, the latest last
-_BEFORE: dict[str, str | None] = {}  # what the test's own environment said before the first of them
+_RUNNING: list[dict[str, str | None]] = []  # for each function that runs: the environment it found, oldest first
 
 
 @contextmanager
@@ -341,19 +340,19 @@ def lambda_env(context: LambdaContext, region: str) -> Iterator[None]:
         "AWS_LAMBDA_LOG_STREAM_NAME": context.log_stream_name,
     }
     with _ENV_LOCK:
-        if not _RUNNING:
-            _BEFORE.update({k: os.environ.get(k) for k in values})
-        _RUNNING.append(values)
+        run = {k: os.environ.get(k) for k in values}  # as it was before this function
+        _RUNNING.append(run)
         os.environ.update(values)
     try:
         yield
     finally:
         with _ENV_LOCK:
-            _RUNNING[:] = [v for v in _RUNNING if v is not values]
-            if _RUNNING:
-                os.environ.update(_RUNNING[-1])
+            at = next(i for i, r in enumerate(_RUNNING) if r is run)
+            del _RUNNING[at]
+            if at < len(_RUNNING):  # one that started later still runs, with its own values: what was before is
+                _RUNNING[at].update(run)  # now for that one to put back
             else:
-                for k, v in _BEFORE.items():
+                for k, v in run.items():
                     if v is None:
                         os.environ.pop(k, None)
                     else:
