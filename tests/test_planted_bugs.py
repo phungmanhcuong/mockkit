@@ -368,7 +368,7 @@ BUGS = [
     (
         "role-refuses-the-tests-own-reads",
         "src/mockkit/access.py",
-        "return bool(self.deny or self.policy) and not self.in_role and tests_own()",
+        "return self.active and not self.in_role and tests_own()",
         "return False",
         "tests/test_permissions.py::test_the_tests_own_reads_are_not_the_roles",
     ),
@@ -525,6 +525,41 @@ BUGS = [
         "for f in sorted(new.keys() - old.keys())]",
         "for f in ()]",
         "tests/test_dodlock.py::test_verify",
+    ),
+    (
+        "consumer-borrows-the-senders-role",
+        "src/mockkit/story.py",
+        "self.kit.aws.access.as_role(c.role)",
+        "self.kit.aws.access.as_role()",
+        "tests/test_roles.py::test_a_consumer_cannot_borrow_a_permission_of_the_function_before_it",
+    ),
+    (
+        "environment-of-overlapping-functions",
+        "src/mockkit/flow.py",
+        "        if not _RUNNING:\n",
+        "        if True:\n",
+        "tests/test_roles.py::test_functions_that_overlap_leave_neither_their_role_nor_their_environment_behind",
+    ),
+    (
+        "meet-does-not-wait",
+        "src/mockkit/races.py",
+        "if self._came == self.count:",
+        "if True:",
+        "tests/test_races.py::test_meet_makes_the_lost_update_happen_every_time",
+    ),
+    (
+        "two-conditional-writes-win",
+        "src/mockkit/moto_backend.py",
+        '_ATOMIC.get(event_name.split(".")[1]) or nullcontext()',
+        "nullcontext()",
+        "tests/test_races.py::test_moto_answers_these_services_one_request_after_the_other",
+    ),
+    (
+        "included-stubs-come-first",
+        "src/mockkit/spec.py",
+        "out[section] = [*out.get(section, []), *under.pop(section)]",
+        "out[section] = [*under.pop(section), *out.get(section, [])]",
+        "tests/test_include.py::test_a_file_builds_on_another_and_wins_where_both_speak",
     ),
 ]
 
