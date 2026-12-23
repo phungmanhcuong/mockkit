@@ -361,6 +361,38 @@ wheels = [
 ]
 
 [[package]]
+name = "aws-dynamodb-simulator"
+version = "0.3.0"
+source = { git = "https://github.com/phungmanhcuong/aws-dynamodb-simulator?rev=0fe553d#0fe553d908017a4c588b7de9139a7015ef68f38e" }
+dependencies = [
+    { name = "boto3" },
+]
+
+[[package]]
+name = "aws-s3-simulator"
+version = "0.3.0"
+source = { git = "https://github.com/phungmanhcuong/aws-s3-simulator?rev=dea537a#dea537adf5b63edccfc17d97e8533a91d18b1aee" }
+dependencies = [
+    { name = "boto3" },
+]
+
+[[package]]
+name = "aws-sns-simulator"
+version = "0.1.0"
+source = { git = "https://github.com/phungmanhcuong/aws-sns-simulator?rev=ac3dfe8#ac3dfe80609440ae56269512ab23ae0282e6e54c" }
+dependencies = [
+    { name = "boto3" },
+]
+
+[[package]]
+name = "aws-sqs-simulator"
+version = "0.3.0"
+source = { git = "https://github.com/phungmanhcuong/aws-sqs-simulator?rev=39fb710#39fb71042b7fbfec97c1872278dd6ab7da14bb47" }
+dependencies = [
+    { name = "boto3" },
+]
+
+[[package]]
 name = "aws-textract-simulator"
 version = "0.1.0"
 source = { git = "https://github.com/phungmanhcuong/aws-textract-simulator?rev=4c6dda2#4c6dda2ae85e85780a48e1fc8d28e95dfae00152" }
@@ -1950,6 +1982,12 @@ dependencies = [
 moto = [
     { name = "moto", extra = ["dynamodb", "events", "s3"] },
 ]
+simulators = [
+    { name = "aws-dynamodb-simulator" },
+    { name = "aws-s3-simulator" },
+    { name = "aws-sns-simulator" },
+    { name = "aws-sqs-simulator" },
+]
 textract = [
     { name = "aws-textract-simulator", extra = ["pdf"] },
 ]
@@ -1974,6 +2012,10 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aws-dynamodb-simulator", marker = "extra == 'simulators'", git = "https://github.com/phungmanhcuong/aws-dynamodb-simulator?rev=0fe553d" },
+    { name = "aws-s3-simulator", marker = "extra == 'simulators'", git = "https://github.com/phungmanhcuong/aws-s3-simulator?rev=dea537a" },
+    { name = "aws-sns-simulator", marker = "extra == 'simulators'", git = "https://github.com/phungmanhcuong/aws-sns-simulator?rev=ac3dfe8" },
+    { name = "aws-sqs-simulator", marker = "extra == 'simulators'", git = "https://github.com/phungmanhcuong/aws-sqs-simulator?rev=39fb710" },
     { name = "aws-textract-simulator", extras = ["pdf"], marker = "extra == 'textract'", git = "https://github.com/phungmanhcuong/aws-textract-simulator?rev=4c6dda2" },
     { name = "boto3", specifier = ">=1.34" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.18" },
@@ -1982,7 +2024,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6" },
     { name = "trustme", specifier = ">=1.1" },
 ]
-provides-extras = ["textract", "moto"]
+provides-extras = ["textract", "moto", "simulators"]
 
 [package.metadata.requires-dev]
 dev = [

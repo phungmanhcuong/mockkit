@@ -536,8 +536,8 @@ BUGS = [
     (
         "environment-of-overlapping-functions",
         "src/mockkit/flow.py",
-        "        if not _RUNNING:\n",
-        "        if True:\n",
+        "            if at < len(_RUNNING):",
+        "            if False:",
         "tests/test_roles.py::test_functions_that_overlap_leave_neither_their_role_nor_their_environment_behind",
     ),
     (
@@ -581,6 +581,34 @@ BUGS = [
         "            with turn:\n",
         "            if True:\n",
         "tests/test_races.py::test_together_lets_one_thread_at_a_time_make_a_client",
+    ),
+    (
+        "motos-extra-members",
+        "src/mockkit/moto_backend.py",
+        "            if parsed.get(member) == []:",
+        "            if False:",
+        "tests/test_simulators.py::test_an_answer_has_the_members_aws_sends_and_no_more",
+    ),
+    (
+        "batch-one-key-twice",
+        "src/mockkit/moto_backend.py",
+        "                if one in seen:",
+        "                if False:",
+        "tests/test_simulators.py::test_a_batch_names_each_key_of_a_table_once",
+    ),
+    (
+        "simulator-errors-guessed",
+        "src/mockkit/simulators.py",
+        "    except NotImplementedError as e:",
+        "    except ZeroDivisionError as e:",
+        "tests/test_simulators.py::test_what_no_simulator_does_is_said_and_not_guessed",
+    ),
+    (
+        "lambda-too-large-code",
+        "src/mockkit/data/limits.json",
+        '"message": "{n} byte payload is too large for the Event',
+        '"message": "Request is too large for the Event',
+        "tests/test_limits_rules.py::test_a_lambda_payload_has_the_limit_of_its_invocation_type",
     ),
 ]
 

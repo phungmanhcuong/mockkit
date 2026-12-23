@@ -3,7 +3,8 @@
     "rule": "dynamodb.query.empty-page-with-key",
     "since": "2026-12-22",
     "ran_on": [
-      "mockkit-moto"
+      "mockkit-moto",
+      "mockkit-simulators"
     ],
     "note": ""
   },
@@ -63,7 +64,7 @@
     "ran_on": [
       "mockkit-stub"
     ],
-    "note": "seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot); mockkit's error JSON has errorMessage, errorType and stackTrace: compare the keys"
+    "note": "seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot); mockkit's error JSON has errorMessage, errorType, requestId and stackTrace, as aws-lambda-simulator's recordings: compare the keys"
   },
   {
     "rule": "lambda.invoke.sync-max-6mb",
@@ -138,7 +139,8 @@
     "since": "2026-12-22",
     "ran_on": [
       "mockkit-moto",
-      "mockkit-flow"
+      "mockkit-flow",
+      "mockkit-simulators"
     ],
     "note": ""
   },
@@ -147,7 +149,8 @@
     "since": "2026-12-22",
     "ran_on": [
       "mockkit-moto",
-      "mockkit-flow"
+      "mockkit-flow",
+      "mockkit-simulators"
     ],
     "note": ""
   },
@@ -155,7 +158,8 @@
     "rule": "sqs.receipt-handle.of-an-earlier-receive",
     "since": "2026-12-22",
     "ran_on": [
-      "mockkit-moto"
+      "mockkit-moto",
+      "mockkit-simulators"
     ],
     "note": "moto deletes the message with the old handle; AWS documents that it might not be deleted"
   }

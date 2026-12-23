@@ -2,13 +2,14 @@
 # Conformance with real AWS
 
 Each rule is one case. It is recorded on real AWS (`conformance/snapshots/aws/`) and runs against mockkit in
-three modes on every change.
+four modes on every change.
 
 | Mode | equal | equal, other text | differs | n.a. | waiting | rules |
 |---|---|---|---|---|---|---|
-| moto | 29 | 2 | 5 | 9 | 10 | 55 |
+| moto | 34 | 2 | 0 | 9 | 10 | 55 |
 | stub | 16 | 2 | 2 | 30 | 5 | 55 |
 | flow | 7 | 0 | 0 | 36 | 12 | 55 |
+| simulators | 34 | 0 | 0 | 17 | 4 | 55 |
 
 55 rules: 36 recorded on AWS, 0 of these with the request ids AWS gave, 19 waiting for AWS.
 
@@ -17,6 +18,7 @@ three modes on every change.
 | moto | mockkit with moto answering |
 | stub | mockkit with stubs, no moto: only what mockkit does itself is compared, not what the stub says |
 | flow | what a `story.on` consumer is handed |
+| simulators | mockkit with the [service simulators](simulators.md) answering instead of moto |
 | equal | the same observations as in the AWS snapshot, error texts included, in what the mode compares |
 | equal, other text | the same but for the words of an error: see [Error texts](#error-texts) |
 | **differs** | not the same: see [Differences](#differences) |
@@ -26,63 +28,63 @@ three modes on every change.
 
 ## Rules
 
-| Rule | AWS snapshot, botocore | Recorded by | moto | stub | flow |
-|---|---|---|---|---|---|
-| [`dynamodb.batch-get.max-100`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html) | 2026-12-20, 1.43.74 | no request id | **differs**: `get_100` | equal | n.a. |
-| [`dynamodb.batch-write.duplicate-key`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`dynamodb.batch-write.max-25`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html) | 2026-12-20, 1.43.74 | no request id | **differs**: `write_25` | equal | n.a. |
-| [`dynamodb.condition-failed.return-values`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_PutItem.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`dynamodb.empty-set.refused`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.NamingRulesDataTypes.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`dynamodb.index.consistent-read-refused`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`dynamodb.item.max-400kb`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html) | 2026-12-20, 1.43.74 | no request id | **differs**: `at_limit` | equal | n.a. |
-| [`dynamodb.put-item.return-all-old`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_PutItem.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`dynamodb.query.empty-page-with-key`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html) | waiting for AWS |  | waiting | n.a. | n.a. |
-| [`dynamodb.region.other-region-client`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Introduction.html) | 2026-12-20, 1.43.74 | no request id | equal | **differs**: `other_region` | n.a. |
-| [`dynamodb.scan.limit-before-filter`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Scan.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`dynamodb.transact-write.cancel-reasons`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`dynamodb.transact-write.max-100`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html) | 2026-12-20, 1.43.74 | no request id | **differs**: `write_100` | equal | n.a. |
-| [`events.put-events.malformed-detail`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`events.put-events.max-10`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html) | 2026-12-20, 1.43.74 | no request id | equal, other text: `put_11` | equal, other text: `put_11` | n.a. |
-| [`events.rule.disabled-does-not-deliver`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_DisableRule.html) | waiting for AWS |  | waiting | n.a. | waiting |
-| [`events.rule.pattern-selects`](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html) | waiting for AWS |  | waiting | n.a. | waiting |
-| [`lambda.context.fields`](https://docs.aws.amazon.com/lambda/latest/dg/python-context.html) | waiting for AWS |  | n.a. | n.a. | waiting |
-| [`lambda.invoke.async-max-1mb`](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) | waiting for AWS |  | n.a. | waiting | n.a. |
-| [`lambda.invoke.dry-run-is-204`](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) | waiting for AWS |  | n.a. | waiting | n.a. |
-| [`lambda.invoke.event-is-202`](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) | waiting for AWS |  | n.a. | waiting | n.a. |
-| [`lambda.invoke.function-error-is-200`](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) | waiting for AWS |  | n.a. | waiting | n.a. |
-| [`lambda.invoke.sync-max-6mb`](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html) | waiting for AWS |  | n.a. | waiting | n.a. |
-| [`lambda.sqs.batch-item-failures`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html) | waiting for AWS |  | n.a. | n.a. | waiting |
-| [`lambda.sqs.batch-of-several-records`](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html) | waiting for AWS |  | n.a. | n.a. | waiting |
-| [`lambda.sqs.whole-batch-returns`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) | waiting for AWS |  | n.a. | n.a. | waiting |
-| [`s3.delete-object.missing-key-succeeds`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`s3.event.copy`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting |
-| [`s3.event.delete`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting |
-| [`s3.event.key-encoding`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html) | waiting for AWS |  | waiting | n.a. | waiting |
-| [`s3.event.multipart-upload`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting |
-| [`s3.get-object.missing-key`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`s3.list-objects.truncated`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`s3.multipart.part-too-small`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html) | 2026-12-20, 1.43.74 | no request id | equal, other text: `complete` | n.a. | n.a. |
-| [`sns.delivery.envelope-in-sqs-body`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
-| [`sns.delivery.raw-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
-| [`sns.filter-policy.drops-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
-| [`sns.publish-batch.max-10`](https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sns.publish-batch.reaches-subscribers`](https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
-| [`sns.publish.max-bytes`](https://docs.aws.amazon.com/sns/latest/api/API_Publish.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sqs.batch.max-entries`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) | 2026-12-20, 1.43.74 | no request id | **differs**: `batch_of_10` | equal | n.a. |
-| [`sqs.batch.partial-failure`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessageBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`sqs.dead-letter.after-max-receive`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
-| [`sqs.delay.hides-message`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-timers.html) | waiting for AWS |  | waiting | n.a. | waiting |
-| [`sqs.delay.max-900`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sqs.fifo.dedup-in-5-minutes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
-| [`sqs.fifo.group-blocked-while-in-flight`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) | waiting for AWS |  | waiting | n.a. | waiting |
-| [`sqs.message.max-bytes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sqs.queue.missing`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html) | 2026-12-20, 1.43.74 | no request id | equal | equal, other text: `get_url` | n.a. |
-| [`sqs.receipt-handle.of-an-earlier-receive`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessage.html) | waiting for AWS |  | waiting | n.a. | n.a. |
-| [`sqs.receive.max-number`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sqs.receive.wait-max-20`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. |
-| [`sqs.region.other-region-client`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-queue-url.html) | 2026-12-20, 1.43.74 | no request id | equal | **differs**: `other_region`, `other_region_send` | n.a. |
-| [`sqs.visibility.expired-handle`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ChangeMessageVisibility.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. |
-| [`sqs.visibility.message-returns`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal |
+| Rule | AWS snapshot, botocore | Recorded by | moto | stub | flow | simulators |
+|---|---|---|---|---|---|---|
+| [`dynamodb.batch-get.max-100`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchGetItem.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`dynamodb.batch-write.duplicate-key`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`dynamodb.batch-write.max-25`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`dynamodb.condition-failed.return-values`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_PutItem.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. | equal |
+| [`dynamodb.empty-set.refused`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.NamingRulesDataTypes.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`dynamodb.index.consistent-read-refused`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/GSI.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. | equal |
+| [`dynamodb.item.max-400kb`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ServiceQuotas.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`dynamodb.put-item.return-all-old`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_PutItem.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. | equal |
+| [`dynamodb.query.empty-page-with-key`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Query.html) | waiting for AWS |  | waiting | n.a. | n.a. | waiting |
+| [`dynamodb.region.other-region-client`](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Introduction.html) | 2026-12-20, 1.43.74 | no request id | equal | **differs**: `other_region` | n.a. | equal |
+| [`dynamodb.scan.limit-before-filter`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_Scan.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. | equal |
+| [`dynamodb.transact-write.cancel-reasons`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. | equal |
+| [`dynamodb.transact-write.max-100`](https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`events.put-events.malformed-detail`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | n.a. |
+| [`events.put-events.max-10`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_PutEvents.html) | 2026-12-20, 1.43.74 | no request id | equal, other text: `put_11` | equal, other text: `put_11` | n.a. | n.a. |
+| [`events.rule.disabled-does-not-deliver`](https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_DisableRule.html) | waiting for AWS |  | waiting | n.a. | waiting | n.a. |
+| [`events.rule.pattern-selects`](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-patterns.html) | waiting for AWS |  | waiting | n.a. | waiting | n.a. |
+| [`lambda.context.fields`](https://docs.aws.amazon.com/lambda/latest/dg/python-context.html) | waiting for AWS |  | n.a. | n.a. | waiting | n.a. |
+| [`lambda.invoke.async-max-1mb`](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) | waiting for AWS |  | n.a. | waiting | n.a. | n.a. |
+| [`lambda.invoke.dry-run-is-204`](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) | waiting for AWS |  | n.a. | waiting | n.a. | n.a. |
+| [`lambda.invoke.event-is-202`](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) | waiting for AWS |  | n.a. | waiting | n.a. | n.a. |
+| [`lambda.invoke.function-error-is-200`](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html) | waiting for AWS |  | n.a. | waiting | n.a. | n.a. |
+| [`lambda.invoke.sync-max-6mb`](https://docs.aws.amazon.com/lambda/latest/dg/gettingstarted-limits.html) | waiting for AWS |  | n.a. | waiting | n.a. | n.a. |
+| [`lambda.sqs.batch-item-failures`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html) | waiting for AWS |  | n.a. | n.a. | waiting | n.a. |
+| [`lambda.sqs.batch-of-several-records`](https://docs.aws.amazon.com/lambda/latest/dg/with-sqs.html) | waiting for AWS |  | n.a. | n.a. | waiting | n.a. |
+| [`lambda.sqs.whole-batch-returns`](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html) | waiting for AWS |  | n.a. | n.a. | waiting | n.a. |
+| [`s3.delete-object.missing-key-succeeds`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`s3.event.copy`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting | n.a. |
+| [`s3.event.delete`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting | n.a. |
+| [`s3.event.key-encoding`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html) | waiting for AWS |  | waiting | n.a. | waiting | n.a. |
+| [`s3.event.multipart-upload`](https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html) | waiting for AWS |  | waiting | n.a. | waiting | n.a. |
+| [`s3.get-object.missing-key`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`s3.list-objects.truncated`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. | equal |
+| [`s3.multipart.part-too-small`](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html) | 2026-12-20, 1.43.74 | no request id | equal, other text: `complete` | n.a. | n.a. | equal |
+| [`sns.delivery.envelope-in-sqs-body`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal | equal |
+| [`sns.delivery.raw-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal | equal |
+| [`sns.filter-policy.drops-message`](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal | equal |
+| [`sns.publish-batch.max-10`](https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`sns.publish-batch.reaches-subscribers`](https://docs.aws.amazon.com/sns/latest/api/API_PublishBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal | equal |
+| [`sns.publish.max-bytes`](https://docs.aws.amazon.com/sns/latest/api/API_Publish.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`sqs.batch.max-entries`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`sqs.batch.partial-failure`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessageBatch.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. | equal |
+| [`sqs.dead-letter.after-max-receive`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal | equal |
+| [`sqs.delay.hides-message`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-message-timers.html) | waiting for AWS |  | waiting | n.a. | waiting | waiting |
+| [`sqs.delay.max-900`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_SendMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`sqs.fifo.dedup-in-5-minutes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/FIFO-queues-exactly-once-processing.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal | equal |
+| [`sqs.fifo.group-blocked-while-in-flight`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) | waiting for AWS |  | waiting | n.a. | waiting | waiting |
+| [`sqs.message.max-bytes`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/quotas-messages.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`sqs.queue.missing`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html) | 2026-12-20, 1.43.74 | no request id | equal | equal, other text: `get_url` | n.a. | equal |
+| [`sqs.receipt-handle.of-an-earlier-receive`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_DeleteMessage.html) | waiting for AWS |  | waiting | n.a. | n.a. | waiting |
+| [`sqs.receive.max-number`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`sqs.receive.wait-max-20`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ReceiveMessage.html) | 2026-12-20, 1.43.74 | no request id | equal | equal | n.a. | equal |
+| [`sqs.region.other-region-client`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-queue-url.html) | 2026-12-20, 1.43.74 | no request id | equal | **differs**: `other_region`, `other_region_send` | n.a. | equal |
+| [`sqs.visibility.expired-handle`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_ChangeMessageVisibility.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | n.a. | equal |
+| [`sqs.visibility.message-returns`](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html) | 2026-12-20, 1.43.74 | no request id | equal | n.a. | equal | equal |
 
 ## Differences
 
@@ -91,11 +93,6 @@ one that changed and on one that is gone.
 
 | Rule | Mode | Observation | What differs | Reason | Owner | Since |
 |---|---|---|---|---|---|---|
-| `dynamodb.batch-get.max-100` | moto | `get_100` | the answer also carries an empty ConsumedCapacity; AWS omits it when not requested | moto 5.2.6 adds the key | @phungmanhcuong | 2026-12-20 |
-| `dynamodb.batch-write.max-25` | moto | `write_25` | the answer also carries ConsumedCapacity and ItemCollectionMetrics (empty); AWS omits them when not requested | moto 5.2.6 adds the keys | @phungmanhcuong | 2026-12-20 |
-| `dynamodb.item.max-400kb` | moto | `at_limit` | an item of exactly 400 KB (409,600 bytes with its names) is refused; AWS accepts it | moto 5.2.6 counts the item size differently from AWS | @phungmanhcuong | 2026-12-20 |
-| `dynamodb.transact-write.max-100` | moto | `write_100` | the answer carries ConsumedCapacity and ItemCollectionMetrics; AWS answers with no members | moto 5.2.6 adds the keys | @phungmanhcuong | 2026-12-20 |
-| `sqs.batch.max-entries` | moto | `batch_of_10` | SendMessageBatch answers an empty `Failed` list; AWS omits the key when nothing failed | moto 5.2.6 adds the key | @phungmanhcuong | 2026-12-20 |
 | `dynamodb.region.other-region-client` | stub | `other_region` | mockkit fails the test and names the Region; AWS answers ResourceNotFoundException | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
 | `sqs.region.other-region-client` | stub | `other_region` | mockkit fails the test and names the Region; AWS answers NonExistentQueue | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
 | `sqs.region.other-region-client` | stub | `other_region_send` | mockkit fails the test and names the Region; AWS answers NonExistentQueue | by design (a stub with a `region`): the test author hears of it, the code under test does not | @phungmanhcuong | 2026-12-22 |
@@ -162,6 +159,8 @@ compared. A test changes each value in the snapshot and checks that the comparis
 | stub | stub mode does not run a function for a queue; flow mode does | `lambda.context.fields`, `lambda.sqs.batch-item-failures`, `lambda.sqs.batch-of-several-records`, `lambda.sqs.whole-batch-returns` |
 | flow | a flow hands messages to a function; it does not work with receipt handles | `sqs.receipt-handle.of-an-earlier-receive`, `sqs.visibility.expired-handle` |
 | flow | the rule is about the answer the caller gets, not about what reaches a consumer | `dynamodb.batch-get.max-100`, `dynamodb.batch-write.duplicate-key`, `dynamodb.batch-write.max-25`, `dynamodb.condition-failed.return-values`, `dynamodb.empty-set.refused`, `dynamodb.index.consistent-read-refused`, `dynamodb.item.max-400kb`, `dynamodb.put-item.return-all-old`, `dynamodb.query.empty-page-with-key`, `dynamodb.region.other-region-client`, `dynamodb.scan.limit-before-filter`, `dynamodb.transact-write.cancel-reasons`, `dynamodb.transact-write.max-100`, `events.put-events.malformed-detail`, `events.put-events.max-10`, `lambda.invoke.async-max-1mb`, `lambda.invoke.dry-run-is-204`, `lambda.invoke.event-is-202`, `lambda.invoke.function-error-is-200`, `lambda.invoke.sync-max-6mb`, `s3.delete-object.missing-key-succeeds`, `s3.get-object.missing-key`, `s3.list-objects.truncated`, `s3.multipart.part-too-small`, `sns.publish-batch.max-10`, `sns.publish.max-bytes`, `sqs.batch.max-entries`, `sqs.batch.partial-failure`, `sqs.delay.max-900`, `sqs.message.max-bytes`, `sqs.queue.missing`, `sqs.receive.max-number`, `sqs.receive.wait-max-20`, `sqs.region.other-region-client` |
+| simulators | simulators= takes dynamodb, s3, sns and sqs; another service answers here | `events.put-events.malformed-detail`, `events.put-events.max-10`, `events.rule.disabled-does-not-deliver`, `events.rule.pattern-selects`, `lambda.context.fields`, `lambda.invoke.async-max-1mb`, `lambda.invoke.dry-run-is-204`, `lambda.invoke.event-is-202`, `lambda.invoke.function-error-is-200`, `lambda.invoke.sync-max-6mb`, `lambda.sqs.batch-item-failures`, `lambda.sqs.batch-of-several-records`, `lambda.sqs.whole-batch-returns` |
+| simulators | the S3 simulator sends no event to a queue of the SQS simulator: use moto for this | `s3.event.copy`, `s3.event.delete`, `s3.event.key-encoding`, `s3.event.multipart-upload` |
 
 ## Waiting for AWS
 
@@ -171,14 +170,14 @@ them.
 
 | Rule | The case ran against | Look at |
 |---|---|---|
-| `dynamodb.query.empty-page-with-key` | moto |  |
+| `dynamodb.query.empty-page-with-key` | moto, simulators |  |
 | `events.rule.disabled-does-not-deliver` | moto, flow | moto delivers while the rule is disabled: expect a difference in moto mode; in a flow mockkit corrects this |
 | `events.rule.pattern-selects` | moto, flow | in a flow, moto routes and the consumer gets what moto delivered |
 | `lambda.context.fields` | flow |  |
 | `lambda.invoke.async-max-1mb` | stub | mockkit refuses it from the documented limit (docs/limits.md): compare the error code, users report RequestEntityTooLargeException |
 | `lambda.invoke.dry-run-is-204` | stub | seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot) |
 | `lambda.invoke.event-is-202` | stub | seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot) |
-| `lambda.invoke.function-error-is-200` | stub | seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot); mockkit's error JSON has errorMessage, errorType and stackTrace: compare the keys |
+| `lambda.invoke.function-error-is-200` | stub | seen on AWS by hand on 2026-12-20 (tests/test_lambda_invoke_rules.py, no snapshot); mockkit's error JSON has errorMessage, errorType, requestId and stackTrace, as aws-lambda-simulator's recordings: compare the keys |
 | `lambda.invoke.sync-max-6mb` | stub | mockkit refuses it from the documented limit (docs/limits.md): compare the error code, users report RequestEntityTooLargeException |
 | `lambda.sqs.batch-item-failures` | flow | seen on AWS by hand on 2026-12-20 (docs/flows.md, no snapshot): only the listed message came back |
 | `lambda.sqs.batch-of-several-records` | flow | seen on AWS by hand on 2026-12-20 (docs/flows.md, no snapshot): which messages share a batch varies, because AWS polls in parallel |
@@ -187,9 +186,9 @@ them.
 | `s3.event.delete` | moto, flow | moto's removed event has a size and an eTag, and no sequencer: compare with what AWS sends; in a flow mockkit corrects this |
 | `s3.event.key-encoding` | moto, flow | moto encodes the slash as %2F: compare with what AWS sends; in a flow mockkit corrects this |
 | `s3.event.multipart-upload` | moto, flow | moto sends a second event, ObjectCreated:Put: expect a difference in moto mode; in a flow mockkit corrects this |
-| `sqs.delay.hides-message` | moto, flow |  |
-| `sqs.fifo.group-blocked-while-in-flight` | moto, flow |  |
-| `sqs.receipt-handle.of-an-earlier-receive` | moto | moto deletes the message with the old handle; AWS documents that it might not be deleted |
+| `sqs.delay.hides-message` | moto, flow, simulators |  |
+| `sqs.fifo.group-blocked-while-in-flight` | moto, flow, simulators |  |
+| `sqs.receipt-handle.of-an-earlier-receive` | moto, simulators | moto deletes the message with the old handle; AWS documents that it might not be deleted |
 
 ## Documented, not observed
 

@@ -1,4 +1,4 @@
-"""`python -m conformance.report` writes docs/conformance.md: what each rule is worth in each of the three modes, from
+"""`python -m conformance.report` writes docs/conformance.md: what each rule is worth in each of the four modes, from
 the snapshots and the data files next to this one (no AWS and no mockkit run: the compare run keeps those files true).
 A mode is `equal`, `differs`, `n.a.` or `waiting`; there is no silent "unverified"."""
 
@@ -16,6 +16,7 @@ from .framework import (
     MODES,
     MOTO,
     NOT_APPLICABLE,
+    SIMULATORS,
     STUB,
     documented_not_observed,
     known_differences,
@@ -27,7 +28,7 @@ from .framework import (
 from .stub_mode import PLANS
 
 OUT = Path(__file__).resolve().parents[1] / "docs" / "conformance.md"
-NAMES = {MOTO: "moto", STUB: "stub", FLOW: "flow"}
+NAMES = {MOTO: "moto", STUB: "stub", FLOW: "flow", SIMULATORS: "simulators"}
 OTHER = "equal, other text"
 KINDS = ("equal", OTHER, "differs", "n.a.", "waiting")
 
@@ -75,7 +76,7 @@ def render() -> str:
         "# Conformance with real AWS",
         "",
         "Each rule is one case. It is recorded on real AWS (`conformance/snapshots/aws/`) and runs against mockkit in",
-        "three modes on every change.",
+        "four modes on every change.",
         "",
     ]
     counts = {m: Counter(OTHER if _cell(r, m).startswith(OTHER) else verdict(r, m) for r in rules) for m in MODES}
@@ -95,6 +96,7 @@ def render() -> str:
         "| moto | mockkit with moto answering |",
         "| stub | mockkit with stubs, no moto: only what mockkit does itself is compared, not what the stub says |",
         "| flow | what a `story.on` consumer is handed |",
+        "| simulators | mockkit with the [service simulators](simulators.md) answering instead of moto |",
         "| equal | the same observations as in the AWS snapshot, error texts included, in what the mode compares |",
         "| equal, other text | the same but for the words of an error: see [Error texts](#error-texts) |",
         "| **differs** | not the same: see [Differences](#differences) |",
@@ -107,7 +109,7 @@ def render() -> str:
         "",
     ]
     lines += _table(
-        "| Rule | AWS snapshot, botocore | Recorded by | moto | stub | flow |",
+        "| Rule | AWS snapshot, botocore | Recorded by | moto | stub | flow | simulators |",
         [
             f"| [`{r}`]({CASES[r].source}) | {' | '.join(_recorded(r))} | "
             + " | ".join(_cell(r, m) for m in MODES)

@@ -63,6 +63,7 @@ def test_a_failed_function_answers_with_a_stack_trace_like_the_one_recorded_on_a
     recorded = json.loads((ROOT / "fidelity/recorded/aws/pricing_error.json").read_text())
     want = recorded["aws"][0]["response"]["Payload"]
     assert {k: got[k] for k in ("errorMessage", "errorType")} == {k: want[k] for k in ("errorMessage", "errorType")}
+    assert list(got) == list(want)
     last, line = got["stackTrace"][-1], want["stackTrace"][-1]
     assert last.endswith(', in handler\n    raise KeyError("tax table missing")\n') and line.endswith(last[-50:])
     assert last.startswith('  File "') and "aws.py" not in "".join(got["stackTrace"])  # not mockkit's own frame
