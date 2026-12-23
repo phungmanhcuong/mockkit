@@ -1085,6 +1085,7 @@ def _answer(
     try:
         target = f"{service}.{op}"
         logged = [(m.log, m.log.add("aws", target, request, attempt, waited)) for m in active if m.log is not None]
+        context["mockkit_calls"] = [c for _, c in logged]
         if count > active[-1].max_calls:
             text = (
                 f"more than {active[-1].max_calls} AWS calls in one test: a pagination or retry loop "
@@ -1254,6 +1255,11 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
             message.moto = "mockkit_moto" in context
             for fn in listeners:
                 fn(message)
+    with _STATE["lock"]:
+        meetings = [x for m in _ACTIVE for x in m.meetings]
+    for meeting in meetings:
+        for c in context.get("mockkit_calls", ())[-1:]:
+            meeting.hold(c)
 
 
 async def _keep_async(http_response: Any, parsed: dict, model: OperationModel, context: dict, name: Any) -> None:
@@ -1324,6 +1330,7 @@ class AwsMock:
         self.busy = 0  # answers being worked out right now (answer functions run outside every lock)
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
         self.watchers: list[Any] = []  # called with every successful call: service, operation, request, answer
+        self.meetings: list[Any] = []  # races.Meeting: calls that wait for each other, with their answers ready
         self._lock = threading.Lock()
         self.add(entries or [])
 

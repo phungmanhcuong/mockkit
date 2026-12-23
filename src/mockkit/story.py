@@ -297,6 +297,7 @@ class Story:
         on_failure: str | None = None,
         bisect_on_error: bool | None = None,
         events: list[str] | None = None,
+        policy: Any = None,
     ) -> None:
         """`handler(event, context)` is run for each message from `source`, as its own step: "pack" (an SQS queue,
         or its ARN), "sns:orders", "events:default/OrderPlaced", "s3:bucket/prefix/", "lambda:tax" (`Invoke` with
@@ -327,7 +328,10 @@ class Story:
 
         When moto holds the topic, bus or bucket and it calls functions, `function_name` (a name or ARN) says which of
         them the handler is; its subscription, rule or notification then decides what it gets (see docs/flows.md).
-        `events=["ObjectCreated:*"]` names the S3 event types the handler is for; the default is all."""
+        `events=["ObjectCreated:*"]` names the S3 event types the handler is for; the default is all.
+
+        `policy` is the IAM policy of this function's role (a document, a path, or `{"file": ..., "values": ...}`). It
+        holds while the handler runs, instead of the `policy` of the test (see docs/permissions.md)."""
         wanted, queue_arn = queue_source(source)
         self._follow_moto()
         if function_name is not None and ":function:" in function_name:
@@ -335,6 +339,10 @@ class Story:
         if wanted.partition(":")[0] not in KINDS:
             others = ", ".join(f"{k}:..." for k in KINDS[1:-1])
             raise TypeError(f"story.on({source!r}): use a queue name, {others} or {KINDS[-1]}:...")
+        role = None
+        if policy is not None:
+            who = function_name or str(getattr(handler, "__name__", "function"))
+            role = self.kit.aws.access.role(who, policy, self.kit.base)
         types = tuple(e.removeprefix("s3:") for e in events or ())
         if events is not None and not wanted.startswith("s3:"):
             raise TypeError(f"story.on({source!r}): events is for an s3: source")
@@ -367,6 +375,7 @@ class Story:
                     bisect_on_error=bisect_on_error,
                 )
             )
+            self._consumers[-1].role = role
             return
         if bisect_on_error is not None:
             raise TypeError(f"story.on({source!r}): bisect_on_error is for dynamodb: and kinesis: streams")
@@ -447,6 +456,7 @@ class Story:
                 on_failure=on_failure,
                 delay_seconds=delay_seconds,
                 visibility_timeout=visibility_timeout,
+                role=role,
             )
         )
 
@@ -733,8 +743,9 @@ class Story:
         with self._waiting.lock:
             self._running += 1
         try:
-            with self._inside(step), lambda_env(context, region) if context else nullcontext():
-                value = c.handler(event, context)
+            with self._inside(step), self.kit.aws.access.as_role(c.role):
+                with lambda_env(context, region) if context else nullcontext():
+                    value = c.handler(event, context)
         finally:
             with self._waiting.lock:
                 self._running -= 1

@@ -420,6 +420,7 @@ class HttpMock:
         self.entries: list[dict] = []
         self.calls: list[dict] = []
         self.unmatched: list[dict] = []
+        self.meetings: list[Any] = []  # races.Meeting: requests that wait for each other
         self.why: dict[int, list[str]] = {}  # id of an unmatched request -> why each stub for its route said no
         self.contract_violations: list[str] = []
         self.memory = Memory()
@@ -633,6 +634,9 @@ class HttpMock:
                 if logged is not None and self.log is not None:
                     self.log.answered(logged, None)  # settled: no stub answered
             listing = [f"{e['_src']}: {e.get('method', 'GET')} {e['path']}" for e in self.entries]
+        if logged is not None and (hit is not None or fixed is not None):
+            for m in self.meetings:
+                m.hold(logged)
         if fixed is not None:
             return Response(json.dumps(fixed[1]), status=fixed[0], content_type="application/json")
         if hit is None:

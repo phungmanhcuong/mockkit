@@ -59,6 +59,7 @@ class Consumer:
     visibility_timeout: int | None = None  # None: a returned message is visible again at once
     in_flight: list[Message] = field(default_factory=list)
     request: int = 0  # the number of its last run
+    role: Any = None  # access.Role: its own policy; None: the test's
 
     def wants(self, m: Message) -> bool:
         """By its source, and for S3 by the type of the event."""
@@ -320,9 +321,15 @@ class LambdaContext:
         return max(0, int((self._timeout - spent) * 1000))
 
 
+_ENV_LOCK = threading.Lock()
+_RUNNING: list[dict[str, str]] = []  # the variables of the functions that run now, the latest last
+_BEFORE: dict[str, str | None] = {}  # what the test's own environment said before the first of them
+
+
 @contextmanager
 def lambda_env(context: LambdaContext, region: str) -> Iterator[None]:
-    """The variables Lambda defines, while the handler runs; the old values are back after."""
+    """The variables Lambda defines, while the handler runs; the old values are back when the last one has ended. A
+    process has one environment: of functions that run at the same moment, it names the one that started last."""
     values = {
         "AWS_REGION": region,
         "AWS_DEFAULT_REGION": region,
@@ -333,16 +340,24 @@ def lambda_env(context: LambdaContext, region: str) -> Iterator[None]:
         "AWS_LAMBDA_LOG_GROUP_NAME": context.log_group_name,
         "AWS_LAMBDA_LOG_STREAM_NAME": context.log_stream_name,
     }
-    old = {k: os.environ.get(k) for k in values}
-    os.environ.update(values)
+    with _ENV_LOCK:
+        if not _RUNNING:
+            _BEFORE.update({k: os.environ.get(k) for k in values})
+        _RUNNING.append(values)
+        os.environ.update(values)
     try:
         yield
     finally:
-        for k, v in old.items():
-            if v is None:
-                os.environ.pop(k, None)
+        with _ENV_LOCK:
+            _RUNNING[:] = [v for v in _RUNNING if v is not values]
+            if _RUNNING:
+                os.environ.update(_RUNNING[-1])
             else:
-                os.environ[k] = v
+                for k, v in _BEFORE.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
 
 
 def failed_invocation(

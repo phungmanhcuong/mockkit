@@ -62,8 +62,19 @@ def _keys(given: dict, allowed: Any, what: str, places: bool = False) -> None:
         raise MockError(f"{what}: unknown key(s) {bad}; allowed {sorted(known)}")
 
 
+class JsonBody(bytes):
+    """An object's content written as JSON: `{"$json": {...}}`. In `expect` the content is compared as JSON."""
+
+    value: Any
+
+
 def _body(value: Any, folder: Path, what: str) -> bytes:
-    """An object's content: text, {"$b64": "..."} for bytes, or {"file": "x.pdf"} (next to the mock file)."""
+    """An object's content: text, {"$json": ...} for JSON, {"$b64": "..."} for bytes, or {"file": "x.pdf"} (next to the
+    mock file)."""
+    if isinstance(value, dict) and set(value) == {"$json"}:
+        body = JsonBody(json.dumps(value["$json"], ensure_ascii=False).encode())
+        body.value = value["$json"]
+        return body
     if isinstance(value, str):
         return value.encode()
     if isinstance(value, dict) and set(value) == {"$b64"} and isinstance(value["$b64"], str):
@@ -76,7 +87,7 @@ def _body(value: Any, folder: Path, what: str) -> bytes:
             return (folder / value["file"]).read_bytes()
         except OSError as e:
             raise MockError(f"{what}: {e}") from None
-    raise MockError(f'{what} must be text, {{"$b64": "..."}} or {{"file": "name"}}; got {value!r}')
+    raise MockError(f'{what} must be text, {{"$json": ...}}, {{"$b64": "..."}} or {{"file": "name"}}; got {value!r}')
 
 
 def _number(v: Any) -> Any:
@@ -239,6 +250,9 @@ class Scene:
         for b, want in checks["buckets"].items():
             _only(want, dict, f"{name}: expect.buckets.{b}", "an object of keys to content")
             held[b] = {k: _body(v, folder, f"{name}: expect.buckets.{b}.{k}") for k, v in want.items()}
+            for k, body in held[b].items():
+                if isinstance(body, JsonBody):
+                    check_operators(body.value, f"{name}: expect.buckets.{b}.{k}")
         checks["buckets"] = held  # a new object: the document itself is not changed
         for target, n in checks["calls"].items():
             if isinstance(n, bool) or not isinstance(n, int) or n < 0:
@@ -452,7 +466,7 @@ class Scene:
                         out.append(f"expect.tables.{t}: the table holds {_show(got)}\n  the file says {_show(want)}")
                 for b, want_objects in self.expect["buckets"].items():
                     got_objects = self._objects(boto3.client("s3", region_name=r), b)
-                    if got_objects != want_objects:
+                    if not _same_objects(want_objects, got_objects):
                         out.append(
                             f"expect.buckets.{b}: the bucket holds {_show_objects(got_objects)}\n"
                             f"  the file says {_show_objects(want_objects)}"
@@ -463,6 +477,33 @@ class Scene:
             except AssertionError as e:
                 out.append(f"expect.calls: {str(e).strip()}")
         return out
+
+    def table_items(self, table: str) -> list:
+        import boto3
+
+        from . import moto_backend
+
+        with moto_backend.setup(), access.at(self.places, f"tables.{table}") as own:
+            return self._items(boto3.resource("dynamodb", region_name=own or self._region).Table(table))
+
+    def bucket_objects(self, bucket: str) -> dict[str, Any]:
+        import boto3
+
+        from . import moto_backend
+
+        with moto_backend.setup():
+            found = self._objects(boto3.client("s3", region_name=self._region), bucket)
+        return {k: body if (text := _text(body)) is None else _message(text) for k, body in found.items()}
+
+    def queue_messages(self, queue: str) -> list:
+        import boto3
+
+        from . import moto_backend
+
+        with moto_backend.setup(), access.at(self.places, f"queues.{queue}") as own:
+            sqs = boto3.client("sqs", region_name=own or self._region)
+            url = self.names.get(f"queue.{queue}") or sqs.get_queue_url(QueueName=queue)["QueueUrl"]
+            return self._messages(sqs, queue, url)
 
     def _messages(self, sqs: Any, name: str, url: str) -> list:
         """Every message the queue holds, oldest first: also one that was received and not deleted, and one that
@@ -525,6 +566,21 @@ def _show(v: Any) -> str:
         return float(o) if isinstance(o, Decimal) else str(o)  # a number stays a number in the message
 
     return json.dumps(v, default=other, ensure_ascii=False, sort_keys=True)
+
+
+def _same_objects(want: dict[str, bytes], got: dict[str, bytes]) -> bool:
+    if want.keys() != got.keys():
+        return False
+    return all(
+        same({"$json": w.value}, _text(got[k])) if isinstance(w, JsonBody) else w == got[k] for k, w in want.items()
+    )
+
+
+def _text(body: bytes) -> str | None:
+    try:
+        return body.decode()
+    except UnicodeDecodeError:
+        return None
 
 
 def _show_objects(objects: dict[str, bytes]) -> str:

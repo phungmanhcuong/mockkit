@@ -62,6 +62,7 @@ HTTP_KEYS = {
     "bulk_errors",
 }
 TOP_KEYS = {
+    "include",
     "aws",
     "http",
     "mysql",
@@ -102,7 +103,12 @@ def merge_patch(target: Any, patch: Any) -> Any:
 
 
 def read_file(path: Path) -> Any:
-    """The JSON in a file somebody wrote. A key given twice in one object is a ValueError that says where: Python keeps
+    """The JSON in a file somebody wrote."""
+    return read_text(path.read_text(encoding="utf-8"))
+
+
+def read_text(text: str) -> Any:
+    """The JSON somebody wrote. A key given twice in one object is a ValueError that says where: Python keeps
     the last one, so a whole `cases` list or a `times` would vanish without a word."""
     twice: list[tuple[dict, str]] = []
 
@@ -113,7 +119,7 @@ def read_file(path: Path) -> Any:
             twice.append((out, next(k for i, k in enumerate(names) if k in names[:i])))
         return out
 
-    doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=pairs)
+    doc = json.loads(text, object_pairs_hook=pairs)
     for where, obj in _objects(doc) if twice else ():
         for bad, key in twice:
             if obj is bad:
@@ -132,23 +138,86 @@ def _objects(v: Any, where: str = "") -> Iterator[tuple[str, dict]]:
             yield from _objects(x, f"{where}[{i}]")
 
 
-def load(path: str | Path) -> dict:
-    """Read one mock file. Every entry gets `_src` (file#section[i]) and `_dir` (for relative paths)."""
+def included(doc: dict, name: str, base: Path, inside: tuple[Path, ...] = ()) -> dict:
+    """The document with the files of its `include` put under it. What the document says itself wins: for each variable
+    of `env`, each table, queue, ... of `resources`, each check of `expect` and each other key. Its stubs come first."""
+    names = doc.get("include", [])
+    names = [names] if isinstance(names, str) else names
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        raise MockError(f'{name}: `include` is a file or a list of files, e.g. "../world.json"; got {doc["include"]!r}')
+    out = {k: v for k, v in doc.items() if k != "include"}
+    for path in (base / n for n in names):
+        if path.resolve() in inside:
+            raise MockError(f"{name}: `include` goes round in a circle: {' -> '.join(p.name for p in inside)}")
+        under = load(path, inside)
+        _absolute(under, path.parent)
+        under.pop("description", None)
+        under.pop("recorded", None)
+        for section in ("aws", "http", "mysql"):
+            if section in under:
+                out[section] = [*out.get(section, []), *under.pop(section)]
+        for section in ("env", "resources", "expect"):
+            if section in under and isinstance(out.get(section, {}), dict):
+                out[section] = _under(out.get(section, {}), under.pop(section), section != "env")
+        out = {**under, **out}
+    return out
+
+
+def _under(own: dict, theirs: dict, deeper: bool) -> dict:
+    """`own` over `theirs`; `deeper`: also inside each part (`resources.tables`, the names of `resources.queues`)."""
+    out = {**theirs, **own}
+    for part in own.keys() & theirs.keys() if deeper else ():
+        a, b = own[part], theirs[part]
+        if isinstance(a, dict) and isinstance(b, dict):
+            out[part] = {**b, **a}
+        elif isinstance(a, list) and isinstance(b, list):
+            said = {_named(x) for x in a} - {None}
+            out[part] = [*a, *(x for x in b if _named(x) not in said)]
+    return out
+
+
+def _named(x: Any) -> Any:
+    return x if isinstance(x, str) else x.get("name") if isinstance(x, dict) else None
+
+
+def _absolute(doc: dict, folder: Path) -> None:
+    """Paths in an included file count from that file: contract, policy and bucket content are read later."""
+    if isinstance(doc.get("openapi"), str):
+        doc["openapi"] = str((folder / doc["openapi"]).resolve())
+    policy = doc.get("policy")
+    if isinstance(policy, str):
+        doc["policy"] = str((folder / policy).resolve())
+    elif isinstance(policy, dict) and isinstance(policy.get("file"), str):
+        policy["file"] = str((folder / policy["file"]).resolve())
+    for section in ("resources", "expect"):
+        part = doc.get(section)
+        buckets = part.get("buckets") if isinstance(part, dict) else None
+        for objects in buckets.values() if isinstance(buckets, dict) else ():
+            for body in objects.values() if isinstance(objects, dict) else ():
+                if isinstance(body, dict) and isinstance(body.get("file"), str):
+                    body["file"] = str((folder / body["file"]).resolve())
+
+
+def load(path: str | Path, inside: tuple[Path, ...] = ()) -> dict:
+    """Read one mock file. Every entry gets `_src` (file#section[i]) and `_dir` (for relative paths). `inside`: the
+    files whose `include` led here."""
     p = Path(path)
     try:
         doc = read_file(p)
     except (OSError, ValueError) as e:
         raise MockError(f"mock file {p}: {e}") from None
-    return prepare_doc(doc, p.name, p.parent)
+    return prepare_doc(doc, p.name, p.parent, (*inside, p.resolve()))
 
 
-def prepare_doc(doc: Any, name: str, base: Path) -> dict:
+def prepare_doc(doc: Any, name: str, base: Path, inside: tuple[Path, ...] = ()) -> dict:
     """Check a mock document (from a file or built in Python) and prepare its entries."""
     if not isinstance(doc, dict):
         raise MockError(f"{name}: the top level must be an object with `aws` and/or `http` lists")
     bad = set(doc) - TOP_KEYS
     if bad:
         raise MockError(f"{name}: unknown top-level key(s) {sorted(bad)}; allowed {sorted(TOP_KEYS)}")
+    if "include" in doc:
+        doc = included(doc, name, base, inside)
     for section in ("aws", "http", "mysql"):
         if not isinstance(doc.get(section, []), list) or not all(isinstance(x, dict) for x in doc.get(section, [])):
             raise MockError(f"{name}: `{section}` must be a list of objects")

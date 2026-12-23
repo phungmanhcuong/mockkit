@@ -3,12 +3,13 @@ Stubs still come first (a throttle, an error), and every other service stays str
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import threading
 import weakref
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from unittest import mock
@@ -27,6 +28,7 @@ def start(services: tuple[str, ...], clock: Clock | None = None) -> Any:
         from moto import mock_aws
     except ImportError:
         raise MockError(f"moto={list(services)}: moto is not installed; install mockkit[moto]") from None
+    _one_at_a_time()
     m: Any = mock_aws()
     m.start()
     if "sqs" in services and clock is not None:
@@ -36,6 +38,31 @@ def start(services: tuple[str, ...], clock: Clock | None = None) -> Any:
 
         return _Raised(m, sns)
     return m
+
+
+# DynamoDB's operations are atomic (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html:
+# "All these operations are atomic"), and of several conditional writes to one S3 key "the first write operation to
+# finish succeeds" (https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html). moto looks first and
+# writes then, so of two threads both could win. Not SQS: a long poll waits inside moto.
+_ATOMIC = {"dynamodb": threading.RLock(), "s3": threading.RLock()}
+
+
+def _one_at_a_time() -> None:
+    """From now on moto answers one request of these services after the other, whatever thread it comes from."""
+    from moto.core.botocore_stubber import BotocoreStubber
+
+    stubber: Any = BotocoreStubber
+    answer = stubber.__call__
+    if getattr(answer, "mockkit", False):
+        return
+
+    @functools.wraps(answer)
+    def in_turn(self: Any, event_name: str, request: Any, **kwargs: Any) -> Any:
+        with _ATOMIC.get(event_name.split(".")[1]) or nullcontext():  # "before-send.dynamodb.PutItem"
+            return answer(self, event_name, request, **kwargs)
+
+    in_turn.__dict__["mockkit"] = True
+    stubber.__call__ = in_turn
 
 
 class _Polled:

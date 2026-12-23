@@ -10,6 +10,13 @@
     "description": {
       "type": "string"
     },
+    "include": {
+      "description": "A mock file, or several, whose content this file builds on: paths from this file. What this file says itself wins; its stubs come first.",
+      "anyOf": [
+        {"type": "string"},
+        {"type": "array", "minItems": 1, "items": {"type": "string"}}
+      ]
+    },
     "openapi": {
       "type": "string"
     },
@@ -35,7 +42,17 @@
       "description": "The IAM policy of the code's role, or the path of a file with it. What no statement allows is refused.",
       "anyOf": [
         {"type": "string"},
-        {"type": "object", "required": ["Statement"], "properties": {"Statement": {"type": ["array", "object"]}}}
+        {"type": "object", "required": ["Statement"], "properties": {"Statement": {"type": ["array", "object"]}}},
+        {
+          "description": "A file with the ${name} of Terraform's templatefile, and what they stand for.",
+          "type": "object",
+          "required": ["file"],
+          "additionalProperties": false,
+          "properties": {
+            "file": {"type": "string"},
+            "values": {"type": "object", "additionalProperties": {"type": "string"}}
+          }
+        }
       ]
     },
     "weather": {
@@ -479,8 +496,18 @@
           "additionalProperties": {
             "type": "object",
             "additionalProperties": {
-              "description": "Content of an object: text, {\"$b64\": \"...\"} for bytes, or {\"file\": \"name\"} (a file next to the mock file).",
+              "description": "Content of an object: text, {\"$json\": ...} for JSON, {\"$b64\": \"...\"} for bytes, or {\"file\": \"name\"} (a file next to the mock file).",
               "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "$json": {}
+                  },
+                  "required": [
+                    "$json"
+                  ],
+                  "additionalProperties": false
+                },
                 {
                   "type": "string"
                 },
@@ -654,8 +681,18 @@
           "additionalProperties": {
             "type": "object",
             "additionalProperties": {
-              "description": "Content of an object: text, {\"$b64\": \"...\"} for bytes, or {\"file\": \"name\"} (a file next to the mock file).",
+              "description": "Content of an object: text, {\"$json\": ...} for JSON, {\"$b64\": \"...\"} for bytes, or {\"file\": \"name\"} (a file next to the mock file).",
               "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "$json": {}
+                  },
+                  "required": [
+                    "$json"
+                  ],
+                  "additionalProperties": false
+                },
                 {
                   "type": "string"
                 },

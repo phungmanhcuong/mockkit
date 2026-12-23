@@ -15,6 +15,7 @@ from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
 from .http import HttpMock, SigV4Credentials
 from .mysql import MysqlMock
+from .races import Meeting, together
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
 from .spec import MockError, check_operators, load, prepare_doc
@@ -93,6 +94,8 @@ class Kit:
         self._env_before: dict[str, str | None] = {}
         self._entered = self._settled = False
         self._file_limits = False  # a file set `limits`: the first one (the test's own) wins over later files
+        self.meetings: list[Meeting] = []
+        self.aws.meetings = self.http.meetings = self.meetings
         self._add_access({"deny": deny, "policy": policy}, "Kit", self.base)
         for f in files:
             self.load(f)
@@ -111,10 +114,53 @@ class Kit:
         rule = {"action": action, "resource": resource, "lenient": lenient}
         self._add_access({"deny": [rule]}, "kit.deny", self.base)
 
-    def as_role(self) -> AbstractContextManager[None]:
+    def as_role(self, policy: Any = None, name: str = "role") -> AbstractContextManager[None]:
         """`with kit.as_role():` puts calls the test makes itself under `deny` and `policy`. Without it those written in
-        the test file or a conftest.py, and those of a Given or a Then, are the test's own and are not refused."""
-        return self.aws.access.as_role()
+        the test file or a conftest.py, and those of a Given or a Then, are the test's own and are not refused.
+        `kit.as_role(policy, "worker")` is a role of its own, instead of the `policy` of the test."""
+        access = self.aws.access
+        return access.as_role(access.role(name, policy, self.base) if policy is not None else None)
+
+    def unused_permissions(self) -> list[str]:
+        """What the policies allow and no call of this test needed, one line for each action. Run the whole work of a
+        function under its policy, then `assert kit.unused_permissions() == []`: the role has nothing to spare."""
+        return self.aws.access.unused_permissions()
+
+    def together(self, *calls: Any, timeout: float = 30.0) -> list[Any]:
+        """Run callers at the same moment, each in its own thread, and return their values in order:
+        `kit.together(10, fn)` calls `fn(0)` to `fn(9)`; `kit.together(ship, read)` calls each once. The first error is
+        raised when all have ended. Threads stand for Lambdas: they share this process, so its globals and its
+        environment too. `meet` makes their calls overlap at a point you choose."""
+        return together(calls, timeout)
+
+    def meet(
+        self, target: str, count: int = 2, *, match: Any = None, plain: bool = False, timeout: float = 5.0
+    ) -> None:
+        """The next `count` calls to `target` ("dynamodb.GetItem", "POST /v1/labels") wait for each other, each with its
+        answer ready, then all go on: every caller has read before one of them writes. Later calls do not wait. The test
+        fails when fewer come. `match` and `plain` are those of `verify`."""
+        if count < 2:
+            raise ValueError(f"meet needs two calls or more, not {count}")
+        select, label, _, _, _ = self._selector(target, None, match, plain)
+        self.meetings.append(Meeting(label, select, count, timeout))
+
+    def items(self, table: str) -> list[dict]:
+        """The items a table in moto holds now, as plain JSON. Like `objects` and `messages` this is no call of the
+        test: it is not counted, needs no permission and meets no weather."""
+        self._needs_moto("dynamodb")
+        return self.scene.table_items(table)
+
+    def objects(self, bucket: str) -> dict[str, Any]:
+        """What a bucket in moto holds now: key -> content, a JSON object or list read, other text as text, else
+        bytes."""
+        self._needs_moto("s3")
+        return self.scene.bucket_objects(bucket)
+
+    def messages(self, queue: str) -> list[Any]:
+        """The bodies of the messages a queue in moto holds now, the oldest first, a JSON object or list read. Nothing
+        is taken out."""
+        self._needs_moto("sqs")
+        return self.scene.queue_messages(queue)
 
     def load(self, file: str | Path) -> dict:
         p = self.base / file
@@ -530,15 +576,22 @@ class Kit:
         return moto_backend.stream(name, shards, region)
 
     def invoke(
-        self, handler: Callable[..., Any], event: dict, *, function_name: str | None = None, timeout: float = 3.0
+        self,
+        handler: Callable[..., Any],
+        event: dict,
+        *,
+        function_name: str | None = None,
+        timeout: float = 3.0,
+        policy: Any = None,
     ) -> Any:
         """Call a Lambda handler as AWS does: a copy of the event, a context object, AWS_LAMBDA_FUNCTION_NAME and
         AWS_REGION set. For an HTTP request (`sources.rest_api`, `http_api`, `function_url`, `alb`) the answer is
         checked against the format AWS documents and returned as a `sources.Response` (`.status`, `.headers`,
-        `.json()`); for any other event the handler's own value is returned. An error of the handler is raised."""
+        `.json()`); for any other event the handler's own value is returned. An error of the handler is raised.
+        `policy` is the IAM policy of this function's role, instead of the `policy` of the test."""
         from . import sources
 
-        return sources.invoke(self, handler, event, function_name=function_name, timeout=timeout)
+        return sources.invoke(self, handler, event, function_name=function_name, timeout=timeout, policy=policy)
 
     def queue(
         self,
@@ -977,6 +1030,7 @@ class Kit:
                 lines.append(f"{said} (in thread {name})")
                 if kind == "no stub":  # why each stub for this operation said no
                     lines += _stub_reasons(text)
+        lines += [p for m in self.meetings if (p := m.problem())]
         lines += dict.fromkeys(self.aws.refused)
         lines += [self._mysql_problem(r) for r in self.mysql.unmatched]
         lines += [
@@ -1053,6 +1107,7 @@ class Kit:
 
     def _end_checks(self) -> None:
         problems = self._thread_errors()
+        problems += [p for m in self.meetings if (p := m.problem())]
         problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused() + self._mysql_unused()]
         problems += self._url_hint()
         problems += [
