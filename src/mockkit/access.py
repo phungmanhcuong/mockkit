@@ -21,15 +21,16 @@ import functools
 import json
 import os
 import re
+import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from botocore.exceptions import BotoCoreError
 
-from .spec import MockError, read_file, unused
+from .spec import MockError, read_text, unused
 
 ACCOUNT = "123456789012"
 DOCS = "docs/permissions.md"
@@ -433,7 +434,7 @@ def _check_rule(action: str, resource: str, src: str) -> None:
 # -- loading ---------------------------------------------------------------------------------------------------
 class Rules(NamedTuple):
     deny: list[dict]
-    policy: list[dict]
+    policy: list[dict] | None  # None: the document has none
 
 
 def _several(value: Any) -> list:
@@ -470,14 +471,35 @@ def _statement(st: Any, src: str) -> dict:
     return out
 
 
+PLACEHOLDER = re.compile(r"\$\{(\w+)\}")  # Terraform's templatefile(); `${aws:username}` is IAM's own and stays
+
+
+def _policy_file(path: Path, values: dict, name: str) -> Any:
+    """The policy in a file. `values` fills in the `${name}` of a Terraform template, as templatefile() does."""
+    if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
+        raise MockError(f"{name}: policy: `values` maps the names in the file to text, got {values!r}")
+    try:
+        text = path.read_text(encoding="utf-8")
+        wanted = set(PLACEHOLDER.findall(text))
+        if wanted != set(values) and (values or "${" in text):
+            missing, unknown = sorted(wanted - set(values)), sorted(set(values) - wanted)
+            raise ValueError(f"`values` lacks {missing}" if missing else f"{path.name} has no {unknown}")
+        return read_text(PLACEHOLDER.sub(lambda m: json.dumps(values[m.group(1)])[1:-1], text))
+    except (OSError, ValueError) as e:
+        raise MockError(f"{name}: policy: {path.name}: {e}") from None
+
+
 def _policy(value: Any, name: str, base: Path) -> list[dict]:
-    if isinstance(value, (str, Path)):
+    if isinstance(value, dict) and "file" in value:
+        if set(value) - {"file", "values"} or not isinstance(value["file"], (str, Path)):
+            raise MockError(
+                f'{name}: a policy file is written {{"file": "role.json", "values": {{...}}}}; got {value!r}'
+            )
+        path = base / value["file"]
+        value, name = _policy_file(path, value.get("values", {}), name), path.name
+    elif isinstance(value, (str, Path)):
         path = base / value
-        try:
-            value = read_file(path)
-        except (OSError, ValueError) as e:
-            raise MockError(f"{name}: policy: {e}") from None
-        name = path.name
+        value, name = _policy_file(path, {}, name), path.name
     else:
         name = f"{name}#policy"
     if not isinstance(value, dict) or "Statement" not in value or set(value) - {"Version", "Id", "Statement"}:
@@ -509,32 +531,108 @@ def _deny(value: Any, name: str) -> list[dict]:
 def rules(doc: dict, name: str, base: Path) -> Rules:
     """`deny` and `policy` of a mock document (or of the Kit's arguments), checked."""
     deny = _deny(doc["deny"], name) if doc.get("deny") is not None else []
-    return Rules(deny, _policy(doc["policy"], name, base) if doc.get("policy") is not None else [])
+    return Rules(deny, _policy(doc["policy"], name, base) if doc.get("policy") is not None else None)
 
 
 # -- the answer ------------------------------------------------------------------------------------------------
+class Role:
+    """What one function may do: its policy, and which parts of it a call needed."""
+
+    def __init__(self, name: str, policy: list[dict] | None) -> None:
+        self.name, self.policy = name, policy  # None: nobody gave one, all is allowed; []: nothing is
+        self.needed: set[tuple[str, str]] = set()  # (statement, action as the policy writes it)
+
+    def unused(self) -> list[str]:
+        """The actions the policy allows and no call needed."""
+        return [
+            f"{self.name}: {a} ({st['_src']})"
+            for st in self.policy or ()
+            if not st["deny"] and not st["not_action"]
+            for a in st["action"]
+            if (st["_src"], a) not in self.needed
+        ]
+
+
 class Access:
     """The rules of one mock."""
 
     def __init__(self) -> None:
         self.deny: list[dict] = []
-        self.policy: list[dict] = []
+        self.own = Role("the policy of the test", None)  # for every function that brings none of its own
+        self.roles: dict[tuple[str, str], Role] = {}  # (function, policy) -> its role, kept to count what was needed
         self.homes: list[str] = []  # ARNs of declared resources that belong to another account
         self.notes: list[str] = []  # what the policy says and mockkit did not check
-        self.in_role = False  # inside `as_role`: also a call written in the test file is the role's
+        self._thread = threading.local()  # .roles: those of the functions this thread is in, the innermost last. A
+        self._thread.roles = []  # thread without it is none of the test's: a function started it, if one runs
+        self._stacks: list[list[Role]] = []  # those of all threads that are in a function now
+        self._lock = threading.Lock()
+
+    @property
+    def policy(self) -> list[dict] | None:
+        return self.own.policy
+
+    def role(self, name: str, policy: Any, base: Path) -> Role:
+        """The role of the function `name`, from its policy document or the path of one."""
+        key = name, json.dumps(policy, sort_keys=True, default=str)
+        if key not in self.roles:
+            role = Role(name, _policy(policy, name, base))
+            self._note_blind(role.policy or [])
+            return self.roles.setdefault(key, role)  # another thread may have been faster
+        return self.roles[key]
+
+    def lend(self) -> Callable[[], AbstractContextManager[None]]:
+        """For threads that the test starts (`together`): each has the roles of this one while it runs."""
+        mine = list(self._thread.__dict__.get("roles", ()))
+
+        @contextmanager
+        def borrowed() -> Iterator[None]:
+            self._thread.roles = stack = list(mine)
+            with self._lock:
+                self._stacks += [stack] if stack else []
+            try:
+                yield
+            finally:
+                with self._lock:
+                    self._stacks[:] = [s for s in self._stacks if s is not stack]
+
+        return borrowed
 
     @contextmanager
-    def as_role(self) -> Iterator[None]:
-        """What runs in the block is the code under test, wherever it is written."""
-        before, self.in_role = self.in_role, True
+    def as_role(self, role: Role | None = None) -> Iterator[None]:
+        """What this thread runs in the block is the code under test, wherever it is written, with this role."""
+        mine: list[Role] = self._thread.__dict__.setdefault("roles", [])
+        with self._lock:
+            if not mine:
+                self._stacks.append(mine)
+            mine.append(role or self.own)
         try:
             yield
         finally:
-            self.in_role = before
+            with self._lock:
+                mine.pop()
+                if not mine:
+                    self._stacks[:] = [s for s in self._stacks if s is not mine]
+
+    @property
+    def in_role(self) -> bool:
+        mine = self._thread.__dict__.get("roles")
+        return bool(self._stacks if mine is None else mine)
+
+    @property
+    def active(self) -> bool:
+        return bool(self.deny or self.homes or any(r.policy is not None for r in self._now()))
+
+    def _now(self) -> list[Role]:
+        """The role this call has. In a thread that a function started itself: those of the functions that run now."""
+        mine = self._thread.__dict__.get("roles")
+        if mine:
+            return [mine[-1]]
+        with self._lock:
+            return list(dict.fromkeys(s[-1] for s in self._stacks if s)) or [self.own]
 
     def spares(self, tests_own: Callable[[], bool]) -> bool:
         """The role is that of the code under test: calls the test makes itself are not refused."""
-        return bool(self.deny or self.policy) and not self.in_role and tests_own()
+        return self.active and not self.in_role and tests_own()
 
     def spare(self, need: Need, call: str) -> None:
         """Remember which rule the test's own call would have met, for the message of an unused rule."""
@@ -544,8 +642,12 @@ class Access:
 
     def add(self, new: Rules) -> None:
         self.deny += new.deny
-        self.policy += new.policy
-        for st in new.policy:
+        if new.policy is not None:
+            self.own.policy = [*(self.own.policy or []), *new.policy]
+            self._note_blind(new.policy)
+
+    def _note_blind(self, policy: list[dict]) -> None:
+        for st in policy:
             names = [a for a in st["action"] if a != "*" and not _uses(a)]
             if names:
                 self.note(
@@ -568,9 +670,12 @@ class Access:
                 )
         return [src + why.get(src, "") for src in unused(self.deny)]
 
+    def unused_permissions(self) -> list[str]:
+        """What the policies allow and no call of this test needed, one line for each action."""
+        return [line for role in (self.own, *self.roles.values()) for line in role.unused()]
+
     def refuses(self, need: Need, call: str) -> tuple[str, str] | None:
         """Why the call may not do this: the end of AWS's message, and the rule."""
-        short = f"the {need.action} action"
         for rule in self.deny:
             if _name_like(rule["action"]).fullmatch(need.action) is None:
                 continue
@@ -578,26 +683,44 @@ class Access:
                 rule["blind"] = sorted({*rule["blind"], call})
             elif _covers(rule["resource"], need.resource or "*"):
                 rule["_used"] += 1
-                return f"because no identity-based policy allows {short}", rule["_src"]
-        if not self.policy:
-            return None
-        allowed = False
-        for st in self.policy:
-            if any(_name_like(a).fullmatch(need.action) for a in st["action"]) == st["not_action"]:
+                return f"because no identity-based policy allows the {need.action} action", rule["_src"]
+        why = None
+        for role in self._now():
+            why = self._role_refuses(role, role.policy, need, call) if role.policy is not None else None
+            if why is None:
+                return None
+        return why
+
+    def _role_refuses(self, role: Role, policy: list[dict], need: Need, call: str) -> tuple[str, str] | None:
+        allowed = []
+        for st in policy:
+            fits = [a for a in st["action"] if _name_like(a).fullmatch(need.action)]
+            if bool(fits) == st["not_action"]:
                 continue
             if need.resource is None and "*" not in st["resource"]:
                 self.note(
                     f"{st['_src']}: {call} does not say which resource it uses, so its `Resource` was not checked"
                 )
-                allowed = allowed or not st["deny"]
+                allowed += [(st["_src"], a) for a in fits or ["*"] if not st["deny"]]
             elif any(_covers(r, need.resource or "*") for r in st["resource"]) != st["not_resource"]:
                 if st["deny"]:
                     return "with an explicit deny in an identity-based policy", st["_src"]
-                allowed = True
+                allowed += [(st["_src"], a) for a in fits or ["*"]]
         if allowed:
+            role.needed.update(allowed)
             return None
-        source = ", ".join(dict.fromkeys(st["_src"].rsplit(" ", 1)[0] for st in self.policy))
-        return f"because no identity-based policy allows {short}", f"{source} (no statement allows it)"
+        source = (
+            ", ".join(dict.fromkeys(st["_src"].rsplit(" ", 1)[0] for st in policy)) or "a policy without statements"
+        )
+        by = "" if role is self.own else f"{role.name}: "
+        return f"because no identity-based policy allows the {need.action} action", (
+            f"{by}{source} (no statement allows it)"
+        )
+
+    def function(self) -> str:
+        """The session name in AWS's message: Lambda uses the function's."""
+        roles = self._now()
+        return "mockkit" if len(roles) != 1 or roles[0] is self.own else roles[0].name
 
 
 def _caller(client: Any, moto: bool) -> str:
@@ -624,7 +747,7 @@ def _code(service: str) -> dict[str, Any]:
     return {"code": "AccessDeniedException"}
 
 
-def _message(service: str, need: Need, why: str, account: str, partition: str) -> str:
+def _message(service: str, need: Need, why: str, account: str, partition: str, session: str) -> str:
     """https://docs.aws.amazon.com/IAM/latest/UserGuide/troubleshoot_access-denied.html . S3 puts the ARN in quotes
     (https://docs.aws.amazon.com/AmazonS3/latest/userguide/troubleshoot-403-errors.html). SQS writes the action in small
     letters and SNS its prefix in capitals: seen in users' reports, on no AWS page."""
@@ -632,7 +755,7 @@ def _message(service: str, need: Need, why: str, account: str, partition: str) -
     name = name.lower() if service == "sqs" else name.replace("sns:", "SNS:", 1)
     arn = need.shown or need.resource
     where = "" if arn in (None, "*") else f' on resource: "{arn}"' if service == "s3" else f" on resource: {arn}"
-    user = f"arn:{partition}:sts::{account}:assumed-role/mockkit-role/mockkit"
+    user = f"arn:{partition}:sts::{account}:assumed-role/mockkit-role/{session}"
     return f"User: {user} is not authorized to perform: {name}{where} {why.replace(need.action, name)}"
 
 
@@ -661,14 +784,14 @@ def check(
 ) -> dict | None:
     """None when the call is allowed. Otherwise its `error`, or the `response` of a batch whose entries fail alone, and
     `hint`: the rule that says so. `spared`: the mocks for which the test itself made this call."""
-    mocks = [m for m in mocks if m.deny or m.policy or m.homes]
+    mocks = [m for m in mocks if m.active]
     if not mocks:
         return None
     account, call = _caller(client, moto), f"{service}.{op}"
     wanted = needs(service, op, params, region, account)
     if not wanted and _action(service, op) is None:
         for m in mocks:
-            if m.policy and m not in spared:
+            if m not in spared and any(r.policy is not None for r in m._now()):
                 m.note(f"{call} was not checked against the policy: AWS's reference does not say which action it needs")
     refused: dict[int, str] = {}
     hints: list[str] = []
@@ -685,7 +808,7 @@ def check(
             why = next((r for m in mocks if m not in spared and (r := m.refuses(need, call)) is not None), None)
         if why is None:
             continue
-        text = _message(service, need, why[0], account, _partition(region))
+        text = _message(service, need, why[0], account, _partition(region), mocks[-1].function())
         hint = f"mockkit access: {need.action} on {need.resource or '*'} is refused by {why[1]}"
         if need.entry is None:
             error = {"code": "403", "message": "Forbidden"} if call.startswith("s3.Head") else {}

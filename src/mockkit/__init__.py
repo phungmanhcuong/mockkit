@@ -15,9 +15,10 @@ from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
 from .http import HttpMock, SigV4Credentials
 from .mysql import MysqlMock
+from .races import Meeting, together
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
-from .spec import MockError, check_operators, load, prepare_doc
+from .spec import MockError, Reading, check_operators, load, prepare_doc
 from .tlsutil import TlsMaterial
 from .weather import Weather
 
@@ -34,6 +35,7 @@ class Kit:
         record: bool = False,
         strict: bool = True,
         moto: tuple[str, ...] | list[str] = (),
+        simulators: tuple[str, ...] | list[str] = (),
         settle: float = 1.0,
         fill: bool = False,
         env: dict[str, str] | None = None,
@@ -70,6 +72,14 @@ class Kit:
         self._busy_left = 0  # AWS calls still being answered when the mocks stopped
         self._gave_up = False  # a drain already timed out
         self.moto, self._moto = tuple(moto), None
+        if isinstance(simulators, str) or {*simulators} & {*moto}:
+            raise MockError(
+                f"simulators={simulators!r} takes a list of services, none of them in moto={list(moto)}: "
+                "one of the two holds a service's state"
+            )
+        if simulators and (record or not aws):
+            raise MockError("simulators answer AWS calls here; they do not go with record mode or aws=False")
+        self.simulators = tuple(simulators)
         self._stoppers: list[Callable[[], None]] = []  # run before moto stops
         self.aws = AwsMock(record=record, limits=limits, complete_answers=complete_answers)
         # what AWS is allowed to do to the code: "rough", or effects by name (see weather.py)
@@ -93,6 +103,9 @@ class Kit:
         self._env_before: dict[str, str | None] = {}
         self._entered = self._settled = False
         self._file_limits = False  # a file set `limits`: the first one (the test's own) wins over later files
+        self.meetings: list[Meeting] = []
+        self._read: set[Path] = set()  # mock files read so far: one that two files include counts once
+        self.aws.meetings = self.http.meetings = self.meetings
         self._add_access({"deny": deny, "policy": policy}, "Kit", self.base)
         for f in files:
             self.load(f)
@@ -100,7 +113,7 @@ class Kit:
     def _add_access(self, doc: dict, name: str, folder: Path) -> None:
         """The rules of `deny` and `policy`; those of every file and of the Kit count together."""
         new = rules(doc, name, folder)
-        if (new.deny or new.policy) and not self.aws_on:
+        if (new.deny or new.policy is not None) and not self.aws_on:
             raise MockError(f"{name}: `deny` and `policy` refuse AWS calls, and AWS stubs are off for this test")
         self.aws.access.add(new)
 
@@ -111,10 +124,53 @@ class Kit:
         rule = {"action": action, "resource": resource, "lenient": lenient}
         self._add_access({"deny": [rule]}, "kit.deny", self.base)
 
-    def as_role(self) -> AbstractContextManager[None]:
+    def as_role(self, policy: Any = None, name: str = "role") -> AbstractContextManager[None]:
         """`with kit.as_role():` puts calls the test makes itself under `deny` and `policy`. Without it those written in
-        the test file or a conftest.py, and those of a Given or a Then, are the test's own and are not refused."""
-        return self.aws.access.as_role()
+        the test file or a conftest.py, and those of a Given or a Then, are the test's own and are not refused.
+        `kit.as_role(policy, "worker")` is a role of its own, instead of the `policy` of the test."""
+        access = self.aws.access
+        return access.as_role(access.role(name, policy, self.base) if policy is not None else None)
+
+    def unused_permissions(self) -> list[str]:
+        """What the policies allow and no call of this test needed, one line for each action. Run the whole work of a
+        function under its policy, then `assert kit.unused_permissions() == []`: the role has nothing to spare."""
+        return self.aws.access.unused_permissions()
+
+    def together(self, *calls: Any, timeout: float = 30.0) -> list[Any]:
+        """Run callers at the same moment, each in its own thread, and return their values in order:
+        `kit.together(10, fn)` calls `fn(0)` to `fn(9)`; `kit.together(ship, read)` calls each once. The first error is
+        raised when all have ended. Threads stand for Lambdas: they share this process, so its globals and its
+        environment too. `meet` makes their calls overlap at a point you choose."""
+        return together(calls, timeout, self.aws.access.lend())
+
+    def meet(
+        self, target: str, count: int = 2, *, match: Any = None, plain: bool = False, timeout: float = 5.0
+    ) -> None:
+        """The next `count` calls to `target` ("dynamodb.GetItem", "POST /v1/labels") wait for each other, each with its
+        answer ready, then all go on: every caller has read before one of them writes. Later calls do not wait. The test
+        fails when fewer come. `match` and `plain` are those of `verify`."""
+        if count < 2:
+            raise ValueError(f"meet needs two calls or more, not {count}")
+        select, label, _, _, _ = self._selector(target, None, match, plain)
+        self.meetings.append(Meeting(label, select, count, timeout))
+
+    def items(self, table: str) -> list[dict]:
+        """The items a table in moto holds now, as plain JSON. Like `objects` and `messages` this is no call of the
+        test: it is not counted, needs no permission and meets no weather."""
+        self._needs_moto("dynamodb")
+        return self.scene.table_items(table)
+
+    def objects(self, bucket: str) -> dict[str, Any]:
+        """What a bucket in moto holds now: key -> content, a JSON object or list read, other text as text, else
+        bytes."""
+        self._needs_moto("s3")
+        return self.scene.bucket_objects(bucket)
+
+    def messages(self, queue: str) -> list[Any]:
+        """The bodies of the messages a queue in moto holds now, the oldest first, a JSON object or list read. Nothing
+        is taken out."""
+        self._needs_moto("sqs")
+        return self.scene.queue_messages(queue)
 
     def load(self, file: str | Path) -> dict:
         p = self.base / file
@@ -122,49 +178,44 @@ class Kit:
         if new:  # a new test: its first file is written at the end
             self.files.append(p)
             return {}
-        doc = load(p) if not self.fill else self._load_skipping_todo(p)
+        # --mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the test.
+        # Another test that shares the file (pytest-xdist) may have just added it
+        doc = load(p, Reading(self._read, skip_todo=self.fill))
+        self._read.add(p.resolve())
+        if self.record and "_recordings" in doc:
+            raise MockError(f"{p.name}: a file with `include` cannot be recorded into: record a file of its own first")
         self.files.append(p)
-        self._check_age(doc, p)
+        recordings = doc.pop("_recordings", [])
+        own = [e for e in doc.get("aws", []) if e["_src"].startswith(f"{p.name}#")]
+        for path, header in [*recordings, *([(p, doc.get("recorded"))] if own else [])]:
+            self._check_age(header, path)
         return self._add(doc, p.parent, p.name)
 
-    def _check_age(self, doc: dict, p: Path) -> None:
+    def _check_age(self, header: dict | None, p: Path) -> None:
         """A recording whose botocore is far from the installed one is noted, and refused with `strict_age`."""
-        if self.record or not doc.get("aws"):  # recording now: the old answers are replaced
+        if self.record:  # recording now: the old answers are replaced
             return
         name = f"{p.parent.name}/{p.name}"
-        if "recorded" not in doc:
+        if header is None:
             if self.strict_age is not False:
                 self._age_notes.append(f"{name}: age unknown: no recording header (hand-written, or from before 0.11)")
             return
         days = None if isinstance(self.strict_age, bool) else self.strict_age
-        why = doubts(doc["recorded"], days)
+        why = doubts(header, days)
         if why:
             text = f"{name}: {'; '.join(why)}. Record it again (--mockkit-record)"
             if self.strict_age is not False:
                 raise MockError(f"{text}, or run without --mockkit-strict-age")
             self._age_notes.append(text)
 
-    @staticmethod
-    def _load_skipping_todo(p: Path) -> dict:
-        """--mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the
-        test. Another test that shares the file (pytest-xdist) may have just added it."""
-        from .spec import read_file, unfinished
-
-        try:
-            raw = read_file(p)
-        except (OSError, ValueError) as e:
-            raise MockError(f"mock file {p}: {e}") from None
-        if isinstance(raw, dict):
-            for section in ("aws", "http"):
-                if isinstance(raw.get(section), list):
-                    raw[section] = [e for e in raw[section] if not (isinstance(e, dict) and unfinished(e))]
-        return prepare_doc(raw, p.name, p.parent)
-
     def load_doc(self, doc: dict, name: str = "inline") -> dict:
         """Add a mock document built in Python (same format and checks as a file)."""
         import copy
 
-        return self._add(prepare_doc(copy.deepcopy(doc), name, self.base), self.base, name)
+        ready = prepare_doc(copy.deepcopy(doc), name, self.base, Reading(self._read))
+        for path, header in ready.pop("_recordings", []):
+            self._check_age(header, path)
+        return self._add(ready, self.base, name)
 
     def _add(self, doc: dict, folder: Path, name: str = "mock document") -> dict:
         names = [e["name"] for e in self.aws.entries + self.http.entries + self.mysql.entries if "name" in e]
@@ -217,16 +268,16 @@ class Kit:
             self.mysql_wanted = True
         if _wants_mysql(doc.get("aws", [])):
             self.mysql_wanted = True
-        if doc.get("openapi"):
+        if any(e.get("_openapi") for e in doc.get("http", [])) or doc.get("openapi"):
             from . import openapi
 
-            spec = openapi.load_spec(folder / doc["openapi"])
-            problems = openapi.check(spec, doc.get("http", []))
-            if problems:
-                raise MockError("mock file breaks its contract:\n" + "\n".join(problems))
-            added = len(doc.get("http", []))
-            for e in self.http.entries[len(self.http.entries) - added :]:
-                e["_spec"] = spec  # requests answered by these stubs are checked against the contract too
+            stubs = self.http.entries[len(self.http.entries) - len(doc["http"]) :] if "http" in doc else []
+            for spec, at in openapi.contracts(doc, folder):
+                problems = openapi.check(spec, [doc["http"][i] for i in at])
+                if problems:
+                    raise MockError("mock file breaks its contract:\n" + "\n".join(problems))
+                for i in at:
+                    stubs[i]["_spec"] = spec  # requests answered by these stubs are checked against the contract too
         return doc
 
     @property
@@ -304,7 +355,7 @@ class Kit:
         self._thread = threading.get_ident()
         self._settled = False  # a Kit entered again starts, checks and waits again
         self.scene.reset()
-        need = self.scene.services()
+        need = tuple(s for s in self.scene.services() if s not in self.simulators)
         if need and self.record:
             raise MockError("record mode writes real answers; a mock file with `resources` (moto) cannot be recorded")
         if need:  # the file names its resources, so it names the moto services too
@@ -319,6 +370,10 @@ class Kit:
                 from . import moto_backend
 
                 self._moto = moto_backend.start(self.moto, self.clock)
+            if self.simulators:
+                from .simulators import start
+
+                self.aws.simulators = start(self.simulators, self.clock)
             if self.aws_on:
                 self.aws.__enter__()
                 started = True
@@ -530,15 +585,22 @@ class Kit:
         return moto_backend.stream(name, shards, region)
 
     def invoke(
-        self, handler: Callable[..., Any], event: dict, *, function_name: str | None = None, timeout: float = 3.0
+        self,
+        handler: Callable[..., Any],
+        event: dict,
+        *,
+        function_name: str | None = None,
+        timeout: float = 3.0,
+        policy: Any = None,
     ) -> Any:
         """Call a Lambda handler as AWS does: a copy of the event, a context object, AWS_LAMBDA_FUNCTION_NAME and
         AWS_REGION set. For an HTTP request (`sources.rest_api`, `http_api`, `function_url`, `alb`) the answer is
         checked against the format AWS documents and returned as a `sources.Response` (`.status`, `.headers`,
-        `.json()`); for any other event the handler's own value is returned. An error of the handler is raised."""
+        `.json()`); for any other event the handler's own value is returned. An error of the handler is raised.
+        `policy` is the IAM policy of this function's role, instead of the `policy` of the test."""
         from . import sources
 
-        return sources.invoke(self, handler, event, function_name=function_name, timeout=timeout)
+        return sources.invoke(self, handler, event, function_name=function_name, timeout=timeout, policy=policy)
 
     def queue(
         self,
@@ -694,6 +756,8 @@ class Kit:
         return moto_backend.topic(name, region)
 
     def _needs_moto(self, service: str) -> None:
+        if service in self.aws.simulators:
+            return
         if self._moto is None or service not in self.moto:
             raise MockError(f"this needs moto for {service}: @pytest.mark.mockkit(moto=[{service!r}])")
 
@@ -977,6 +1041,7 @@ class Kit:
                 lines.append(f"{said} (in thread {name})")
                 if kind == "no stub":  # why each stub for this operation said no
                     lines += _stub_reasons(text)
+        lines += [p for m in self.meetings if (p := m.problem())]
         lines += dict.fromkeys(self.aws.refused)
         lines += [self._mysql_problem(r) for r in self.mysql.unmatched]
         lines += [
@@ -1053,6 +1118,7 @@ class Kit:
 
     def _end_checks(self) -> None:
         problems = self._thread_errors()
+        problems += [p for m in self.meetings if (p := m.problem())]
         problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused() + self._mysql_unused()]
         problems += self._url_hint()
         problems += [

@@ -127,5 +127,34 @@
       "sqs.receive.wait-max-20",
       "sqs.region.other-region-client"
     ]
+  },
+  {
+    "target": "mockkit-simulators",
+    "reason": "simulators= takes dynamodb, s3, sns and sqs; another service answers here",
+    "rules": [
+      "events.put-events.malformed-detail",
+      "events.put-events.max-10",
+      "events.rule.disabled-does-not-deliver",
+      "events.rule.pattern-selects",
+      "lambda.context.fields",
+      "lambda.invoke.async-max-1mb",
+      "lambda.invoke.dry-run-is-204",
+      "lambda.invoke.event-is-202",
+      "lambda.invoke.function-error-is-200",
+      "lambda.invoke.sync-max-6mb",
+      "lambda.sqs.batch-item-failures",
+      "lambda.sqs.batch-of-several-records",
+      "lambda.sqs.whole-batch-returns"
+    ]
+  },
+  {
+    "target": "mockkit-simulators",
+    "reason": "the S3 simulator sends no event to a queue of the SQS simulator: use moto for this",
+    "rules": [
+      "s3.event.copy",
+      "s3.event.delete",
+      "s3.event.key-encoding",
+      "s3.event.multipart-upload"
+    ]
   }
 ]

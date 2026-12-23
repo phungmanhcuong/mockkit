@@ -155,6 +155,30 @@ services by what it declares.
 - The values are set when the test starts. Code that reads a variable at the top of a module, when the file is
   imported, does not see them: see [setting up a test quickly](setup.md#2-write-the-test).
 
+### `include`
+
+What many tests need can live in one file. A test's own file names it and says only what is different:
+
+```json
+{
+  "include": "../shared/shop.json",
+  "resources": {"tables": {"orders": [{"pk": "o-1", "status": "NEW"}]}}
+}
+```
+
+| Part | Of the file and what it includes |
+|---|---|
+| `env`, `expect`, each part of `resources` | Both; for a name both have (a variable, a table, a queue) the file's own wins as a whole |
+| `aws`, `http`, `mysql` | Both; the file's own stubs are asked first |
+| `openapi` | Each file's contract checks its own `http` stubs |
+| Every other key (`policy`, `limits`, ...) | The file's own, if it has the key |
+
+- A path in an included file counts from that file. It may include others; a circle is an error.
+- A stub that some tests do not use needs `"lenient": true` there, or those tests fail with "unused stub".
+- With several files, the first one named wins: `"include": ["orders.json", "carrier.json"]`. A file that two of them
+  include counts once.
+- `--mockkit-record` does not write into a file with `include`: record a file of its own.
+
 ### `resources`
 
 | Kind | You write | Notes |
@@ -166,7 +190,7 @@ services by what it declares.
 | | `[{"name": "ship", "dead_letter": "ship-dead", "max_receive_count": 3}, "ship-dead"]` | Also `visibility_timeout`, `delay_seconds`, `content_based_deduplication` |
 | `topics` | `["news"]` | |
 | | `"prices": {"items": [], "region": "eu-west-1"}`, `{"name": "ship", "region": "eu-west-1"}` | A table, queue or topic in another Region, or with `account` in another account: [what a client gets](permissions.md#another-region-or-account) |
-| `buckets` | `"labels": {"o-1.txt": "LBL-1"}` | Key to text |
+| `buckets` | `"labels": {"o-1.txt": "LBL-1", "o-1.json": {"$json": {"id": "o-1"}}}` | Key to text, or to JSON |
 | | `"files": {"logo.png": {"file": "logo.png"}}` | A file next to the mock file |
 | | `"files": {"raw": {"$b64": "AAH/"}}` | Bytes as base64 |
 | | `"out": {}` | An empty bucket |
@@ -200,7 +224,7 @@ expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]
 |---|---|---|
 | `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A body that is a JSON object or list is compared as JSON; any other body as text (`"42"`) |
 | `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order. A DynamoDB set is written as a list, in any order |
-| `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content, written as in `resources` (text, `{"file": ...}` or `{"$b64": ...}`) |
+| `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content, written as in `resources` (text, `{"$json": ...}`, `{"file": ...}` or `{"$b64": ...}`). `$json` compares as JSON, so spaces and key order do not matter, and [operators](reference.md#matching) work in it |
 | `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the boto3 service name and the AWS name of the operation: `send_message` is `sqs.SendMessage`, `table.update_item` is `dynamodb.UpdateItem`. It is the name in a "no stub for ..." message and in a stub's `operation`. A wrong name is an error that lists the names that are close. This is also how to check a topic: `"sns.Publish": 1`. To check what was published, use `mockkit.verify("sns.Publish", match={...})` in the test |
 
 The checks are exact: one message too many, or one field too many, fails. For a value that changes on every run,

@@ -164,10 +164,13 @@ def test_a_lambda_payload_has_the_limit_of_its_invocation_type():
         got = limits.check("lambda", "Invoke", {"FunctionName": "f", "Payload": b"x" * size, **more})
         return got and (got["code"], got["status"], got["message"])
 
-    error = ("RequestTooLargeException", 413, "Request must be smaller than %d bytes for the InvokeFunction operation")
+    def refused(size, kind, most):
+        text = f"{size} byte payload is too large for the {kind} invocation type (limit {most} bytes)"
+        return "RequestEntityTooLargeException", 413, text
+
     assert invoke(2 * MIB) is None and invoke(2 * MIB, InvocationType="RequestResponse") is None
-    assert invoke(6 * MIB + 1, InvocationType="RequestResponse") == (*error[:2], error[2] % (6 * MIB))
-    assert invoke(MIB + 1, InvocationType="Event") == (*error[:2], error[2] % MIB)
+    assert invoke(6 * MIB + 1, InvocationType="RequestResponse") == refused(6 * MIB + 1, "RequestResponse", 6 * MIB)
+    assert invoke(MIB + 1, InvocationType="Event") == refused(MIB + 1, "Event", MIB)
     assert invoke(7 * MIB, InvocationType="DryRun") is None  # no documented limit
 
 

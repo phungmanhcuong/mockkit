@@ -257,6 +257,15 @@ def entries(spec: dict, seed: int = 0) -> list[dict]:
     return out
 
 
+def contracts(doc: dict, folder: Path) -> list[tuple[dict, list[int]]]:
+    """The contracts of a mock document, each with the positions of its `http` stubs: an included stub keeps to
+    the contract of its own file."""
+    mine = doc.get("openapi")
+    of = [e.get("_openapi", mine) for e in doc.get("http", [])]
+    names = dict.fromkeys(n for n in (mine, *of) if n)
+    return [(load_spec(folder / n), [i for i, o in enumerate(of) if o == n]) for n in names]
+
+
 def check(spec: dict, http_entries: list[dict]) -> list[str]:
     """Contract check: each entry must hit a documented path+method+status, and its JSON must fit the schema."""
     ops = [(path_regex(p), p, m, item[m]) for p, item in spec.get("paths", {}).items() for m in METHODS if m in item]

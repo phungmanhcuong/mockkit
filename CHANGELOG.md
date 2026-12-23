@@ -5,6 +5,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### From testing a real service (five functions in a chain)
+- **Added**
+  - `policy=` on `story.on`, `mockkit.invoke` and `mockkit.as_role`: each function of a chain has its own IAM role. With one
+    policy for all, a function could use a permission that only another one has.
+  - `mockkit.unused_permissions()` lists what a policy allows and no call needed.
+  - A policy may be a Terraform template: `{"file": "role.json", "values": {"orders_arn": "..."}}`.
+  - `mockkit.together(10, fn)` runs callers at the same moment, and `mockkit.meet("dynamodb.GetItem", 2)` holds their calls
+    until all have their answer: [races](docs/races.md).
+  - A `ClientError` that an `answer` function raises has the class that `except client.exceptions.X` catches.
+  - `"include"` in a mock file: what many tests need lives in one file ([guide](docs/auto.md#include)).
+  - `{"$json": {...}}` as the content of a bucket's object in `resources` and `expect`.
+  - `mockkit.items(table)`, `mockkit.objects(bucket)`, `mockkit.messages(queue)`: what moto holds now, as plain JSON.
+  - `simulators=["dynamodb", "sqs", "sns", "s3"]` on the marker, or `mockkit_simulators` in the ini file: simulators that replay
+    recordings of AWS hold the state instead of moto (extra `mockkit[simulators]`, [guide](docs/simulators.md)). They are
+    a fourth mode of the [comparison with AWS](docs/conformance.md).
+  - [What is not tested](docs/not-tested.md): what rests on documentation, how to test it, what it would change.
+- **Fixed**
+  - Functions that ran at the same moment in threads left their role on for the test's own calls, and
+    `AWS_LAMBDA_FUNCTION_NAME` and `AWS_REGION` set for the tests after it; one could lose these variables while it ran.
+  - With moto, two threads could both win a conditional write to DynamoDB or S3. Now one does, as on AWS.
+  - With moto, an answer no longer has an empty `Failed` list (SQS batches), or `ConsumedCapacity` and
+    `ItemCollectionMetrics` that nobody asked for (DynamoDB): AWS leaves them out, so `answer["Failed"]` is a `KeyError`
+    there. An item of 405,000 to 409,600 bytes is taken, as on AWS.
+  - With moto, correct code was refused: one key in two tables of a `BatchWriteItem`, and `TransactGetItems` with more
+    than 25 items. Two requests for one key with other attributes in a `BatchWriteItem` were taken; AWS refuses them.
+  - A Lambda payload over the limit gives `RequestEntityTooLargeException` with AWS's text, no longer
+    `RequestTooLargeException`; the error JSON of a function that raises has `requestId`. Both from recordings of AWS.
+- **Changed**
+  - The access-denied message of a function with a role of its own ends its ARN with the function's name, as on AWS.
+
 ### Changed (behaviour that can fail a test that passed before)
 - A call with no stub now fails the test at the end even when the code under test caught the error. A test that
   makes such a call on purpose wraps it in `with kit.expect_no_stub():`.

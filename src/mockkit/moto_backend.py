@@ -3,12 +3,13 @@ Stubs still come first (a throttle, an error), and every other service stays str
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import threading
 import weakref
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from unittest import mock
@@ -27,6 +28,8 @@ def start(services: tuple[str, ...], clock: Clock | None = None) -> Any:
         from moto import mock_aws
     except ImportError:
         raise MockError(f"moto={list(services)}: moto is not installed; install mockkit[moto]") from None
+    _one_at_a_time()
+    _dynamodb_limits()
     m: Any = mock_aws()
     m.start()
     if "sqs" in services and clock is not None:
@@ -36,6 +39,107 @@ def start(services: tuple[str, ...], clock: Clock | None = None) -> Any:
 
         return _Raised(m, sns)
     return m
+
+
+# DynamoDB's operations are atomic (https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/WorkingWithItems.html:
+# "All these operations are atomic"), and of several conditional writes to one S3 key "the first write operation to
+# finish succeeds" (https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html). moto looks first and
+# writes then, so of two threads both could win. Not SQS: a long poll waits inside moto.
+_ATOMIC = {"dynamodb": threading.RLock(), "s3": threading.RLock()}
+
+
+def _one_at_a_time() -> None:
+    """From now on moto answers one request of these services after the other, whatever thread it comes from."""
+    from moto.core.botocore_stubber import BotocoreStubber
+
+    stubber: Any = BotocoreStubber
+    answer = stubber.__call__
+    if getattr(answer, "mockkit", False):
+        return
+
+    @functools.wraps(answer)
+    def in_turn(self: Any, event_name: str, request: Any, **kwargs: Any) -> Any:
+        with _ATOMIC.get(event_name.split(".")[1]) or nullcontext():  # "before-send.dynamodb.PutItem"
+            return answer(self, event_name, request, **kwargs)
+
+    in_turn.__dict__["mockkit"] = True
+    stubber.__call__ = in_turn
+
+
+def _dynamodb_limits() -> None:
+    """Three limits of DynamoDB that moto has otherwise, so that it refused correct code or took a wrong request:
+
+    * an item of 409,600 bytes is taken (snapshots/aws/dynamodb.item.max-400kb.json); moto stops at 405,000;
+    * TransactGetItems takes 100 items
+      (https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactGetItems.html); moto stops at 25;
+    * BatchWriteItem refuses two requests for one item, that is one key of one table
+      (https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_BatchWriteItem.html); moto compares the
+      whole items, of all tables together."""
+    from moto.dynamodb import responses
+    from moto.dynamodb.exceptions import ItemSizeTooLarge, MockValidationException
+    from moto.dynamodb.models.dynamo_type import DynamoType, LimitedSizeDict
+
+    sized: Any = LimitedSizeDict
+    handler: Any = responses.DynamoHandler
+    put = sized.__setitem__
+    if getattr(put, "mockkit", False):
+        return
+    responses.TRANSACTION_MAX_ITEMS = 100
+    write = handler.batch_write_item
+
+    @functools.wraps(write)
+    def write_once_each(self: Any) -> Any:
+        seen: set[str] = set()
+        for name, wanted in self.body["RequestItems"].items():
+            made = self.dynamodb_backend.get_table(name)
+            keys = [k for k in (made.hash_key_attr, made.range_key_attr) if k]
+            for request in wanted:
+                item = next(iter(request.values()))
+                item = item.get("Item") or item.get("Key") or {}
+                one = json.dumps([made.name, [item.get(k) for k in keys]], sort_keys=True, default=str)
+                if one in seen:
+                    raise MockValidationException("Provided list of item keys contains duplicates")
+                seen.add(one)
+        self._contains_duplicates = lambda keys: False  # looked at above
+        try:
+            return write(self)
+        finally:
+            del self._contains_duplicates
+
+    handler.batch_write_item = write_once_each
+
+    def size(value: Any) -> int:
+        return int(value.size()) if type(value) is DynamoType else len(str(value).encode("utf-8"))
+
+    @functools.wraps(put)
+    def put_or_see(self: Any, key: str, value: Any) -> None:
+        try:
+            put(self, key, value)
+        except ItemSizeTooLarge:
+            others = (x for k, v in self.items() if k != key for x in (k, v))  # moto counts the old value too
+            if sum(map(size, (*others, key, value))) > 400 * 1024:
+                raise
+            dict.__setitem__(self, key, value)
+
+    put_or_see.__dict__["mockkit"] = True
+    sized.__setitem__ = put_or_see
+
+
+# moto writes these members into every answer; AWS leaves them out (conformance/snapshots/aws). Code that reads
+# `answer["Failed"]` without a look would pass with moto and raise KeyError on AWS.
+_ON_REQUEST = {"ConsumedCapacity": "ReturnConsumedCapacity", "ItemCollectionMetrics": "ReturnItemCollectionMetrics"}
+
+
+def leave_out(service: str, request: dict, parsed: dict) -> None:
+    """What moto adds to an answer and AWS does not, taken out again."""
+    if service == "dynamodb":
+        for member, asked in _ON_REQUEST.items():
+            if request.get(asked, "NONE") == "NONE":
+                parsed.pop(member, None)
+    elif service == "sqs":
+        for member in ("Failed", "Successful"):
+            if parsed.get(member) == []:
+                del parsed[member]
 
 
 class _Polled:
@@ -122,6 +226,12 @@ def _kind(value: Any) -> str:
     if isinstance(value, (bytes, bytearray)):
         return "B"
     return "N" if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) else "S"
+
+
+def _simulated(service: str) -> bool:
+    from .aws import _ACTIVE
+
+    return any(service in m.simulators for m in _ACTIVE)
 
 
 def table(
@@ -215,7 +325,7 @@ def queue(
     sqs = boto3.client("sqs", region_name=region)
     with setup():
         url: str = sqs.create_queue(QueueName=name, **({"Attributes": given} if given else {}))["QueueUrl"]
-    if visibility_timeout is not None:
+    if visibility_timeout is not None and not _simulated("sqs"):
         from moto.sqs.models import sqs_backends
 
         # moto's queue has 30 seconds also when nobody said so: the poller needs to know (moto_queue.py)

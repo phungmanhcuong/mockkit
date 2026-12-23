@@ -39,7 +39,7 @@ from botocore.regions import EndpointResolver
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 
-from . import access, events, jobs, limits, paste, weather
+from . import access, events, jobs, limits, paste, simulators, weather
 from .calllog import CallLog
 from .clock import Clock
 from .limits import mode as limits_mode
@@ -992,11 +992,16 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
     if not active:
         return None
     if getattr(SETUP, "on", False):
-        if client is not None and any(model.service_model.service_name in m.moto for m in active):
+        service = model.service_model.service_name
+        for m in reversed(active):
+            if simulators.of(m.simulators, service):
+                return simulators.answer(m, service, model, params, context)
+        if client is not None and any(service in m.moto for m in active):
             from . import moto_backend
 
             moto_backend.attach(client)
         return None
+    context["mockkit_request"] = params
     again = functools.partial(_respond, model, params, context, client)
     refused = weather.throttle(model, params, context, client, again)
     if refused is not None:
@@ -1085,6 +1090,7 @@ def _answer(
     try:
         target = f"{service}.{op}"
         logged = [(m.log, m.log.add("aws", target, request, attempt, waited)) for m in active if m.log is not None]
+        context["mockkit_calls"] = [c for _, c in logged]
         if count > active[-1].max_calls:
             text = (
                 f"more than {active[-1].max_calls} AWS calls in one test: a pagination or retry loop "
@@ -1168,11 +1174,25 @@ def _answer_one(
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
-            answer = m._build(hit, model, request, _is_async(client))
+            try:
+                answer = m._build(hit, model, request, _is_async(client))
+            except ClientError as e:  # an answer function's: of the class that `except client.exceptions.X` catches
+                code = str(e.response.get("Error", {}).get("Code", ""))
+                if type(e) is not ClientError or client is None:
+                    raise
+                raise client.exceptions.from_code(code)(e.response, op) from None
             if failed and "Error" not in answer[1]:
                 limits.fail_entries(service, answer[1], failed)
             active[0].transactions.follow(service, op, request, answer[0].status_code, answer[1])
             return answer
+    for m in reversed(active):
+        if simulators.of(m.simulators, service):
+            for log, c in logged:
+                log.answered(c, "simulator")
+            http, parsed = simulators.answer(m, service, model, context["mockkit_request"], context)
+            if _is_async(client) and hasattr(parsed.get("Body"), "read"):
+                parsed["Body"] = _body(parsed["Body"].read(), True)
+            return http, parsed
     if any(service in m.moto for m in active):
         from . import moto_backend
 
@@ -1237,6 +1257,10 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
         return _keep_async(http_response, parsed, model, context, streaming)  # aiobotocore awaits it
     if rec is not None:
         rec._keep(http_response, parsed, model, context)
+    if "mockkit_moto" in context:
+        from . import moto_backend
+
+        moto_backend.leave_out(model.service_model.service_name, context.get("mockkit_params", {}), parsed)
     if context.get("mockkit_failed"):
         limits.reword(parsed, context["mockkit_failed"])
     weather.after(http_response, parsed, model, context)
@@ -1254,6 +1278,11 @@ def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict
             message.moto = "mockkit_moto" in context
             for fn in listeners:
                 fn(message)
+    with _STATE["lock"]:
+        meetings = [x for m in _ACTIVE for x in m.meetings]
+    for meeting in meetings:
+        for c in context.get("mockkit_calls", ())[-1:]:
+            meeting.hold(c)
 
 
 async def _keep_async(http_response: Any, parsed: dict, model: OperationModel, context: dict, name: Any) -> None:
@@ -1318,12 +1347,14 @@ class AwsMock:
         self.transactions = DataApiTransactions()  # the ids the RDS Data API has given out
         self.weather = weather.Weather()  # calm; replaced by the Kit's
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
+        self.simulators: dict[str, Any] = {}  # service -> the simulator that answers then, instead of moto
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures
         self.expected: list[tuple[tuple[int, str], str, str, str]] = []  # those a kit.expect_no_stub() block took
         self.busy = 0  # answers being worked out right now (answer functions run outside every lock)
         self.listeners: list[Any] = []  # called with each message a successful call sent (see events.py)
         self.watchers: list[Any] = []  # called with every successful call: service, operation, request, answer
+        self.meetings: list[Any] = []  # races.Meeting: calls that wait for each other, with their answers ready
         self._lock = threading.Lock()
         self.add(entries or [])
 
@@ -1494,6 +1525,7 @@ class AwsMock:
                     "Payload": {
                         "errorMessage": str(err),
                         "errorType": type(err).__name__,
+                        "requestId": "00000000-0000-4000-8000-000000000000",
                         # as the Python runtime writes it (recorded: fidelity/recorded/aws/pricing_error.json), from
                         # the function's own first frame on
                         "stackTrace": traceback.format_list(traceback.extract_tb(err.__traceback__)[1:]),

@@ -78,8 +78,8 @@ the wording is from: recorded, seen on AWS by someone else (link), or general, s
 
 | Operation | AWS allows | Else | Error text | Source | Verified on AWS |
 |---|---|---|---|---|---|
-| `Invoke` | 6 MB (6,291,456 bytes) for a synchronous call | `RequestTooLargeException`, 413 | [seen here](https://github.com/aws/aws-sdk-go/issues/3080) | [page](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html), 2026-12-22 | not yet |
-| `Invoke` | 1 MB (1,048,576 bytes) for an asynchronous call (`Event`) | `RequestTooLargeException`, 413 | general | [page](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html), 2026-12-22 | not yet |
+| `Invoke` | 6 MB (6,291,456 bytes) for a synchronous call | `RequestEntityTooLargeException`, 413 | [seen here](https://github.com/phungmanhcuong/aws-lambda-simulator/blob/main/tests/fixtures/real%403.13/features_0_2.json) | [page](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html), 2026-12-22 | not yet |
+| `Invoke` | 1 MB (1,048,576 bytes) for an asynchronous call (`Event`) | `RequestEntityTooLargeException`, 413 | [seen here](https://github.com/phungmanhcuong/aws-lambda-simulator/blob/main/tests/fixtures/real%403.13/features_0_2.json) | [page](https://docs.aws.amazon.com/lambda/latest/api/API_Invoke.html), 2026-12-22 | not yet |
 
 ### S3
 

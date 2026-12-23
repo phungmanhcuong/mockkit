@@ -36,14 +36,11 @@ def stub(service, operation, **more):
 
 # at the limit moto answers these errors for reasons that have nothing to do with a limit of AWS
 MOTO_DIFFERS = {
-    ("dynamodb", "PutItem"): "ValidationException",  # known difference: moto refuses an item of exactly 400 KB
-    ("dynamodb", "UpdateItem"): "ValidationException",
-    ("dynamodb", "BatchWriteItem#item"): "ValidationException",
+    ("dynamodb", "UpdateItem"): "ValidationException",  # REMOVE of an attribute the item does not have
     ("kinesis", "PutRecords#bytes"): "InvalidArgumentException",  # moto has the older limit of 5 MB
     ("lambda", "Invoke#sync"): "ResourceNotFoundException",  # no function: moto needs Docker to run one
     ("lambda", "Invoke#event"): "ResourceNotFoundException",
     ("s3", "CompleteMultipartUpload"): "InvalidPart",  # the parts were never uploaded
-    ("dynamodb", "TransactGetItems"): "ValidationException",  # moto has the older limit of 25
     ("sqs", "DeleteMessageBatch"): "AWS.SimpleQueueService.BatchEntryIdsNotDistinct",  # one handle for all entries
 }
 NOT_IN_MOTO = {("textract", "AnalyzeDocument"), ("textract", "AnalyzeExpense"), ("textract", "AnalyzeID")}
@@ -113,7 +110,7 @@ def test_a_payload_given_as_a_file_or_binary_counts_its_raw_bytes(tmp_path):
     f = tmp_path / "payload"
     f.write_bytes(b"\xff" * (6 * MIB + 1))
     with AwsMock([stub("lambda", "Invoke"), stub("dynamodb", "PutItem")]), open(f, "rb") as body:
-        with pytest.raises(ClientError, match="RequestTooLargeException"):
+        with pytest.raises(ClientError, match="RequestEntityTooLargeException"):
             c("lambda").invoke(FunctionName="f", Payload=body)
         raw = {"pk": {"S": "001"}, "v": {"B": b"\xff" * (KB400 - 6)}}  # base64 would be a third longer
         c("dynamodb").put_item(TableName="t", Item=raw)

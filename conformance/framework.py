@@ -1,11 +1,12 @@
-"""One case body, four targets (roadmap 2.1, design 04).
+"""One case body, five targets (roadmap 2.1, design 04).
 
 A case is a plain function `fn(target, observe)` registered with `@case(rule=..., needs=[...])`. It runs
 
 * against real AWS (`aws`): `python -m conformance.record`, which writes `snapshots/aws/<rule>.json`;
-* against mockkit, `pytest conformance`: with moto (`mockkit-moto`), with stubs and no moto (`mockkit-stub`, see
-  stub_mode.py) and through `story.on` consumers (`mockkit-flow`, see flow_mode.py). What the case observed is compared
-  with the stored AWS snapshot; any difference that `known-differences.json` does not list fails.
+* against mockkit, `pytest conformance`: with moto (`mockkit-moto`), with the simulators instead of moto
+  (`mockkit-simulators`), with stubs and no state (`mockkit-stub`, see stub_mode.py) and through `story.on` consumers
+  (`mockkit-flow`, see flow_mode.py). What the case observed is compared with the stored AWS snapshot; any difference
+  that `known-differences.json` does not list fails.
 
 A rule a mode cannot show is listed with its reason in `not-applicable.json`; a case nobody recorded on AWS yet in
 `waiting-for-aws.json`. Nothing is unverified in silence.
@@ -38,7 +39,7 @@ WAITING = HERE / "waiting-for-aws.json"
 NO_REQUEST_IDS = HERE / "no-request-ids.json"
 NOT_OBSERVED = HERE / "documented-not-observed.json"
 FUNCTIONS = HERE / "functions"
-MOTO, STUB, FLOW = MODES = ("mockkit-moto", "mockkit-stub", "mockkit-flow")
+MOTO, STUB, FLOW, SIMULATORS = MODES = ("mockkit-moto", "mockkit-stub", "mockkit-flow", "mockkit-simulators")
 REGION = "us-east-1"
 TAG = {"mockkit-conformance": "1"}
 ROLE = "CONFORMANCE_FUNCTION_ROLE_ARN"  # the environment variable with the execution role of the test function
@@ -220,15 +221,29 @@ class MotoTarget(Target):
 
     def __init__(self, services: list[str]) -> None:
         super().__init__()
+        dummy_credentials()
+        self.kit = self.make(services)
+        self.kit.__enter__()
+
+    def make(self, services: list[str]) -> Any:
         from mockkit import Kit
 
-        dummy_credentials()
-        self.kit = Kit(moto=services, settle=0, strict=False)
-        self.kit.__enter__()
+        return Kit(moto=services, settle=0, strict=False)
 
     def close(self) -> None:
         super().close()
         self.kit.__exit__(None, None, None)
+
+
+class SimulatorsTarget(MotoTarget):
+    """mockkit with the service simulators answering, and moto for none of the services (docs/simulators.md)."""
+
+    name = "mockkit-simulators"
+
+    def make(self, services: list[str]) -> Any:
+        from mockkit import Kit
+
+        return Kit(simulators=services, settle=0, strict=False)
 
 
 # --- resources a case may need ---------------------------------------------------------------------------------

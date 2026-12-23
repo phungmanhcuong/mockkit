@@ -17,6 +17,7 @@ permitted gets the service's own access-denied error, before any stub or moto.
 | Mock file, top level | `"deny": [{"action": ...}]` | `"policy": {...}` or `"policy": "../role.json"` (next to the mock file) |
 | Marker (the closest one that has it wins) | `@pytest.mark.mockkit(deny=[...])` | `@pytest.mark.mockkit(policy="role.json")` |
 | Python | `Kit(deny=[...])`, `mockkit.deny("s3:PutObject", "arn:aws:s3:::reports/*")` | `Kit(policy=...)` |
+| [One function](#one-role-for-each-function) | | `story.on(..., policy=...)`, `mockkit.invoke(..., policy=...)` |
 
 The rules of all files, the marker and `mockkit.deny` count together. `--mockkit-record` asks AWS, so nothing is refused
 here.
@@ -69,6 +70,50 @@ def test_the_role_does_not_let_the_job_delete_orders():
 
 A policy with `Condition`, `Principal` or a variable such as `${aws:username}` does not load: mockkit cannot evaluate
 them, and a guess would let a call through that AWS refuses. Give the test a copy without that part.
+
+### A Terraform template
+
+Most roles live in a template with `${...}` in it. Name the file and what the names stand for, as `templatefile()` does; a
+name that is missing, or that the file does not have, is an error:
+
+```python
+INVOICE = {"file": "../terraform/policies/invoice.json", "values": {"prices_arn": "arn:aws:dynamodb:*:*:table/prices"}}
+```
+
+It goes wherever a policy goes, also in a mock file. The path counts from the mock file, else from the test file.
+
+## One role for each function
+
+In a chain, one `policy` for the whole test lets each function borrow the permissions of the others: a permission the last
+one lacks is not missed when the first one has it. Give each its own:
+
+```python
+def test_the_chain(story, mockkit):
+    story.on("ship", "the worker ships", worker.handler, function_name="worker", policy=WORKER)
+    story.on("events:orders", "the invoice is written", invoice.handler, function_name="invoice", policy=INVOICE)
+    story.when("Ann orders", mockkit.invoke, api.handler, order(), policy=API)
+```
+
+- **It holds while that function runs**, instead of the `policy` of the test, also when a consumer runs inside its sender
+  (`story.delivery = "at_once"`). A thread the function starts has its role too. `deny` counts for all of them.
+- **The message names the function**, as on AWS: `...:assumed-role/mockkit-role/invoice is not authorized to perform ...`.
+- **To ask one question as a role**, without a function: `with mockkit.as_role(INVOICE, "invoice"):`.
+
+### Permissions nobody needs
+
+After the whole work of a function, `mockkit.unused_permissions()` lists what its policy allows and no call needed:
+
+```python
+def test_the_role_has_nothing_to_spare(mockkit):
+    mockkit.invoke(invoice.handler, EVENT, policy=INVOICE, function_name="invoice")
+    assert mockkit.unused_permissions() == []
+```
+
+It knows the calls of this test only, so let the test do all of the work. It looks at each action as the policy writes it:
+`s3:*` is needed when one S3 call was, a second table in `Resource` that no call used is not noticed, and `NotAction` is not
+listed. What Lambda itself needs of the role
+(`logs:PutLogEvents`, `sqs:ReceiveMessage` of a poller, the queue of an on-failure destination) is no call of your code and
+is always listed.
 
 ## Whose calls are checked
 
@@ -150,6 +195,7 @@ Which action an operation needs comes from AWS's
 | What a call needs in addition | `iam:PassRole` for a role in the request, `s3:PutObjectAcl` for an ACL, `kms:Decrypt` behind an encrypted object |
 | Policies of a resource, boundaries, organisation policies | A queue policy that lets another account send |
 | Conditions | `dynamodb:LeadingKeys`, `aws:SourceIp` |
+| The role of a thread that a function started, while several functions run at once | It may do what any of them may |
 | An operation for which AWS's reference names no single action | `s3.CreateSession`, `kms.ReEncrypt` |
 | That a new permission takes a moment to work | |
 

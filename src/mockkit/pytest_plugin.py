@@ -96,6 +96,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=False,
     )
     parser.addini(
+        "mockkit_simulators",
+        "services a simulator recorded on AWS answers, not moto: dynamodb, sqs, sns, s3 (docs/simulators.md)",
+        type="args",
+        default=[],
+    )
+    parser.addini(
         "mockkit_limits",
         "requests over documented AWS limits (docs/limits.md): true (default) refuses them as AWS does, warn only "
         "warns, false does nothing; `limits` in a mock file wins",
@@ -325,6 +331,7 @@ OPTIONS = (  # of the marker
     "policy",
     "weather",
     "seed",
+    "simulators",
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
@@ -358,6 +365,10 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
     moto = next((m.kwargs["moto"] for m in _markers(request.node) if "moto" in m.kwargs), ())
+    simulators = next(
+        (m.kwargs["simulators"] for m in _markers(request.node) if "simulators" in m.kwargs),
+        request.config.getini("mockkit_simulators"),
+    )
     aws = next(
         (bool(m.kwargs["aws"]) for m in _markers(request.node) if "aws" in m.kwargs),
         bool(request.config.getini("mockkit_aws")),
@@ -390,6 +401,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         record=record,
         strict=strict is not False,
         moto=moto,
+        simulators=simulators,
         settle=settle,
         fill=fill,
         apply_env=False,  # through monkeypatch below
@@ -496,8 +508,8 @@ def _uses_own_file(item: Any) -> bool:
     return _mocks_on(item) and not any(m.args for m in _markers(item))
 
 
-def _content_files(mock_file: Path) -> set[Path]:
-    """Files a mock file uses as bucket content ({"file": "payload.json"}): they are not mock files."""
+def _content_files(mock_file: Path, seen: frozenset[Path] = frozenset()) -> set[Path]:
+    """Files a mock file uses: those it includes, and bucket content ({"file": "payload.json"})."""
     import json
 
     try:
@@ -505,6 +517,11 @@ def _content_files(mock_file: Path) -> set[Path]:
     except (OSError, ValueError):
         return set()
     out = set()
+    names = doc.get("include", []) if isinstance(doc, dict) else []
+    for name in [names] if isinstance(names, str) else names if isinstance(names, list) else []:
+        under = (mock_file.parent / str(name)).resolve()
+        if under not in seen:
+            out |= {under, *_content_files(under, seen | {under})}
     for section in ("resources", "expect"):
         part = doc.get(section) if isinstance(doc, dict) else None
         buckets = part.get("buckets") if isinstance(part, dict) else None

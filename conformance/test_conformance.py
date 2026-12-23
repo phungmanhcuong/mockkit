@@ -1,5 +1,6 @@
-"""The compare run (roadmap 2.1): every recorded case runs against mockkit with moto, with stubs and as a flow, and what
-it observed must equal the stored AWS snapshot, unless `known-differences.json` lists the difference. Needs no AWS."""
+"""The compare run (roadmap 2.1): every recorded case runs against mockkit with moto, with stubs, as a flow and with
+the service simulators, and what it observed must equal the stored AWS snapshot, unless
+`known-differences.json` lists the difference. Needs no AWS."""
 
 import json
 from functools import cache
@@ -14,9 +15,11 @@ from conformance.framework import (
     MODES,
     MOTO,
     NOT_APPLICABLE,
+    SIMULATORS,
     SNAPSHOTS,
     STUB,
     MotoTarget,
+    SimulatorsTarget,
     check_against_known,
     compare,
     differences,
@@ -47,6 +50,8 @@ def seen_by(rule: str, target: str) -> dict:
     c = CASES[rule]
     if target == MOTO:
         return observe_case(c, MotoTarget(services_of(c)))
+    if target == SIMULATORS:
+        return observe_case(c, SimulatorsTarget(services_of(c)))
     if target == STUB:
         return observe_case(c, StubTarget(c, read_snapshot(rule)["observed"]))
     t = flow_target(rule, services_of(c))
@@ -84,6 +89,11 @@ def test_a_snapshot_was_made_by_this_case_body(rule):
 @pytest.mark.parametrize("rule", compared(MOTO))
 def test_mockkit_with_moto_answers_as_aws_did(rule):
     assert not check_against_known(rule, MOTO, found(rule, MOTO))
+
+
+@pytest.mark.parametrize("rule", compared(SIMULATORS))
+def test_mockkit_with_the_simulators_answers_as_aws_did(rule):
+    assert not check_against_known(rule, SIMULATORS, found(rule, SIMULATORS))
 
 
 @pytest.mark.parametrize("rule", compared(STUB))
@@ -162,7 +172,7 @@ def test_the_compare_run_fails_when_a_snapshot_value_is_edited():
     assert differences(c, edited, seen) != []
 
 
-@pytest.mark.parametrize("target", [m for m in MODES if known_differences(target=m)])  # flow mode has none left
+@pytest.mark.parametrize("target", [m for m in MODES if known_differences(target=m)])  # flow and simulators have none
 def test_the_known_differences_excuse_only_what_they_list(target):
     """Must-fail check of the list, in each mode that has one: an unlisted, a changed and a gone difference."""
     k = known_differences(target=target)[0]

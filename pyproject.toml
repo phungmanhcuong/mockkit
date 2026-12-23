@@ -18,6 +18,13 @@ textract = ["aws-textract-simulator[pdf] @ git+https://github.com/phungmanhcuong
 
 moto = ["moto[dynamodb,events,s3,sns,sqs]>=5"]
 
+simulators = [
+    "aws-dynamodb-simulator @ git+https://github.com/phungmanhcuong/aws-dynamodb-simulator@0fe553d",
+    "aws-s3-simulator @ git+https://github.com/phungmanhcuong/aws-s3-simulator@dea537a",
+    "aws-sns-simulator @ git+https://github.com/phungmanhcuong/aws-sns-simulator@ac3dfe8",
+    "aws-sqs-simulator @ git+https://github.com/phungmanhcuong/aws-sqs-simulator@39fb710",
+]
+
 [project.scripts]
 mockkit = "mockkit.cli:main"
 

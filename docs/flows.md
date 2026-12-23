@@ -174,6 +174,7 @@ Between a queue and a Lambda function sits a poller with rules of its own (AWS: 
 | `visibility_timeout=30` | that of `mockkit.queue(..., visibility_timeout=30)`, else at once | A message that goes back is visible again when `mockkit.clock` is 30 seconds after its receive. It must not be shorter than `timeout`; Lambda refuses that |
 | `timeout=30` | 3 | Seconds the function may run, at most 1,800; see [the context](#the-context-and-the-environment) |
 | `function_name="worker"` | the handler's name | In the context and the environment |
+| `policy=WORKER` | the `policy` of the test | The function's own IAM role, for any kind of source ([permissions](permissions.md#one-role-for-each-function)) |
 
 ```python
 story.on(

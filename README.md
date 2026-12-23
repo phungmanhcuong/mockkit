@@ -164,7 +164,10 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 | [Testing a whole flow](docs/flows.md) | Steps that depend on each other: messages, routing, timing, memory, moto |
 | [Requests, streams and schedules](docs/event-sources.md) | Events for a Lambda handler: API Gateway, function URL, load balancer, DynamoDB Streams, Kinesis, schedules, S3 |
 | [Rough weather](docs/weather.md) | Run your tests once more with duplicates, stale reads, partial batches and throttles |
-| [Permissions](docs/permissions.md) | Test a missing IAM permission, the role's policy, another Region or account |
+| [Service simulators instead of moto](docs/simulators.md) | DynamoDB, SQS, SNS and S3 as recorded on AWS, under the same stubs, permissions and weather |
+| [What is not tested](docs/not-tested.md) | What rests on documentation or a choice, how to test it, and what it would change |
+| [Permissions](docs/permissions.md) | Test a missing IAM permission, the role of each function, another Region or account |
+| [Races](docs/races.md) | Several functions at the same moment, held at the point where it matters |
 | [AWS limits](docs/limits.md) | Which requests are refused as AWS refuses them, and how to switch it off |
 | [Coming from Mockito](docs/mockito.md) | How often and in what order calls happened; lists in any order; answer functions |
 | [Writing stories](docs/writing-stories.md) | Given / When / Then tests and the living document |
