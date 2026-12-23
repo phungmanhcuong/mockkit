@@ -7,9 +7,13 @@ import asyncio
 import functools
 import threading
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any
+from unittest import mock
+
+import boto3
+import boto3.session
 
 from .calllog import Call
 from .spec import MockError
@@ -52,6 +56,30 @@ class Meeting:
         return self._problem or (self._short("") if self._came < self.count else None)
 
 
+@contextmanager
+def _one_client_at_a_time() -> Iterator[None]:
+    """The threads share boto3's default session, and "Session objects are not thread safe"
+    (https://docs.aws.amazon.com/boto3/latest/guide/session.html). Lambdas each have their own: here the threads take
+    turns to make a client."""
+    turn = threading.RLock()  # `resource` makes a client too
+
+    def in_turn(make: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(make)
+        def one(*args: Any, **kwargs: Any) -> Any:
+            with turn:
+                return make(*args, **kwargs)
+
+        return one
+
+    session = boto3.session.Session
+    with (
+        mock.patch.object(session, "client", in_turn(session.client)),
+        mock.patch.object(session, "resource", in_turn(session.resource)),
+        mock.patch.object(boto3, "_get_default_session", in_turn(boto3._get_default_session)),
+    ):
+        yield
+
+
 def together(calls: tuple[Any, ...], timeout: float, role: Callable[[], AbstractContextManager[None]]) -> list[Any]:
     """See `Kit.together`."""
     if calls and isinstance(calls[0], int) and not isinstance(calls[0], bool):
@@ -75,11 +103,12 @@ def together(calls: tuple[Any, ...], timeout: float, role: Callable[[], Abstract
             errors[n] = e
 
     threads = [threading.Thread(target=one, args=(n,), name=f"together-{n}", daemon=True) for n in range(len(run))]
-    for t in threads:
-        t.start()
-    end = time.monotonic() + timeout
-    for t in threads:
-        t.join(max(0.0, end - time.monotonic()))
+    with _one_client_at_a_time():
+        for t in threads:
+            t.start()
+        end = time.monotonic() + timeout
+        for t in threads:
+            t.join(max(0.0, end - time.monotonic()))
     still = [n for n, t in enumerate(threads) if t.is_alive()]
     if still:
         raise MockError(f"together: caller(s) {still} still run after {timeout:g} s: do they wait for each other?")

@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows
   - A policy may be a Terraform template: `{"file": "role.json", "values": {"orders_arn": "..."}}`.
   - `mockkit.together(10, fn)` runs callers at the same moment, and `mockkit.meet("dynamodb.GetItem", 2)` holds their calls
     until all have their answer: [races](docs/races.md).
+  - A `ClientError` that an `answer` function raises has the class that `except client.exceptions.X` catches.
   - `"include"` in a mock file: what many tests need lives in one file ([guide](docs/auto.md#include)).
   - `{"$json": {...}}` as the content of a bucket's object in `resources` and `expect`.
   - `mockkit.items(table)`, `mockkit.objects(bucket)`, `mockkit.messages(queue)`: what moto holds now, as plain JSON.

@@ -575,6 +575,13 @@ BUGS = [
         "if False:",
         "tests/test_include.py::test_a_file_that_two_files_include_counts_once",
     ),
+    (
+        "two-clients-made-at-once",
+        "src/mockkit/races.py",
+        "            with turn:\n",
+        "            if True:\n",
+        "tests/test_races.py::test_together_lets_one_thread_at_a_time_make_a_client",
+    ),
 ]
 
 

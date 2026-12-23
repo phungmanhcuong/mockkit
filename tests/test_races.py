@@ -168,3 +168,34 @@ def test_moto_answers_these_services_one_request_after_the_other(monkeypatch):
         kit.table("t")
         kit.together(4, lambda n: boto3.client("dynamodb").put_item(TableName="t", Item={"pk": {"S": str(n)}}))
     assert max(most) == 1
+
+
+def test_together_lets_one_thread_at_a_time_make_a_client(monkeypatch):
+    """boto3's default session is not made for two threads that make clients at once."""
+    inside, most = [], []
+    real = boto3.session.Session.client
+
+    def slow(self, *args, **kwargs):
+        inside.append(1)
+        most.append(len(inside))
+        threading.Event().wait(0.02)
+        inside.pop()
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(boto3.session.Session, "client", slow)
+    Kit(settle=0).together(4, lambda n: boto3.resource("sqs") if n % 2 else boto3.client("sqs"))
+    assert max(most) == 1
+    assert boto3.session.Session.client is slow
+
+
+def test_an_error_an_answer_raises_is_of_the_class_the_client_catches():
+    def refuse(request):
+        raise ClientError({"Error": {"Code": "TooManyRequestsException", "Message": "later"}}, "SendEmail")
+
+    mail = {"FromEmailAddress": "a@b.example", "Content": {}}
+    with Kit(settle=0) as kit:
+        kit.answer("sesv2.SendEmail", refuse)
+        ses = boto3.client("sesv2")
+        with pytest.raises(ses.exceptions.TooManyRequestsException, match="later"):
+            ses.send_email(**mail)
+        kit.verify("sesv2.SendEmail")  # raised as it is: not tried again

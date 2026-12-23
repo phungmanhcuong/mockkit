@@ -1169,7 +1169,13 @@ def _answer_one(
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
-            answer = m._build(hit, model, request, _is_async(client))
+            try:
+                answer = m._build(hit, model, request, _is_async(client))
+            except ClientError as e:  # an answer function's: of the class that `except client.exceptions.X` catches
+                code = str(e.response.get("Error", {}).get("Code", ""))
+                if type(e) is not ClientError or client is None:
+                    raise
+                raise client.exceptions.from_code(code)(e.response, op) from None
             if failed and "Error" not in answer[1]:
                 limits.fail_entries(service, answer[1], failed)
             active[0].transactions.follow(service, op, request, answer[0].status_code, answer[1])

@@ -16,7 +16,8 @@ def test_ten_equal_requests_make_one_order(mockkit):
 | `mockkit.together(ship, read)` | Calls each function once |
 | `mockkit.meet("dynamodb.GetItem", 2)` | The next two calls to it wait for each other, each with its answer ready |
 
-`together` raises the first error when all have ended, and names callers that still run after `timeout=30` seconds.
+While `together` runs, the threads take turns to make boto3 clients, because boto3's default session is not made for more
+than one at a time. `together` raises the first error when all have ended, and names callers that still run after `timeout=30` seconds.
 
 ## Hold them at one point
 
