@@ -15,11 +15,12 @@ allowed ones, and a key given twice in one object fails with its place (JSON rea
 | `opensearch` | object | `serverless` (`true`, `search`, `timeseries`, `vectorsearch`): refuse what [OpenSearch Serverless](opensearch.md#opensearch-serverless) does not have. `store` (`true` or index → id → document): [keep documents](opensearch.md#a-store-for-versions-and-points-in-time), sequence numbers and points in time |
 | `description` | string | Free text |
 | `$schema` | string | For editors, see [editor help](#editor-help) |
+| `include` | path or list | Files this one builds on; what it says itself wins ([include](auto.md#include)) |
 | `env` | object | Environment variables for the test; `{url}`, `{queue.NAME}`, `{topic.NAME}` are filled in ([start and end](auto.md#env)) |
 | `resources` | object | `tables`, `queues`, `topics`, `buckets` made in moto when the test starts ([start and end](auto.md#resources)) |
 | `limits` | bool or `"warn"` | `false`: requests over documented AWS limits are answered; `"warn"`: answered with a warning ([limits](limits.md#switches)) |
 | `deny` | list | IAM actions the code may not do: `action`, `resource` (default `"*"`), `lenient` ([permissions](permissions.md#deny)) |
-| `policy` | object or path | An IAM policy document; what it does not allow gets the service's access-denied error ([permissions](permissions.md#policy)) |
+| `policy` | object or path | An IAM policy document, or `{"file": ..., "values": {...}}` for a Terraform template; what it does not allow gets the service's access-denied error ([permissions](permissions.md#policy)) |
 | `weather` | string or list | What AWS is allowed to do to the code: `"calm"`, `"rough"`, or effects by name, `["duplicate", "stale_read"]` ([weather](weather.md)) |
 | `expect` | object | `queues`, `tables`, `buckets`, `calls` checked when the test body has passed ([start and end](auto.md#expect)). An empty one is refused: it checks nothing |
 
@@ -203,10 +204,14 @@ fails with the first difference for each candidate stub.
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `kit.deny(action, resource="*", *, lenient=False)` | From now on such a call gets the service's access-denied error ([permissions](permissions.md#deny)) |
-| `kit.as_role()` | `with` block: calls the test makes itself are under `deny` and `policy` too ([whose calls are checked](permissions.md#whose-calls-are-checked)) |
+| `kit.as_role(policy=None, name="role")` | `with` block: calls the test makes itself are under `deny` and `policy` too ([whose calls are checked](permissions.md#whose-calls-are-checked)), or under a role of its own |
+| `kit.unused_permissions()` | What the policies allow and no call of the test needed ([permissions](permissions.md#permissions-nobody-needs)) |
+| `kit.together(10, fn)`, `kit.together(a, b, *, timeout=30)` | Run callers at the same moment, in threads; returns their values in order ([races](races.md)) |
+| `kit.meet(target, count=2, *, match=None, plain=False, timeout=5)` | The next `count` calls wait for each other, each with its answer ready ([races](races.md#hold-them-at-one-point)) |
+| `kit.items(table)`, `kit.objects(bucket)`, `kit.messages(queue)` | What moto holds now, as plain JSON; no call of the test: not counted, no permission, no weather |
 | `kit.expect_no_stub(target=None, *, any_thread=False)` | `with` block for a test that calls AWS without a stub on purpose; any other such call fails the test at the end. Counts the calls of the thread that entered the block; `target` (`"sqs.SendMessage"`) names the operation; the block fails when there was no such call |
 | `kit.mysql` | The MySQL server: `.committed`, `.rolled_back`, `.failover()`, `.drop_connections()`, `.down()`, `.reader` ([MySQL](mysql.md)) |
-| `kit.invoke(handler, event, *, function_name=None, timeout=3.0)` | Call a Lambda handler as AWS does; an HTTP request gives a checked `Response` ([requests](event-sources.md#a-request-and-its-answer)) |
+| `kit.invoke(handler, event, *, function_name=None, timeout=3.0, policy=None)` | Call a Lambda handler as AWS does; an HTTP request gives a checked `Response` ([requests](event-sources.md#a-request-and-its-answer)) |
 | `mockkit.sources` | Events for a handler: `rest_api`, `http_api`, `function_url`, `alb`, `dynamodb_stream`, `kinesis`, `s3`, `s3_test_event`, `scheduled_rule`, `scheduler` ([table](event-sources.md)) |
 | `MockError` | Raised for every stub problem (subclass of `AssertionError`) |
 

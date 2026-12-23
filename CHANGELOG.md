@@ -5,6 +5,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### From testing a real service (five functions in a chain)
+- **Added**
+  - `policy=` on `story.on`, `mockkit.invoke` and `mockkit.as_role`: each function of a chain has its own IAM role. With one
+    policy for all, a function could use a permission that only another one has.
+  - `mockkit.unused_permissions()` lists what a policy allows and no call needed.
+  - A policy may be a Terraform template: `{"file": "role.json", "values": {"orders_arn": "..."}}`.
+  - `mockkit.together(10, fn)` runs callers at the same moment, and `mockkit.meet("dynamodb.GetItem", 2)` holds their calls
+    until all have their answer: [races](docs/races.md).
+  - `"include"` in a mock file: what many tests need lives in one file ([guide](docs/auto.md#include)).
+  - `{"$json": {...}}` as the content of a bucket's object in `resources` and `expect`.
+  - `mockkit.items(table)`, `mockkit.objects(bucket)`, `mockkit.messages(queue)`: what moto holds now, as plain JSON.
+- **Fixed**
+  - Functions that ran at the same moment in threads left their role on for the test's own calls, and
+    `AWS_LAMBDA_FUNCTION_NAME` and `AWS_REGION` set for the tests after it; one could lose these variables while it ran.
+  - With moto, two threads could both win a conditional write to DynamoDB or S3. Now one does, as on AWS.
+- **Changed**
+  - The access-denied message of a function with a role of its own ends its ARN with the function's name, as on AWS.
+
 ### Changed (behaviour that can fail a test that passed before)
 - A call with no stub now fails the test at the end even when the code under test caught the error. A test that
   makes such a call on purpose wraps it in `with kit.expect_no_stub():`.
