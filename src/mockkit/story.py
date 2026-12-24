@@ -52,7 +52,7 @@ from .flow import (
 )
 from .flow import Consumer as Consumer  # also imported from here (cases.py)
 from .flow import LambdaContext as LambdaContext
-from .spec import MockError
+from .spec import MockError, either
 
 if TYPE_CHECKING:
     from .router import Refusal, Router
@@ -226,7 +226,10 @@ class Story:
         if isinstance(stub, dict):
             self.kit.load_doc(stub, name=name)
             return name
-        path = self.base / stub if stub.endswith(".json") else self.base / Path(self.mocks_dir) / f"{stub}.json"
+        if stub.endswith((".json", ".jsonnet")):
+            path = self.base / stub
+        else:
+            path = either(self.base / Path(self.mocks_dir) / f"{stub}.json")
         if not path.exists():
             raise MockError(f"no stub file for {stub!r}: looked for {os.path.relpath(path, self.base)}")
         self.kit.load(path)

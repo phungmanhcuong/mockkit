@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
@@ -14,11 +14,12 @@ from .age import doubts
 from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
 from .http import HttpMock, SigV4Credentials
+from .jsonnet import HOW, is_jsonnet, takes_values
 from .mysql import MysqlMock
 from .races import Meeting, together
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
-from .spec import MockError, Reading, check_operators, load, prepare_doc
+from .spec import MockError, Reading, check_operators, load, peek, prepare_doc
 from .tlsutil import TlsMaterial
 from .weather import Weather
 
@@ -52,6 +53,7 @@ class Kit:
         policy: dict | str | Path | None = None,
         weather: str | list[str] | Weather | None = None,
         seed: int | None = None,
+        values: dict[str, Any] | None = None,
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -98,6 +100,8 @@ class Kit:
         self.memory = self.http.memory = self.aws.memory  # one memory for AWS and HTTP stubs
         self.log = self.aws.log = self.http.log = self.mysql.log = CallLog()  # one numbered list of AWS and HTTP calls
         self.files: list[Path] = []
+        self.to_copy = ""  # --mockkit-fill: the new stubs of a Jsonnet file, which is not written to
+        self._values: dict[Path, dict[str, Any] | None] = {}  # what filled in the arguments of a Jsonnet file
         self.scene = Scene()  # env / resources / expect from the mock files
         self._env, self._apply_env = dict(env or {}), apply_env  # the pytest plugin sets env through monkeypatch
         self._env_before: dict[str, str | None] = {}
@@ -107,8 +111,7 @@ class Kit:
         self._read: set[Path] = set()  # mock files read so far: one that two files include counts once
         self.aws.meetings = self.http.meetings = self.meetings
         self._add_access({"deny": deny, "policy": policy}, "Kit", self.base)
-        for f in files:
-            self.load(f)
+        self.load_files(files, values)
 
     def _add_access(self, doc: dict, name: str, folder: Path) -> None:
         """The rules of `deny` and `policy`; those of every file and of the Kit count together."""
@@ -172,15 +175,38 @@ class Kit:
         self._needs_moto("sqs")
         return self.scene.queue_messages(queue)
 
-    def load(self, file: str | Path) -> dict:
+    def load_files(self, files: Iterable[str | Path], values: dict[str, Any] | None = None) -> None:
+        """Add mock files; `values` go to those that are a function, and one of them must be."""
+        files, given = list(files), {}
+        if values:
+            for f in files:
+                p = self.base / f
+                try:
+                    if not is_jsonnet(p) or (p.exists() and not takes_values(p)):
+                        continue
+                except ValueError:  # a mistake in the file: loading it says which
+                    pass
+                given[f] = values
+            if not given:
+                raise MockError(f"values= {sorted(values)}: no mock file takes them; {HOW}")
+        for f in files:
+            self.load(f, given.get(f))
+
+    def load(self, file: str | Path, values: dict[str, Any] | None = None) -> dict:
+        """Add a mock file. `values` are the arguments of a Jsonnet file that is a function."""
         p = self.base / file
+        if self.record and is_jsonnet(p):
+            raise MockError(
+                f"{p.name}: a recording is JSON; record into a .json file and `import` it in the Jsonnet file"
+            )
         new = (self.fill or self.record) and not self.files and not p.exists()
         if new:  # a new test: its first file is written at the end
             self.files.append(p)
             return {}
         # --mockkit-fill: a stub still holding `$todo` cannot answer yet, so it is left out instead of failing the test.
         # Another test that shares the file (pytest-xdist) may have just added it
-        doc = load(p, Reading(self._read, skip_todo=self.fill))
+        doc = load(p, Reading(self._read, skip_todo=self.fill), values)
+        self._values[p] = values
         self._read.add(p.resolve())
         if self.record and "_recordings" in doc:
             raise MockError(f"{p.name}: a file with `include` cannot be recorded into: record a file of its own first")
@@ -701,10 +727,11 @@ class Kit:
         new_aws = [st for st in new_aws if paste.call_key(st) not in known]
         new_http = [st for st in new_http if paste.call_key(st) not in known]
         if not (new_aws or new_http):  # nothing new; say how many $todo the file still holds
-            import json
-
             p = self.files[0]
-            return 0, (paste.todo_left(json.loads(p.read_text(encoding="utf-8"))) if p.exists() else 0)
+            return 0, self.todo_in(p)
+        if is_jsonnet(self.files[0]):  # never rewritten: its functions and comments would be lost
+            self.to_copy = json.dumps({k: v for k, v in (("aws", new_aws), ("http", new_http)) if v}, indent=2)
+            return 0, self.todo_in(self.files[0])
         return paste.append_stubs(self.files[0], {"aws": new_aws, "http": new_http})
 
     def _url_hint(self) -> list[str]:
@@ -717,17 +744,18 @@ class Kit:
             'point its base URL at mockkit.url, e.g. @pytest.mark.mockkit("mocks/x.json", env={"PAY_URL": "{url}"})'
         ]
 
-    def _other_stubs(self) -> list[dict]:
-        """Every stub in the test's other mock files, as written (unfinished ones too)."""
-        import json
+    def todo_in(self, path: Path) -> int:
+        """How many `$todo` a mock file of this test still holds."""
+        from .paste import todo_left
 
+        return todo_left(peek(path, self._values.get(path)))
+
+    def _other_stubs(self) -> list[dict]:
+        """Every stub in the test's other mock files, as written (unfinished ones too), and those of a Jsonnet file."""
         out: list[dict] = []
-        for p in self.files[1:]:
-            try:
-                doc = json.loads(p.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if isinstance(doc, dict):
+        for n, p in enumerate(self.files):
+            if n > 0 or is_jsonnet(p):
+                doc = peek(p, self._values.get(p))
                 out += [st for section in ("aws", "http") for st in doc.get(section, []) if isinstance(st, dict)]
         return out
 

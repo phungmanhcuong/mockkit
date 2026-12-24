@@ -18,6 +18,11 @@ textract = ["aws-textract-simulator[pdf] @ git+https://github.com/phungmanhcuong
 
 moto = ["moto[dynamodb,events,s3,sns,sqs]>=5"]
 
+jsonnet = [
+    "gojsonnet>=0.22; platform_system != 'Windows'",
+    "jsonnet>=0.22; platform_system == 'Windows'",
+]
+
 simulators = [
     "aws-dynamodb-simulator @ git+https://github.com/phungmanhcuong/aws-dynamodb-simulator@0fe553d",
     "aws-s3-simulator @ git+https://github.com/phungmanhcuong/aws-s3-simulator@dea537a",

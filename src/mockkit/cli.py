@@ -1,5 +1,5 @@
 """mockkit openapi SPEC -o FILE | mockkit check FILE [--spec SPEC] | mockkit fake SCHEMA --count N --cache FILE
-mockkit schema"""
+mockkit schema | mockkit render FILE [--value status=paid]"""
 
 from __future__ import annotations
 
@@ -8,9 +8,10 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from . import openapi
-from .spec import MockError, load
+from .spec import MockError, load, peek, read_file
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -23,6 +24,16 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("check", help="check a mock file: keys, and its HTTP stubs against the contract")
     c.add_argument("file")
     c.add_argument("--spec", help="OpenAPI document (default: the file's `openapi` key)")
+    r = sub.add_parser("render", help="print the JSON a .jsonnet file evaluates to")
+    r.add_argument("file")
+    for p in (c, r):
+        p.add_argument(
+            "--value",
+            action="append",
+            default=[],
+            metavar="NAME=VALUE",
+            help="an argument of a Jsonnet file that is a function: JSON if it can be read as JSON, else text",
+        )
     f = sub.add_parser("fake", help="realistic records from an OpenAI model, cached in a JSON file")
     f.add_argument("schema", help="JSON Schema file, or OpenAPI document with --pointer")
     f.add_argument("--pointer", help="e.g. '#/components/schemas/Item'")
@@ -42,6 +53,11 @@ def main(argv: list[str] | None = None) -> int:
             print((Path(__file__).parent / "schema" / f"{name}.schema.json").read_text(encoding="utf-8"), end="")
         elif a.cmd == "doctor":
             print(_doctor(Path(a.path)))
+        elif a.cmd == "render":
+            try:
+                print(json.dumps(read_file(Path(a.file), _values(a.value)), indent=2, ensure_ascii=False))
+            except (OSError, ValueError) as e:
+                raise MockError(f"{a.file}: {e}") from None
         elif a.cmd == "openapi":
             spec = openapi.load_spec(a.spec)
             out = Path(a.out)
@@ -52,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "check":
             from .aws import AwsMock
 
-            doc: dict = load(a.file)
+            doc: dict = load(a.file, values=_values(a.value))
             notes = AwsMock(doc.get("aws", [])).notes  # botocore model checks (raises MockError -> exit 2)
             stubs = doc.get("http", [])
             if a.spec:
@@ -75,6 +91,19 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _values(given: list[str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for text in given:
+        name, eq, value = text.partition("=")
+        if not name or not eq:
+            raise MockError(f"--value is written name=value, got {text!r}")
+        try:
+            out[name] = json.loads(value)
+        except ValueError:
+            out[name] = value
+    return out
+
+
 def _doctor(root: Path) -> str:
     """One line per mock file that has AWS stubs: its recording date, age, botocore (recorded -> installed) and
     Regions. A file without the `recorded` header was written by hand or by an older mockkit."""
@@ -85,12 +114,9 @@ def _doctor(root: Path) -> str:
     from .age import doubts
 
     rows = []
-    for f in sorted(root.rglob("*.json")):
-        try:
-            doc = json.loads(f.read_text(encoding="utf-8"))
-        except (ValueError, OSError):
-            continue
-        if not isinstance(doc, dict) or not doc.get("aws") or not isinstance(doc["aws"], list):
+    for f in sorted([*root.rglob("*.json"), *root.rglob("*.jsonnet")]):
+        doc = peek(f)
+        if not doc.get("aws") or not isinstance(doc["aws"], list):
             continue
         head = doc.get("recorded")
         if not isinstance(head, dict) or "date" not in head:

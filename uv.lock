@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -449,7 +449,7 @@ version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pycparser", version = "3.11", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' and implementation_name != 'PyPy'" },
-    { name = "pycparser", version = "3.12", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' and implementation_name != 'PyPy'" },
+    { name = "pycparser", version = "3.12", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.11' and python_full_version < '3.15' and implementation_name != 'PyPy') or (python_full_version >= '3.11' and implementation_name != 'PyPy' and platform_python_implementation != 'PyPy')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -859,7 +859,7 @@ wheels = [
 
 [package.optional-dependencies]
 toml = [
-    { name = "tomli" },
+    { name = "tomli", marker = "python_full_version < '3.11'" },
 ]
 
 [[package]]
@@ -1093,7 +1093,7 @@ name = "exceptiongroup"
 version = "1.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "typing-extensions" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/85/ac/f882fe3234606340c8729372da0fb98c634b97a560c9d375d9afea21496b/exceptiongroup-1.3.2.tar.gz", hash = "sha256:ca82e69f0cb535fbde934885744b67669a3efddd50fe7bc00d3398839fcaddec", size = 34687, upload-time = "2026-11-19T22:10:16.815Z" }
 wheels = [
@@ -1237,6 +1237,32 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/89/76/c615883b7b521ead2944bb3480398cbb07e12b7b4e4d073d3752eb721558/frozenlist-1.8.0-cp314-cp314t-win_amd64.whl", hash = "sha256:06be8f67f39c8b1dc671f5d83aaefd3358ae5cdcf8314552c57e7ed3e6475bdd", size = 49451, upload-time = "2025-10-06T05:37:53.425Z" },
     { url = "https://files.pythonhosted.org/packages/e0/a3/5982da14e113d07b325230f95060e2169f5311b1017ea8af2a29b374c289/frozenlist-1.8.0-cp314-cp314t-win_arm64.whl", hash = "sha256:102e6314ca4da683dca92e3b1355490fed5f313b768500084fbe6371fddfdb79", size = 42507, upload-time = "2025-10-06T05:37:54.513Z" },
     { url = "https://files.pythonhosted.org/packages/9a/9a/e35b4a917281c0b8419d4207f4334c8e8c5dbf4f3f5f9ada73958d937dcc/frozenlist-1.8.0-py3-none-any.whl", hash = "sha256:0c18a16eab41e82c295618a77502e17b195883241c563b00f0aa5106fc4eaa0d", size = 13409, upload-time = "2025-10-06T05:38:16.721Z" },
+]
+
+[[package]]
+name = "gojsonnet"
+version = "0.22.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f6/b4/446bd29ddde73dc1009a836dc9f3644b6722173f3d091bb31238962cbebe/gojsonnet-0.22.0.tar.gz", hash = "sha256:b00f09e019d403fc5fb0e691e043115dd84548e055c018638e22b6b7e9829d09", size = 581887, upload-time = "2026-03-24T16:10:24.206Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/db/9e/d3a7686fe87dfc747dcba74a51774f4536f26b86dd8ae3d0263d29fc8d0f/gojsonnet-0.22.0-cp310-cp310-macosx_11_0_arm64.whl", hash = "sha256:7fc336b2bc01bbd559dc748f1340219d74d4e04b2ff258ec2d63c4f7d547220f", size = 2125502, upload-time = "2026-03-24T16:09:48.687Z" },
+    { url = "https://files.pythonhosted.org/packages/d1/b5/7f33053dac8c44cd4ef2623daea4381560145a11015beca80e98168815b3/gojsonnet-0.22.0-cp310-cp310-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:482b350e46bb8f0d6fd90bc619e1dffdd714523c15101852dcf55fc2ff3526dc", size = 3603995, upload-time = "2026-03-24T16:09:50.74Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/7a/536cf55690286e445e798a630afbb23750bd9a6854706b63e5478ef424d4/gojsonnet-0.22.0-cp310-cp310-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:c996d79ad9e7f33dbe578816f2c68d067367761f36f6c3a1bf4837d67b8998d9", size = 3834485, upload-time = "2026-03-24T16:09:52.125Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/54/bdb8bb62fd498b47e8a878390015e404b05acdab4d08e5964c4e5ac2e08e/gojsonnet-0.22.0-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:218bae282db04eab455c1ee3bca458cea197c1f9959f8c663e855161bfb60864", size = 2125497, upload-time = "2026-03-24T16:09:53.629Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/0e/0ce4eb03115c5ea44142024174b4dd69ff04051d16de3a30a13156dfcfa1/gojsonnet-0.22.0-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:9cb3bf694564b41210d99b7d0aac77ad63d1c8bae52318a91a5785c335e0aafd", size = 3604950, upload-time = "2026-03-24T16:09:55.196Z" },
+    { url = "https://files.pythonhosted.org/packages/67/63/6167f24c7c6dd1d5218bfa4e177bcdf94d33d6203986397070228ac63b1b/gojsonnet-0.22.0-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7288a71126caed7e145027410becf39bddc23882b15638676109de12f99ea27c", size = 3835438, upload-time = "2026-03-24T16:09:56.971Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/90/b2bff4a86c9d3926bf4e4f76d1e19a0305abb411d78e11db11c1166e9028/gojsonnet-0.22.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:342810a282f5f501a45588d0d468ac13327d3d0a33de5182506d1a79b48b4f7e", size = 2125470, upload-time = "2026-03-24T16:09:58.618Z" },
+    { url = "https://files.pythonhosted.org/packages/97/e8/e092f107e9510bcd45e805a544c1a13a2f1d6ce28c882a06de1f0d7ba4c6/gojsonnet-0.22.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ac7cae7ba9fcaf3c4c2c2377204a6fea8c4bcb6d2e4b2a42b71e6f83bdcf9855", size = 3604954, upload-time = "2026-03-24T16:10:00.437Z" },
+    { url = "https://files.pythonhosted.org/packages/24/ce/1c6f5e50efbc272549e792a7c77554c23b3c6c48017aa51615ef7a6b9124/gojsonnet-0.22.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:7645cb88583dd2372f6fd6a99be073333c9c66acd18ce7c686ab836d081c613b", size = 3835228, upload-time = "2026-03-24T16:10:02.349Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/49/01b506c2d80785454af7c270d64acc2d4896c302a897f1d6ae1d595ed0f3/gojsonnet-0.22.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:64cf34e33e64879d4a2ef33dba70558f489433af96f0e6a218e875c285e04c29", size = 2125478, upload-time = "2026-03-24T16:10:04.444Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/f4/c19cf7fcad9bbdfc24eae883ff907aaeea123dce8326961f8e61a68f303c/gojsonnet-0.22.0-cp313-cp313-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:21237943720bae64672ec9eb3631704ec90380b95fdcdb37e352db3ce4b5b4d6", size = 3604981, upload-time = "2026-03-24T16:10:06.264Z" },
+    { url = "https://files.pythonhosted.org/packages/dd/bb/3525b7aec0ab083e38267e822402ab34c6476ea6a382fb513c2a6a2d47a8/gojsonnet-0.22.0-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:f8612fc9c7a4e81e33899d5dfb49d747f8660051ddd6bd8b9e22679bae67f902", size = 3835280, upload-time = "2026-03-24T16:10:07.779Z" },
+    { url = "https://files.pythonhosted.org/packages/ac/7a/1f90e2f766582a854e66844ee4b616879d17a956558119afed909613941e/gojsonnet-0.22.0-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:5827b5565d56e2625f682c9f54883dbe90d5af4259b37b51cd86d140af10969d", size = 2125492, upload-time = "2026-03-24T16:10:09.556Z" },
+    { url = "https://files.pythonhosted.org/packages/2f/cc/784276590f0fce1461f884ecd92c7d5b01b79aaa76ecfd3a873a7fd62d7b/gojsonnet-0.22.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e451036a77ce52a2e8f47eae49b92aff513827a2f1eaa8b059087f5008f4e8df", size = 3604981, upload-time = "2026-03-24T16:10:10.906Z" },
+    { url = "https://files.pythonhosted.org/packages/cd/66/7f3ae8bf03a0141f5ecd182195611c52b5531399b0e055310cc5149c5b87/gojsonnet-0.22.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:1121b51a6cda3a01f05d476f32e6a9930a5b39f0f2500017eccbcafe0254d108", size = 3835441, upload-time = "2026-03-24T16:10:12.628Z" },
+    { url = "https://files.pythonhosted.org/packages/8a/51/2e987187f6cc45e4d2e5a7db0789fbf9536d4f0ec2c0e8abde9dbcbc39ce/gojsonnet-0.22.0-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:9c8d7a4eef1402fe645af08805b6db7ec901fc47dd19f65fa014631ce92a76e2", size = 2125737, upload-time = "2026-03-24T16:10:14.439Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/d9/68572d01b1ec0c6b68fbdc178067a1b1276f6622a2c42440a313d6931d42/gojsonnet-0.22.0-cp314-cp314t-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:1927325ae90e13cd58e7494c3e70d13fa46d46108bdec144b5b8a53a66a81449", size = 3606826, upload-time = "2026-03-24T16:10:16.294Z" },
+    { url = "https://files.pythonhosted.org/packages/88/02/f8e234d38a3dd67ac036534fd0a60c8e9e1dfcd9521b5b010d660bb7b291/gojsonnet-0.22.0-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8a015c7b515d599208de035b236c8b8c1f6cdada5ff24d864094b2121e53af81", size = 3838296, upload-time = "2026-03-24T16:10:17.843Z" },
 ]
 
 [[package]]
@@ -1457,6 +1483,16 @@ wheels = [
 ]
 
 [[package]]
+name = "jsonnet"
+version = "0.22.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/bd/90/b35ecd8d60c910874a645d153d4084e07950bc746b4e77dbbe54e199d1cf/jsonnet-0.22.0.tar.gz", hash = "sha256:eae5d9bf23c778baad39390f88c13c03b2090dfb5dfa148d6e217df8c1448258", size = 529697, upload-time = "2026-03-24T14:51:45.956Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/c6/91/29d5e9394766e123b42cd23d351b2945117706534a89060241238888d1b6/jsonnet-0.22.0-cp314-cp314t-win_amd64.whl", hash = "sha256:76086435dcfd973252cb3d56b22848009061a44413fa197e15b39decf5400b65", size = 315116, upload-time = "2026-03-24T14:51:37.587Z" },
+    { url = "https://files.pythonhosted.org/packages/90/b1/91bd98399359b255b906cfce28d898d96d52348e37502859ccb469c083fa/jsonnet-0.22.0-cp38-abi3-win_amd64.whl", hash = "sha256:46df8787b30b001b39d9d551b3d85892d99a699cf3311a63f7bcef080d8a18ff", size = 305494, upload-time = "2026-03-24T14:51:44.272Z" },
+]
+
+[[package]]
 name = "jsonpath-ng"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1546,7 +1582,7 @@ name = "librt"
 version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "mypy-extensions" },
+    { name = "mypy-extensions", marker = "python_full_version < '3.15' or platform_python_implementation != 'PyPy'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ed/82/9b31a8cd0fe33fde43132f43d2dab766976afc0d3d0763ea6082c4385b22/librt-0.17.0.tar.gz", hash = "sha256:fd18d1f708f78577556a7d76505048b9e3ad6ff61b8d9c91616a5a3f1e6c770b", size = 240190, upload-time = "2026-11-19T14:10:49.327Z" }
 wheels = [
@@ -1979,6 +2015,10 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+jsonnet = [
+    { name = "gojsonnet", marker = "sys_platform != 'win32'" },
+    { name = "jsonnet", marker = "sys_platform == 'win32'" },
+]
 moto = [
     { name = "moto", extra = ["dynamodb", "events", "s3"] },
 ]
@@ -2018,13 +2058,15 @@ requires-dist = [
     { name = "aws-sqs-simulator", marker = "extra == 'simulators'", git = "https://github.com/phungmanhcuong/aws-sqs-simulator?rev=39fb710" },
     { name = "aws-textract-simulator", extras = ["pdf"], marker = "extra == 'textract'", git = "https://github.com/phungmanhcuong/aws-textract-simulator?rev=4c6dda2" },
     { name = "boto3", specifier = ">=1.34" },
+    { name = "gojsonnet", marker = "sys_platform != 'win32' and extra == 'jsonnet'", specifier = ">=0.22" },
+    { name = "jsonnet", marker = "sys_platform == 'win32' and extra == 'jsonnet'", specifier = ">=0.22" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.18" },
     { name = "moto", extras = ["dynamodb", "events", "s3", "sns", "sqs"], marker = "extra == 'moto'", specifier = ">=5" },
     { name = "pytest-httpserver", specifier = ">=1.2.0" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "trustme", specifier = ">=1.1" },
 ]
-provides-extras = ["textract", "moto", "simulators"]
+provides-extras = ["textract", "moto", "jsonnet", "simulators"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -2083,7 +2125,7 @@ resolution-markers = [
     "python_full_version < '3.11'",
 ]
 dependencies = [
-    { name = "typing-extensions" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/f9/79/84ddb5ba16c4eb2c69c71db76ae3c579fe546e511f7170c7e27eedbab7c1/multidict-7.1.0.tar.gz", hash = "sha256:61a4e5d81b8d4e4ad61964b230129e7a2b914793d96289029078fc9009f074ec", size = 362341, upload-time = "2026-10-09T20:31:38.279Z" }
 wheels = [
@@ -2594,9 +2636,9 @@ resolution-markers = [
     "python_full_version < '3.11'",
 ]
 dependencies = [
-    { name = "pdfminer-six" },
-    { name = "pillow", version = "12.3.0", source = { registry = "https://pypi.org/simple" } },
-    { name = "pypdfium2" },
+    { name = "pdfminer-six", marker = "python_full_version < '3.11'" },
+    { name = "pillow", version = "12.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "pypdfium2", marker = "python_full_version < '3.11'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/05/56/6f450312ba05a27d7713b73857c1a25100dbda04fbc1331b13fb227a607d/pdfplumber-0.11.10.tar.gz", hash = "sha256:b95b2d28c66efb0a794a83b88c6c6aea5987532a445d20a1cbcfa657022e6e57", size = 102892, upload-time = "2026-06-15T03:31:31.035Z" }
 wheels = [
@@ -2613,9 +2655,9 @@ resolution-markers = [
     "python_full_version >= '3.11' and python_full_version < '3.15'",
 ]
 dependencies = [
-    { name = "pdfminer-six" },
-    { name = "pillow", version = "13.0.0", source = { registry = "https://pypi.org/simple" } },
-    { name = "pypdfium2" },
+    { name = "pdfminer-six", marker = "python_full_version >= '3.11'" },
+    { name = "pillow", version = "13.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "pypdfium2", marker = "python_full_version >= '3.11'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/96/22/6673c563900b0c69d48d4e7f57db296900375b3c2de776e7527a8fae3735/pdfplumber-0.11.11.tar.gz", hash = "sha256:e38eb7d3a4c822f93067cf6694dcec655f032619f4bd41ebd34f882fc22fbb87", size = 104005, upload-time = "2026-11-21T02:22:00.645Z" }
 wheels = [
@@ -3106,7 +3148,7 @@ resolution-markers = [
     "python_full_version < '3.11'",
 ]
 dependencies = [
-    { name = "werkzeug" },
+    { name = "werkzeug", marker = "python_full_version < '3.11'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/37/ff/81c955e8fbb0323e817d178dd653de90c81896e819a5df65c1e1c327155a/pytest_httpserver-1.2.0.tar.gz", hash = "sha256:d07744ce2efaafa0575ed3081d416b999c773b09e84aa95065138bedc3e12352", size = 71860, upload-time = "2026-10-05T19:00:25.597Z" }
 wheels = [
@@ -3123,7 +3165,7 @@ resolution-markers = [
     "python_full_version >= '3.11' and python_full_version < '3.15'",
 ]
 dependencies = [
-    { name = "werkzeug" },
+    { name = "werkzeug", marker = "python_full_version >= '3.11'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/4a/08/2c52d0cb7ba7eadca1d529a6d32d034c256b1f1fdacab0f4428f5a3695ec/pytest_httpserver-1.2.1.tar.gz", hash = "sha256:fbad14449e1acfacf24a4d6e2de3211a8654597f03e296af4a833b51836467bc", size = 77385, upload-time = "2026-11-10T22:36:38.261Z" }
 wheels = [
@@ -3671,8 +3713,8 @@ resolution-markers = [
     "python_full_version < '3.11'",
 ]
 dependencies = [
-    { name = "greenlet", marker = "platform_machine == 'AMD64' or platform_machine == 'WIN32' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'ppc64le' or platform_machine == 'win32' or platform_machine == 'x86_64'" },
-    { name = "typing-extensions" },
+    { name = "greenlet", marker = "(python_full_version < '3.11' and platform_machine == 'AMD64') or (python_full_version < '3.11' and platform_machine == 'WIN32') or (python_full_version < '3.11' and platform_machine == 'aarch64') or (python_full_version < '3.11' and platform_machine == 'amd64') or (python_full_version < '3.11' and platform_machine == 'ppc64le') or (python_full_version < '3.11' and platform_machine == 'win32') or (python_full_version < '3.11' and platform_machine == 'x86_64')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.11'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d0/2e/03aca3be055ef5c6db0eb744afb3f232bab5fda3f831b19d8158d550b047/sqlalchemy-2.0.59.tar.gz", hash = "sha256:9dd42e979a9ca2a71cf827b9bda61a8322ab4e3be28ec68a6166a9c839064784", size = 10047770, upload-time = "2026-12-04T21:37:32.336Z" }
 wheels = [
@@ -3731,7 +3773,7 @@ resolution-markers = [
     "python_full_version >= '3.11' and python_full_version < '3.15'",
 ]
 dependencies = [
-    { name = "typing-extensions" },
+    { name = "typing-extensions", marker = "python_full_version >= '3.11'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a2/bb/5779a9a9a8557567a51728bcc402c14adbc5fff9d5fdfef4e47224a1d214/sqlalchemy-2.1.10.tar.gz", hash = "sha256:fea5643722303be9cd9a9bb18924fb451046522d3a83d9b1dea118411575b182", size = 10685308, upload-time = "2026-12-04T21:41:31.408Z" }
 wheels = [

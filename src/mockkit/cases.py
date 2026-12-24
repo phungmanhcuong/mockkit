@@ -32,6 +32,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
+from .jsonnet import is_jsonnet
 from .memory import jsonable
 from .spec import MockError, check_operators, matches, pairing, read_file
 
@@ -85,7 +86,8 @@ def _read(path: Path, what: str) -> Any:
     except OSError as e:
         raise MockError(f"{what}: {e}") from None
     except ValueError as e:
-        raise MockError(f"{what}: {path} is not valid JSON ({e})") from None
+        why = f"{path}: {e}" if is_jsonnet(path) else f"{path} is not valid JSON ({e})"
+        raise MockError(f"{what}: {why}") from None
 
 
 def _unknown(given: dict, allowed: set[str], where: str) -> None:

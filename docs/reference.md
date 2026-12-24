@@ -2,6 +2,7 @@
 
 A mock file is one JSON object. Every key below is checked when the file loads; an unknown key fails with the list of
 allowed ones, and a key given twice in one object fails with its place (JSON readers keep only the last one).
+The file can also be written in [Jsonnet](jsonnet.md).
 
 ## Top level
 
@@ -175,6 +176,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
 | ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches, `simulators=["dynamodb"]` a [service simulator](simulators.md) |
+| `values={"status": "paid"}` on the marker (also `Kit`, `kit.load`) | The arguments of a [Jsonnet](jsonnet.md) mock file that is a function |
 | ini `mockkit_simulators` | Services a [simulator](simulators.md) answers in every test, when no stub matches: `dynamodb`, `sqs`, `sns`, `s3`. A marker's `simulators=[...]` wins |
 | `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)`, and between them `.subscription(...)`, `.rule(...)`, `.notification(...)` ([routing](flows.md#routing-subscriptions-rules-and-notifications)) |
 | ini `mockkit_complete_answers` | `true`: every AWS stub must hold the members the botocore model calls required (default `false`: a stub needs only the fields your code reads). `"partial": true` lets one stub out |
@@ -197,7 +199,7 @@ fails with the first difference for each candidate stub.
 |---|---|
 | `AwsMock(entries, record=False, limits=None)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
-| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=None, complete_answers=False, strict_age=False, deny=None, policy=None, weather=None, seed=None)` | Both, from files; `verify()` with no arguments runs the teardown checks |
+| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=None, complete_answers=False, strict_age=False, deny=None, policy=None, weather=None, seed=None, values=None)` | Both, from files; `verify()` with no arguments runs the teardown checks |
 | `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order. An SDK's own retries are calls too: `.attempt` is 1, 2, 3, …, and `.waited` the seconds the SDK would have slept so far. "Gave up after 3 attempts, about 3 seconds": `kit.calls[-1].attempt == 3 and kit.calls[-1].waited <= 3` |
 | `kit.clock` | The clock of the test: `.now()`, `.advance(minutes=15)`, `.set(datetime)`, `with .frozen(using=None):` for the code under test ([time](flows.md#time)) |
 | `kit.weather` | `.applied`: what the [weather](weather.md) did to this test; `.seed`; `.report()` as in a failed test |
@@ -267,6 +269,7 @@ holds `$todo` does not load. A failed test shows the stub for an HTTP call nothi
 | `mockkit openapi SPEC -o FILE [--seed N]` | One HTTP stub per operation: the spec's example, else seeded values |
 | `mockkit fake SCHEMA [--pointer P] --count N --cache FILE [--hint H] [--model M] [--refresh]` | Records from OpenAI, cached ([fake data](fake-data.md)) |
 | `mockkit doctor [PATH]` | The recordings under PATH by age, and which to record again |
+| `mockkit render FILE [--value NAME=VALUE]` | Print the JSON a [Jsonnet](jsonnet.md) file becomes; `check` takes `--value` too |
 | `mockkit schema` | Print the JSON Schema of mock files |
 
 ## Editor help
