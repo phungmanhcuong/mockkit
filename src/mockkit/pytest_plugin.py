@@ -12,8 +12,9 @@ from typing import Any
 import pytest
 
 from . import Kit, MockError
+from .jsonnet import imports, is_jsonnet
 from .limits import mode
-from .spec import env_flag
+from .spec import either, env_flag, peek
 from .story import Story
 from .weather import Weather, effects
 
@@ -332,6 +333,7 @@ OPTIONS = (  # of the marker
     "weather",
     "seed",
     "simulators",
+    "values",
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
@@ -355,13 +357,14 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     """Files from the closest marker first (function, class, module), so a test's own stubs win.
     `env=` goes through pytest's own monkeypatch: it is undone after this fixture (so after the end-of-test wait), and
     in the right order with what the test itself set through monkeypatch."""
-    files: list[str] = []
+    files: list[tuple[list[str], Any]] = []  # of each marker, with its values
     strict = None
     for m in _markers(request.node):
         unknown = sorted(set(m.kwargs) - set(OPTIONS))
         if unknown:  # a typo such as evn= would otherwise be ignored without a word
             raise MockError(f"@pytest.mark.mockkit: unknown option {unknown[0]}=; the options are {', '.join(OPTIONS)}")
-        files += m.args
+        if m.args:
+            files.append((list(m.args), _values(m)))
         if strict is None and "strict" in m.kwargs:
             strict = bool(m.kwargs["strict"])
     moto = next((m.kwargs["moto"] for m in _markers(request.node) if "moto" in m.kwargs), ())
@@ -383,7 +386,12 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     own = own_file(request.node)
     writes = request.config.getoption("mockkit_fill") or request.config.getoption("mockkit_record")
     if not files and own is not None and (own.exists() or writes):
-        files = [str(own)]  # no file named: the test's own file, <mocks dir>/<test file>/<test>.json
+        given = next((_values(m) for m in _markers(request.node) if "values" in m.kwargs), None)
+        files = [([str(own)], given)]  # no file named: the test's own file, <mocks dir>/<test file>/<test>.json
+    elif not files and any("values" in m.kwargs for m in _markers(request.node)):
+        raise MockError(
+            "@pytest.mark.mockkit: values= needs a mock file, named in the marker or found by the test's name"
+        )
     record = request.config.getoption("mockkit_record")
     if record and env_flag("CI") and not env_flag("MOCKKIT_ALLOW_RECORD"):
         pytest.fail("--mockkit-record calls real AWS; it is refused when CI is set (MOCKKIT_ALLOW_RECORD=1 overrides)")
@@ -396,7 +404,6 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     )
     env = _env(request)  # checked before the mocks start, so a mistake cannot leave them on
     kit = Kit(
-        *files,
         base=Path(request.node.path).parent,
         record=record,
         strict=strict is not False,
@@ -413,6 +420,8 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         weather=weather,
         **server,
     )
+    for names, given in files:
+        kit.load_files(names, given)
     kit.where = request.node.nodeid
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)
@@ -454,15 +463,23 @@ def _limits(config: pytest.Config) -> bool | str:
 
 
 def own_file(node: Any) -> Path | None:
-    """The mock file a test gets when its marker names none: `<mocks dir>/<test file>/<test>.json` next to the test
-    file, `<Class>__<test>.json` for a method. All parameter sets of a parametrized test share the one file."""
+    """The mock file a test gets when its marker names none: `<mocks dir>/<test file>/<test>.json` (or `.jsonnet`) next
+    to the test file, `<Class>__<test>.json` for a method. All parameter sets of a parametrized test share it."""
     path = getattr(node, "path", None)
     if path is None or not isinstance(node, pytest.Function):
         return None
     parts = [n.name for n in node.listchain() if isinstance(n, pytest.Class)]  # not from the node id: a
     parts.append(getattr(node, "originalname", None) or node.name.split("[")[0])  # parameter id may hold "::"
     folder = Path(path).parent / str(node.config.getini("mockkit_mocks_dir")) / Path(path).stem
-    return folder / ("__".join(parts) + ".json")
+    return either(folder / ("__".join(parts) + ".json"))
+
+
+def _values(marker: Any) -> dict[str, Any] | None:
+    """`values={...}` of a marker: the arguments of its Jsonnet files."""
+    given = marker.kwargs.get("values")
+    if given is not None and not (isinstance(given, dict) and all(isinstance(k, str) for k in given)):
+        raise MockError(f'values= takes a dict of names to JSON values, e.g. {{"status": "paid"}}; got {given!r}')
+    return given
 
 
 _CHECKED = pytest.StashKey[set]()
@@ -508,22 +525,17 @@ def _uses_own_file(item: Any) -> bool:
     return _mocks_on(item) and not any(m.args for m in _markers(item))
 
 
-def _content_files(mock_file: Path, seen: frozenset[Path] = frozenset()) -> set[Path]:
-    """Files a mock file uses: those it includes, and bucket content ({"file": "payload.json"})."""
-    import json
-
-    try:
-        doc = json.loads(mock_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return set()
-    out = set()
-    names = doc.get("include", []) if isinstance(doc, dict) else []
+def _content_files(mock_file: Path, seen: frozenset[Path] = frozenset(), values: Any = None) -> set[Path]:
+    """Files a mock file uses: those it includes or imports, and bucket content ({"file": "payload.json"})."""
+    out = set(imports(mock_file)) if is_jsonnet(mock_file) else set()
+    doc = peek(mock_file, values)
+    names = doc.get("include", [])
     for name in [names] if isinstance(names, str) else names if isinstance(names, list) else []:
         under = (mock_file.parent / str(name)).resolve()
         if under not in seen:
             out |= {under, *_content_files(under, seen | {under})}
     for section in ("resources", "expect"):
-        part = doc.get(section) if isinstance(doc, dict) else None
+        part = doc.get(section)
         buckets = part.get("buckets") if isinstance(part, dict) else None
         for objects in buckets.values() if isinstance(buckets, dict) else ():
             for body in objects.values() if isinstance(objects, dict) else ():
@@ -548,7 +560,8 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
     if picked or not folder.is_dir():
         done.add(folder)
         return
-    used, names = set(), []
+    used: dict[Path, list[Any]] = {}  # file -> the values its tests give it
+    names = []
     off: dict[str, bool] = {}  # file name -> its test is marked no_mockkit
     for item in request.session.items:
         if getattr(item, "path", None) != request.node.path:
@@ -556,21 +569,28 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
         own = own_file(item)
         if own is not None and _uses_own_file(item):
             names.append(own.name)
-            used.add(own.resolve())
+            given = next((_values(m) for m in _markers(item) if "values" in m.kwargs), None)
+            used.setdefault(own.resolve(), []).append(given)
         elif own is not None and not _mocks_on(item):
             off[own.name] = item.get_closest_marker("no_mockkit") is not None
         for m in _markers(item):
-            used |= {(path.parent / str(f)).resolve() for f in m.args if isinstance(f, (str, Path))}
-    for f in list(used):
-        if f.parent == folder.resolve() and f.exists():
+            for f in m.args:
+                if isinstance(f, (str, Path)):
+                    used.setdefault((path.parent / str(f)).resolve(), []).append(_values(m))
+    reached = set(used)
+    for f, all_values in used.items():
+        if f.parent == folder.resolve() and f.exists() and not is_jsonnet(f):
             import json
 
             try:
                 json.loads(f.read_text(encoding="utf-8"))
             except (OSError, ValueError) as e:  # said here: the test that owns the file may be skipped
                 raise MockError(f"mock file {f}: {e}") from None
-        used |= _content_files(f)
-    orphans = sorted(f.name for f in folder.glob("*.json") if f.resolve() not in used)
+        for given in all_values if is_jsonnet(f) else [None]:  # other values may include other files
+            reached |= _content_files(f, values=given)
+    orphans = sorted(
+        f.name for kind in ("*.json", "*.jsonnet") for f in folder.glob(kind) if f.resolve() not in reached
+    )
     if not orphans:
         done.add(folder)  # only a clean folder is remembered: the error is raised for every test of the file,
     if orphans:  # so an xfail mark or a rerun of the first test cannot hide it
@@ -631,27 +651,19 @@ def _fill(request: pytest.FixtureRequest, kit: Kit) -> None:
             request.node.user_properties.append((_FILL, note))
         return
     added, left = kit.write_suggestions()
+    if kit.to_copy:
+        name = kit.files[0].name
+        note = f"{request.node.nodeid}: mockkit does not write into Jsonnet. Copy into {name}:\n{kit.to_copy}"
+        request.node.user_properties.append((_FILL, note))
     for n, path in enumerate(kit.files):
         try:  # from the project root, so mocks/x.json in two folders are two lines; ".." resolved
             name = Path(os.path.normpath(path)).relative_to(request.config.rootpath).as_posix()
         except ValueError:
             name = Path(os.path.normpath(path)).as_posix()
         if n > 0:  # other files are only read; their $todo stubs were left out of this test
-            added, left = 0, _todo_in(path)
+            added, left = 0, kit.todo_in(path)
         if added or left:
             request.node.user_properties.append((_FILL, f"{name}\t{added}\t{left}"))
-
-
-def _todo_in(path: Path) -> int:
-    import json
-
-    from .paste import todo_left
-
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    return todo_left(doc) if isinstance(doc, dict) else 0
 
 
 _FILL = "mockkit-fill"
@@ -725,11 +737,11 @@ def story(request: pytest.FixtureRequest, mockkit: Kit) -> Iterator[Story]:
         st.attribute_late_problems()  # before the mockkit fixture's teardown checks report them
 
 
-# -- tests written in JSON: `*.cases.json` (see cases.py) -------------------------------------------------------------
+# -- tests written in JSON: `*.cases.json`, `*.cases.jsonnet` (see cases.py) ------------------------------------------
 
 
 def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> pytest.Collector | None:
-    if file_path.name.endswith(".cases.json"):
+    if file_path.name.endswith((".cases.json", ".cases.jsonnet")):
         return CasesFile.from_parent(parent, path=file_path)
     return None
 

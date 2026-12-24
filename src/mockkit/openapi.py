@@ -14,12 +14,18 @@ from typing import Any
 import jsonschema
 
 from .http import path_regex
-from .spec import MockError
+from .jsonnet import is_jsonnet
+from .spec import MockError, read_file
 
 METHODS = ("get", "put", "post", "delete", "patch", "head", "options")
 
 
 def load_spec(path: str | Path) -> dict:
+    if is_jsonnet(path):
+        try:
+            return read_file(Path(path))
+        except ValueError as e:
+            raise MockError(f"{path}: {e}") from None
     text = Path(path).read_text(encoding="utf-8")
     if str(path).endswith((".yaml", ".yml")):
         import yaml

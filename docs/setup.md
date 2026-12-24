@@ -221,6 +221,11 @@ needs a real answer before it can make the next call. What goes away is the copy
 From 0.7 the test needs no file name, and with `mockkit_auto = true` no marker. The mock file can also hold the
 environment variables, so `env=` moves out of the test. See [the start and the end of a test](auto.md).
 
+## Many similar answers
+
+When the same stub is needed twenty times with one word changed, write the file in [Jsonnet](jsonnet.md): JSON with
+variables, functions and loops.
+
 ## What we left out, and why
 
 | Idea | Why not |

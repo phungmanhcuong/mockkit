@@ -30,7 +30,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from botocore.exceptions import BotoCoreError
 
-from .spec import MockError, read_text, unused
+from .jsonnet import is_jsonnet
+from .spec import MockError, read_file, read_text, unused
 
 ACCOUNT = "123456789012"
 DOCS = "docs/permissions.md"
@@ -475,7 +476,13 @@ PLACEHOLDER = re.compile(r"\$\{(\w+)\}")  # Terraform's templatefile(); `${aws:u
 
 
 def _policy_file(path: Path, values: dict, name: str) -> Any:
-    """The policy in a file. `values` fills in the `${name}` of a Terraform template, as templatefile() does."""
+    """The policy in a file. `values` fills in the `${name}` of a Terraform template, as templatefile() does, or the
+    arguments of a Jsonnet file."""
+    if is_jsonnet(path) and isinstance(values, dict):
+        try:
+            return read_file(path, values)
+        except (OSError, ValueError) as e:
+            raise MockError(f"{name}: policy: {path.name}: {e}") from None
     if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
         raise MockError(f"{name}: policy: `values` maps the names in the file to text, got {values!r}")
     try:

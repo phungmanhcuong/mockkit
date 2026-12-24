@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Mock files in Jsonnet
+- **Added**
+  - A `.jsonnet` file works wherever mockkit reads JSON that you write: mock files, `include`, `response_file`, cases
+    (`*.cases.jsonnet`), IAM policies, OpenAPI documents. Extra `mockkit[jsonnet]`, [guide](docs/jsonnet.md).
+  - `values={"status": "paid"}` on the marker, `Kit` and `kit.load` fills the arguments of such a file.
+  - `mockkit render FILE` prints the JSON it becomes.
+
 ### From testing a real service (five functions in a chain)
 - **Added**
   - `policy=` on `story.on`, `mockkit.invoke` and `mockkit.as_role`: each function of a chain has its own IAM role. With one

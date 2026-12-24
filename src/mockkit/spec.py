@@ -10,6 +10,8 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from . import jsonnet
+
 
 class MockError(AssertionError):
     """A stub is wrong, missing or unused. Subclasses AssertionError so pytest shows it as a test failure."""
@@ -102,12 +104,25 @@ def merge_patch(target: Any, patch: Any) -> Any:
     return out
 
 
-def read_file(path: Path) -> Any:
-    """The JSON in a file somebody wrote."""
+def read_file(path: Path, values: dict[str, Any] | None = None) -> Any:
+    """The JSON in a file somebody wrote, or the JSON its Jsonnet makes (with `values` for its arguments)."""
+    if jsonnet.is_jsonnet(path):
+        return read_text(jsonnet.to_json(path, values), jsonnet.whole)
+    if values:
+        raise ValueError(f"{path.name} takes no values {sorted(values)}: {jsonnet.HOW}")
     return read_text(path.read_text(encoding="utf-8"))
 
 
-def read_text(text: str) -> Any:
+def peek(path: Path, values: dict[str, Any] | None = None) -> dict:
+    """A mock file before any check, to look something up in it: {} when it cannot be read or is no object."""
+    try:
+        doc = read_file(path, values) if jsonnet.is_jsonnet(path) else json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def read_text(text: str, parse_int: Callable[[str], int] | None = None) -> Any:
     """The JSON somebody wrote. A key given twice in one object is a ValueError that says where: Python keeps
     the last one, so a whole `cases` list or a `times` would vanish without a word."""
     twice: list[tuple[dict, str]] = []
@@ -119,7 +134,7 @@ def read_text(text: str) -> Any:
             twice.append((out, next(k for i, k in enumerate(names) if k in names[:i])))
         return out
 
-    doc = json.loads(text, object_pairs_hook=pairs)
+    doc = json.loads(text, object_pairs_hook=pairs, parse_int=parse_int)
     for where, obj in _objects(doc) if twice else ():
         for bad, key in twice:
             if obj is bad:
@@ -136,6 +151,16 @@ def _objects(v: Any, where: str = "") -> Iterator[tuple[str, dict]]:
     elif isinstance(v, list):
         for i, x in enumerate(v):
             yield from _objects(x, f"{where}[{i}]")
+
+
+def either(path: Path) -> Path:
+    """A mock file found by its name, `x.json`: that file, or the `x.jsonnet` next to it."""
+    other = path.with_suffix(".jsonnet")
+    if not other.exists():
+        return path
+    if path.exists():
+        raise MockError(f"{path.parent}: {path.name} and {other.name} have the same name; keep one")
+    return other
 
 
 class Reading(NamedTuple):
@@ -216,11 +241,11 @@ def _absolute(doc: dict, folder: Path) -> None:
                     body["file"] = str((folder / body["file"]).resolve())
 
 
-def load(path: str | Path, how: Reading | None = None) -> dict:
+def load(path: str | Path, how: Reading | None = None, values: dict[str, Any] | None = None) -> dict:
     """Read one mock file. Every entry gets `_src` (file#section[i]) and `_dir` (for relative paths)."""
     p, how = Path(path), how or Reading(done=set())
     try:
-        doc = read_file(p)
+        doc = read_file(p, values)
     except (OSError, ValueError) as e:
         raise MockError(f"mock file {p}: {e}") from None
     if how.skip_todo and isinstance(doc, dict):

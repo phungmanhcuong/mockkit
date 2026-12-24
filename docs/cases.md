@@ -205,6 +205,11 @@ they do not, unless the case says `"partial": true`.
 also a bug, would pass. A `TypeError` because the `input` does not fit the function's parameters (a misspelled key) fails
 the case as an input mistake; it never counts as the expected error.
 
+## Cases from a loop
+
+A file named `something.cases.jsonnet` is evaluated first, so a loop can write the cases, for example the day before, on
+and after each limit. See [mock files in Jsonnet](jsonnet.md).
+
 ## How often a call may happen
 
 A stub answers every call that matches it, so a function that sends a message three times passes with one stub. Say how

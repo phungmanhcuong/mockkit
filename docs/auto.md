@@ -175,6 +175,7 @@ What many tests need can live in one file. A test's own file names it and says o
 
 - A path in an included file counts from that file. It may include others; a circle is an error.
 - A stub that some tests do not use needs `"lenient": true` there, or those tests fail with "unused stub".
+- For loops, functions and variables, write the file in [Jsonnet](jsonnet.md).
 - With several files, the first one named wins: `"include": ["orders.json", "carrier.json"]`. A file that two of them
   include counts once.
 - `--mockkit-record` does not write into a file with `include`: record a file of its own.
