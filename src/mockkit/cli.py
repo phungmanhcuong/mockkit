@@ -1,5 +1,6 @@
 """mockkit openapi SPEC -o FILE | mockkit check FILE [--spec SPEC] | mockkit fake SCHEMA --count N --cache FILE
-mockkit schema | mockkit render FILE [--value status=paid]"""
+mockkit schema | mockkit render FILE [--value status=paid]
+mockkit scan PATH..."""
 
 from __future__ import annotations
 
@@ -44,6 +45,11 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--refresh", action="store_true")
     sc = sub.add_parser("schema", help="print the JSON Schema of mock files (for editors)")
     sc.add_argument("--cases", action="store_true", help="the schema of *.cases.json files instead")
+    s = sub.add_parser(
+        "scan", help="where to test code that has no tests, and what to mock there (reads, never runs it)"
+    )
+    s.add_argument("paths", nargs="+")
+    s.add_argument("--all", action="store_true", help="every function, not the 5 most rewarding of each kind")
     d = sub.add_parser("doctor", help="list the recordings under PATH (default .) by age, oldest first")
     d.add_argument("path", nargs="?", default=".")
     a = ap.parse_args(argv)
@@ -51,6 +57,10 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "schema":
             name = "cases-file" if a.cases else "mock-file"
             print((Path(__file__).parent / "schema" / f"{name}.schema.json").read_text(encoding="utf-8"), end="")
+        elif a.cmd == "scan":
+            from .scan import report
+
+            print(report([Path(p) for p in a.paths], 10**6 if a.all else 5))
         elif a.cmd == "doctor":
             print(_doctor(Path(a.path)))
         elif a.cmd == "render":

@@ -8,11 +8,14 @@ from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from .access import rules
 from .age import doubts
 from .aws import AwsMock, write_recording
 from .calllog import Call, CallLog, parse_target
+from .hosts import Redirect
+from .hosts import check as check_hosts
 from .http import HttpMock, SigV4Credentials
 from .jsonnet import HOW, is_jsonnet, takes_values
 from .mysql import MysqlMock
@@ -54,6 +57,7 @@ class Kit:
         weather: str | list[str] | Weather | None = None,
         seed: int | None = None,
         values: dict[str, Any] | None = None,
+        hosts: list[str] | tuple[str, ...] = (),
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -82,6 +86,9 @@ class Kit:
         if simulators and (record or not aws):
             raise MockError("simulators answer AWS calls here; they do not go with record mode or aws=False")
         self.simulators = tuple(simulators)
+        self._hosts = check_hosts(hosts)  # addresses in the code that lead to the HTTP server
+        self._redirect: Redirect | None = None
+        https = tls or any(scheme == "https" for scheme, _ in self._hosts.values())
         self._stoppers: list[Callable[[], None]] = []  # run before moto stops
         self.aws = AwsMock(record=record, limits=limits, complete_answers=complete_answers)
         # what AWS is allowed to do to the code: "rough", or effects by name (see weather.py)
@@ -89,13 +96,13 @@ class Kit:
         self.clock = self.aws.clock  # one clock: event times, S3 sequencers, SQS delays (see clock.py)
         self.aws.moto = self.moto
         self.http = HttpMock(
-            tls=tls, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials, opensearch=opensearch
+            tls=https, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials, opensearch=opensearch
         )
         self.http.clock = self.clock  # signature dates and search contexts follow it once the test moved it
         self.mysql = MysqlMock(tls=tls, clock=self.clock)
         self._twins: list[tuple[dict, dict]] = []  # (mysql stub, its rds-data twin)
         self.mysql_wanted = False  # a file has `mysql` stubs or `mysql_server`: the server starts with the test
-        self._tls_on = tls
+        self._tls_on = https
         self._tls: TlsMaterial | None = None
         self.memory = self.http.memory = self.aws.memory  # one memory for AWS and HTTP stubs
         self.log = self.aws.log = self.http.log = self.mysql.log = CallLog()  # one numbered list of AWS and HTTP calls
@@ -404,13 +411,21 @@ class Kit:
                 self.aws.__enter__()
                 started = True
             if self._tls_on:  # one CA for every server: the client trusts one file
-                self._tls = TlsMaterial()
+                self._tls = TlsMaterial(*self._hosts)
                 self.http._material = self.mysql._material = self._tls
-            if self.http.entries:
+            web = any(scheme != "mysql" for scheme, _ in self._hosts.values())
+            if self.http.entries or web:
                 self.http.start()
-            if self.mysql_wanted:
+            mysql = any(scheme == "mysql" for scheme, _ in self._hosts.values())
+            if self.mysql_wanted or mysql:
                 self.mysql.start()
                 self._fill_aws_endpoints()
+            if self._hosts:
+                ports = {"mysql": self.mysql.port} if mysql else {}
+                if web:
+                    port = urlsplit(self.http.url).port or 0  # reading it says that the code needs no `{url}`
+                    ports |= {"http": port, "https": port}
+                self._redirect = Redirect(self._hosts, ports, self._tls.ca_file if self._tls else None)
             self.scene.create(self)
             self._set_env(self.environment(self._env, "after"))
         except BaseException:
@@ -502,6 +517,9 @@ class Kit:
             self.log.wait_for_more(seen, left)
 
     def _stop_servers(self) -> None:
+        if self._redirect is not None:
+            self._redirect.stop()
+            self._redirect = None
         try:
             self.http.stop()
         finally:

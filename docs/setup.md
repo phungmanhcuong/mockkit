@@ -46,7 +46,7 @@ server) still go through. (LocalStack and moto are fake AWS services that run on
 > [!NOTE]
 > This setting is about AWS only. A project that calls only web APIs (no AWS) does not need it. A call to a web API
 > still goes out if your code uses the API's real address, so point your code at mockkit's server with `{url}`
-> (step 2).
+> (step 2), or name the address in `hosts=` ([code without tests](legacy.md#addresses-written-into-the-code)).
 
 ## 2. Write the test
 
@@ -225,6 +225,11 @@ environment variables, so `env=` moves out of the test. See [the start and the e
 
 When the same stub is needed twenty times with one word changed, write the file in [Jsonnet](jsonnet.md): JSON with
 variables, functions and loops.
+
+## Old code
+
+No tests yet, addresses written into the code, everything in one function: [code without tests](legacy.md) says where to
+begin.
 
 ## What we left out, and why
 

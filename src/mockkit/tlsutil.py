@@ -11,11 +11,11 @@ import tempfile
 class TlsMaterial:
     """One CA and one server certificate. Share one between an HTTP and a MySQL server so a client trusts one file."""
 
-    def __init__(self) -> None:
+    def __init__(self, *names: str) -> None:
         import trustme
 
         ca = trustme.CA()
-        leaf = ca.issue_cert("127.0.0.1", "localhost")
+        leaf = ca.issue_cert("127.0.0.1", "localhost", *names)
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         leaf.configure_cert(self.context)
         with tempfile.NamedTemporaryFile("wb", suffix=".pem", prefix="mockkit-ca-", delete=False) as f:
