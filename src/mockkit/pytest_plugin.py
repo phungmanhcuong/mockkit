@@ -334,6 +334,7 @@ OPTIONS = (  # of the marker
     "seed",
     "simulators",
     "values",
+    "hosts",
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
@@ -403,6 +404,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         next((m.kwargs["seed"] for m in _markers(request.node) if "seed" in m.kwargs), None),
     )
     env = _env(request)  # checked before the mocks start, so a mistake cannot leave them on
+    hosts = [h for m in _markers(request.node) for h in _hosts(m)]  # of the test, its class and its module
     kit = Kit(
         base=Path(request.node.path).parent,
         record=record,
@@ -418,6 +420,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         strict_age=request.config.getoption("mockkit_strict_age"),
         limits=_limits(request.config),
         weather=weather,
+        hosts=list(dict.fromkeys(hosts)),
         **server,
     )
     for names, given in files:
@@ -472,6 +475,11 @@ def own_file(node: Any) -> Path | None:
     parts.append(getattr(node, "originalname", None) or node.name.split("[")[0])  # parameter id may hold "::"
     folder = Path(path).parent / str(node.config.getini("mockkit_mocks_dir")) / Path(path).stem
     return either(folder / ("__".join(parts) + ".json"))
+
+
+def _hosts(marker: Any) -> Any:
+    given = marker.kwargs.get("hosts", ())
+    return [given] if isinstance(given, str) else given
 
 
 def _values(marker: Any) -> dict[str, Any] | None:

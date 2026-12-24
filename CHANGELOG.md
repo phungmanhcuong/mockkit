@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Code without tests
+- **Added**
+  - `mockkit scan PATH` reads old code and says where to test it: which functions first, what to mock there, what stands in
+    the way, which rules need no mock at all. [Guide](docs/legacy.md).
+  - `hosts=["https://pay.example.com", "mysql://db.internal"]` on the marker and `Kit`: addresses written into the code lead
+    to mockkit, with certificates checked.
+
 ### Mock files in Jsonnet
 - **Added**
   - A `.jsonnet` file works wherever mockkit reads JSON that you write: mock files, `include`, `response_file`, cases

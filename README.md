@@ -159,6 +159,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 |---|---|
 | [Getting started](docs/getting-started.md) | Install, first test, project layout |
 | [Setting up a test quickly](docs/setup.md) | One ini line instead of a conftest; mockkit writes the stub files, you fill in the answers |
+| [Code without tests](docs/legacy.md) | Where to test old code first (`mockkit scan`), and how to get past fixed addresses, globals and the clock without changing it |
 | [The start and the end of a test](docs/auto.md) | No marker and no setup lines: the mock file is found by name, creates tables and queues, and checks them at the end |
 | [Which AWS services work](docs/services.md) | Every operation of every service, checked by a test; what a stub does not cover |
 | [Testing a whole flow](docs/flows.md) | Steps that depend on each other: messages, routing, timing, memory, moto |
