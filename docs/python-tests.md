@@ -226,7 +226,8 @@ from mockkit import jobs
 @pytest.mark.mockkit
 def test_the_report_is_read_when_the_scan_is_done(mockkit):
     lines = [{"BlockType": "LINE", "Id": "1", "Text": "Total 7"}]
-    mockkit.load_doc({"aws": jobs.textract_job("detection", ("IN_PROGRESS", "SUCCEEDED"), blocks=lines)})
+    scan = {"DocumentLocation": {"S3Object": {"Name": "scan.pdf"}}}
+    mockkit.load_doc({"aws": jobs.textract_job("detection", ("IN_PROGRESS", "SUCCEEDED"), blocks=lines, match=scan)})
     assert scanner.read("scan.pdf") == ["Total 7"]
 ```
 

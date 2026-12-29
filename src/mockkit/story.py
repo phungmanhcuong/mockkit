@@ -360,6 +360,7 @@ class Story:
 
             if not any(fnmatchcase(name, e) for name in S3_EVENTS):
                 raise ValueError(f"story.on({source!r}): events: {e!r} is none of {', '.join(S3_EVENTS)}")
+        self.kit.looked_at_all = True  # the message goes on to this function: it sees what was sent (weak.py)
         if wanted.startswith(("dynamodb:", "kinesis:")):
             queue_only = (mode, max_receive_count, dead_letter, visibility_timeout, delay_seconds)
             if retry_waits or any(o is not None for o in queue_only):

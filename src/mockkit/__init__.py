@@ -120,6 +120,10 @@ class Kit:
         self.scene = Scene()  # env / resources / expect from the mock files
         self._env, self._apply_env = dict(env or {}), apply_env  # the pytest plugin sets env through monkeypatch
         self._env_before: dict[str, str | None] = {}
+        # what the test looked at, for the check of weak tests (see weak.py)
+        self.looked_at: set[int] = set()  # numbers of the calls that `verify` returned
+        self.looked_at_all = False  # the test read `calls`, or functions received the messages it sent
+        self.counted = False  # `verify` or `in_order` was used
         self._entered = self._settled = False
         self._file_limits = False  # a file set `limits`: the first one (the test's own) wins over later files
         self.meetings: list[Meeting] = []
@@ -924,6 +928,7 @@ class Kit:
     @property
     def calls(self) -> list[Call]:
         """Every AWS and HTTP call of this test, numbered in the order they happened."""
+        self.looked_at_all = True
         return self.log.calls
 
     def verify(
@@ -956,6 +961,8 @@ class Kit:
         got = self.log.verify(select, label, times, at_least, at_most, timeout, after, near, pending)
         if unset[0] is not None:  # still unset at the last look: fail even when the count looked right (times=0)
             raise MockError(f"{label}: match needs ${{{unset[0]}}}, which no call has set yet")
+        self.counted = True
+        self.looked_at.update(c.seq for c in got)
         return got
 
     def in_order(self, *steps: str | Call | list[Call]) -> None:
@@ -984,6 +991,7 @@ class Kit:
             else:
                 raise MockError(f"in_order takes targets or calls from verify, got {s!r}")
         self.log.in_order(picked, snapshot)
+        self.counted = True
 
     def _selector(
         self, target: str | None, stub: str | None, match: Any, plain: bool

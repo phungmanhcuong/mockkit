@@ -135,14 +135,14 @@ def test_the_marker_wins_over_the_ini_setting(pytester):
 def test_cases_in_json_follow_the_ini_setting(pytester):
     pytester.makeini("[pytest]\nmockkit_offline = true\nmockkit_leave = secretsmanager\n")
     pytester.makepyfile(
-        app="""
+        leave_app="""
         import boto3
         def read(event):
             return boto3.client("secretsmanager", region_name="us-east-1").get_secret_value(SecretId="k")
         """
     )
-    pytester.path.joinpath("app.cases.json").write_text(
-        '{"call": "app:read", "path": ["."], "cases": [{"name": "one", "input": [{}], "output": {}}]}'
+    pytester.path.joinpath("leave.cases.json").write_text(
+        '{"call": "leave_app:read", "path": ["."], "cases": [{"name": "one", "input": [{}], "output": {}}]}'
     )
     result = pytester.runpytest()
     result.stdout.fnmatch_lines(["*mockkit_offline: a real AWS call was refused*secretsmanager*"])

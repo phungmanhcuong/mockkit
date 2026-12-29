@@ -84,3 +84,20 @@ def test_a_failed_textract_job_has_a_message_and_a_detection_job_uses_its_own_op
 def test_an_impossible_sequence_is_refused(call, match):
     with pytest.raises(MockError, match=match):
         call()
+
+
+def test_a_start_says_what_it_expects():
+    """Without it a job for any document, or an execution with any input, would do."""
+    scan = {"DocumentLocation": {"S3Object": {"Name": "a.pdf"}}}
+    with Kit() as kit:
+        kit.load_doc({"aws": jobs.textract_job("detection", ("SUCCEEDED",), match=scan)})
+        kit.load_doc({"aws": jobs.execution(("SUCCEEDED",), name="n-1", input={"order": 1, "gift": True})}, name="sfn")
+        textract, sfn = boto3.client("textract", region_name=R), boto3.client("stepfunctions", region_name=R)
+        machine = "arn:aws:states:us-east-1:123456789012:stateMachine:pack"
+        start = {"stateMachineArn": machine, "name": "n-1"}
+        with kit.expect_no_stub(), pytest.raises(MockError, match=r"Name: stub wants 'a\.pdf', request has 'b\.pdf'"):
+            textract.start_document_text_detection(DocumentLocation={"S3Object": {"Bucket": "scans", "Name": "b.pdf"}})
+        with kit.expect_no_stub(), pytest.raises(MockError, match=r"input\.\$json\.order: stub wants 1, request has 2"):
+            sfn.start_execution(**start, input='{"order": 2, "gift": true}')
+        textract.start_document_text_detection(DocumentLocation={"S3Object": {"Bucket": "scans", "Name": "a.pdf"}})
+        sfn.start_execution(**start, input='{"gift": true, "order": 1}')

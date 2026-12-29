@@ -16,6 +16,8 @@ from .jsonnet import imports, is_jsonnet
 from .limits import mode
 from .spec import either, env_flag, peek
 from .story import Story
+from .weak import HINT, Fixtures, Seen, judge, unseen
+from .weak import mode as weak_mode
 from .weather import Weather, effects
 
 
@@ -95,6 +97,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "AWS services left to another tool, such as a simulator: their calls are not touched, stubs answer all others",
         type="args",
         default=[],
+    )
+    parser.addini(
+        "mockkit_weak",
+        "a test that checks nothing, and in a run of all tests a request that none of them looks at "
+        "(docs/which-mock.md): fail (default), note, off; for one test the marker's weak= wins",
+        default="fail",
     )
     parser.addini(
         "mockkit_complete_answers",
@@ -238,6 +246,7 @@ def pytest_configure(config: pytest.Config) -> None:
         config.stash[_OFFLINE_ON] = True
     try:
         effects(config.getoption("mockkit_weather"), "--mockkit-weather")
+        _weak(config)
     except MockError as e:
         raise pytest.UsageError(str(e)) from None
     if config.getoption("mockkit_seed") is None:  # pytest-xdist: the workers take the controller's
@@ -250,7 +259,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "tls=True), aws=False leaves AWS to another tool, leave= the services in its list, tls=True serves HTTPS; "
         "require_sigv4=, sigv4_credentials=, "
         "opensearch= set the HTTP server up (docs/opensearch.md); deny=, policy= refuse AWS calls "
-        "(docs/permissions.md); weather=, seed=: what AWS may do (docs/weather.md)",
+        '(docs/permissions.md); weather=, seed=: what AWS may do (docs/weather.md); weak="off": the test may pass '
+        "whatever the code does (docs/which-mock.md)",
     )
     config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
     config.addinivalue_line("markers", "no_mockkit: with ini mockkit_auto, leave this test without the mocks")
@@ -343,6 +353,7 @@ OPTIONS = (  # of the marker
     "values",
     "hosts",
     "leave",
+    "weak",
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
@@ -415,6 +426,14 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         next((m.kwargs["weather"] for m in _markers(request.node) if "weather" in m.kwargs), None),
         next((m.kwargs["seed"] for m in _markers(request.node) if "seed" in m.kwargs), None),
     )
+    weak = next(
+        (
+            weak_mode(m.kwargs["weak"], "@pytest.mark.mockkit: weak=")
+            for m in _markers(request.node)
+            if "weak" in m.kwargs
+        ),
+        _weak(request.config),
+    )
     env = _env(request)  # checked before the mocks start, so a mistake cannot leave them on
     hosts = [h for m in _markers(request.node) for h in _hosts(m)]  # of the test, its class and its module
     kit = Kit(
@@ -457,6 +476,8 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         failed = request.node.stash.get(_FAILED, False)
         try:
             kit.__exit__(AssertionError if failed else None, None, None)
+            if not (failed or fill or record):  # last: unused stubs are said first
+                _judge(request, kit, weak if kit.strict else "off")
         finally:
             del request.node.stash[_KIT]  # a rerun of the test must not see this kit
             request.node.user_properties += [(_NOTE, n) for n in kit.notes()]
@@ -470,6 +491,89 @@ def _weather(item: Any, value: Any = None, seed: int | None = None) -> Weather:
     seed = run[1] if seed is None else seed
     item.stash[_WEATHER] = Weather(value, seed, default=run[0], node=item.nodeid, test_file=item.path)
     return item.stash[_WEATHER]
+
+
+_REQUESTS = pytest.StashKey[dict[str, Seen]]()  # test -> what it says about the requests its mocks answered
+_WORKERS = pytest.StashKey[list[bool]]()  # of each pytest-xdist worker: did it run all its tests?
+
+
+def _weak(config: pytest.Config) -> str:
+    return weak_mode(str(config.getini("mockkit_weak")).strip().lower(), "ini mockkit_weak")
+
+
+def _judge(request: pytest.FixtureRequest, kit: Kit, weak: str) -> None:
+    """A test that passed: does it check anything, and which requests does it look at? (weak.py)"""
+    nothing, seen = judge(kit, *_code_of(request))
+    if weak == "off":  # it says nothing against itself, and what it looks at still counts for the others
+        seen, nothing = seen._replace(unlooked=[]), ""
+    request.config.stash.setdefault(_REQUESTS, {})[request.node.nodeid] = seen
+    if nothing and weak == "note":
+        request.node.user_properties.append((_NOTE, f"{request.node.nodeid}: weak test: {nothing}"))
+    elif nothing:
+        raise MockError(f'weak test: {nothing}\n(weak="off" on the marker, ini mockkit_weak: docs/which-mock.md)')
+
+
+def _whole_run(session: pytest.Session) -> bool:
+    """Did this run hold every test? Of a part of them nothing can be said: the test that looks may be in the rest."""
+    config, option = session.config, session.config.option
+    if session.testsfailed or session.shouldstop or session.shouldfail or config.stash.get(_DESELECTED, None):
+        return False
+    if option.keyword or option.markexpr or option.collectonly or option.ignore or option.ignore_glob:
+        return False
+    workers: list[bool] = config.stash.get(_WORKERS, [])
+    if not all(workers):
+        return False
+    given = [str(a) for a in config.args]
+    if any("::" in a or not Path(config.invocation_params.dir, a).is_dir() for a in given):
+        return False
+    folders = {Path(config.invocation_params.dir, a).resolve() for a in given}
+    root = config.rootpath.resolve()
+    wanted = [root / t for t in config.getini("testpaths")] or [root]
+    if folders == {root / "tests"}:  # `pytest tests`, with no testpaths set
+        wanted = wanted if config.getini("testpaths") else [root / "tests"]
+    return all(any(w == f or f in w.parents for f in folders) for w in wanted)
+
+
+@pytest.hookimpl(tryfirst=True)  # before the terminal writes its summary
+def pytest_sessionfinish(session: pytest.Session) -> None:
+    config = session.config
+    if hasattr(config, "workeroutput"):  # a pytest-xdist worker: the controller sees all of them
+        config.workeroutput["mockkit"] = [
+            {test: tuple(seen) for test, seen in config.stash.get(_REQUESTS, {}).items()},
+            not config.stash.get(_DESELECTED, None),
+        ]
+        return
+    weak = _weak(config)
+    if weak == "off" or not _whole_run(session):
+        return
+    config.stash[_UNSEEN] = unseen(config.stash.get(_REQUESTS, {}))
+    if config.stash[_UNSEEN] and weak == "fail" and session.exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+_UNSEEN = pytest.StashKey[list[str]]()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node: Any) -> None:
+    sent = getattr(node, "workeroutput", {}).get("mockkit")
+    if sent is None:  # it crashed
+        node.config.stash.setdefault(_WORKERS, []).append(False)
+        return
+    tests, whole = sent
+    node.config.stash.setdefault(_WORKERS, []).append(whole)
+    node.config.stash.setdefault(_REQUESTS, {}).update(
+        {test: Seen([tuple(u) for u in unlooked], looked) for test, (unlooked, looked) in tests.items()}
+    )
+
+
+def _code_of(request: pytest.FixtureRequest) -> tuple[Any, Fixtures]:
+    """The test function and the functions of its fixtures, to see whether one of them checks something."""
+    node: Any = request.node
+    info = node._fixtureinfo
+    found = {name: defs[-1].func for name, defs in info.name2fixturedefs.items() if defs}
+    asked = {*info.argnames, *(n for m in node.iter_markers("usefixtures") for n in m.args)}
+    return node.obj, Fixtures({name: (fn, name in asked) for name, fn in found.items()})
 
 
 def _limits(config: pytest.Config) -> bool | str:
@@ -718,6 +822,16 @@ _SEEN: dict[str, None] = {}  # each note once, in the order of the tests
 
 
 def pytest_terminal_summary(terminalreporter: Any) -> None:
+    lines = terminalreporter.config.stash.get(_UNSEEN, [])
+    if lines:
+        fails = _weak(terminalreporter.config) == "fail"
+        terminalreporter.write_sep("=", "mockkit: requests no test looks at", red=fails, yellow=not fails, bold=True)
+        terminalreporter.write_line("A wrong request to these passes every test of this run:")
+        for line in lines:
+            terminalreporter.write_line(line)
+        terminalreporter.write_line(HINT)
+        if fails:
+            terminalreporter.write_line("The run fails because of this (exit code 1).", red=True)
     if _SEEN:
         terminalreporter.write_sep("-", "mockkit notes")
         for note in _SEEN:
@@ -811,6 +925,7 @@ class CaseItem(pytest.Item):
             strict_age=self.config.getoption("mockkit_strict_age"),
             weather=_weather(self),
             leave=self.config.getini("mockkit_leave"),
+            seen=self.config.stash.setdefault(_REQUESTS, {}),
         )
         self.user_properties += [(_NOTE, n) for n in notes]
 

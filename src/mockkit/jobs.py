@@ -69,10 +69,12 @@ def execution(
     output: Any = None,
     error: str = "States.TaskFailed",
     cause: str = "the task failed",
+    input: Any = None,
 ) -> list[dict]:
     """One `StartExecution`, then one `DescribeExecution` answer per status, in order; the last status repeats.
     `name`: the name the code gives the execution; the start must send it, and the ARN ends with it. Without it the
     ARN ends with `run-1` whatever the code sends, so give each of two executions its own `name` or `arn`.
+    `input`: what the start must send, compared as JSON.
     `output` (any JSON value; None is `null`) goes with SUCCEEDED as the JSON text Step Functions returns; `error` and
     `cause` with FAILED. Statuses that end with ABORTED also answer `StopExecution`."""
     _sequence(statuses, SFN_STATUSES, SFN_TERMINAL, "execution")
@@ -86,7 +88,8 @@ def execution(
         "times": 1,  # the next start belongs to the next job of the test
         "response": {"executionArn": arn, "startDate": START},
     }
-    stubs: list[dict] = [{**start, "match": {"name": name}} if name else start]
+    sent = {**({"name": name} if name else {}), **({"input": {"$json": input}} if input is not None else {})}
+    stubs: list[dict] = [{**start, "match": sent} if sent else start]
     for i, status in enumerate(statuses):
         body: dict[str, Any] = {
             "executionArn": arn,
@@ -137,12 +140,14 @@ def textract_job(
     job_id: str = "job-1",
     blocks: list[dict] | None = None,
     message: str = "the job failed",
+    match: dict | None = None,
 ) -> list[dict]:
     """One `Start…`, then one `Get…` answer per status, in order; the last status repeats. `kind` is "analysis",
     "detection", "expense" or "lending". `blocks` is the list the job returns (`Blocks`; `ExpenseDocuments` for expense,
     `Results` for lending): it comes with SUCCEEDED and PARTIAL_SUCCESS only, in pages of the `MaxResults` the code
     asks for, 1,000 at most (expense 20, lending 30). A start with a `ClientRequestToken` seen before returns the same
-    `JobId`; with other parameters it is Textract's error."""
+    `JobId`; with other parameters it is Textract's error. `match` is what the start must ask for, e.g.
+    `{"DocumentLocation": {"S3Object": {"Name": "scan.pdf"}}}`."""
     if kind not in TEXTRACT:
         raise MockError(f"textract_job: kind is one of {list(TEXTRACT)}, not {kind!r}")
     _sequence(statuses, TEXTRACT_STATUSES, ("SUCCEEDED", "FAILED", "PARTIAL_SUCCESS"), "textract job")
@@ -154,6 +159,8 @@ def textract_job(
         "idempotent": "ClientRequestToken",
         "response": {"JobId": job_id},
     }
+    if match is not None:
+        start["match"] = match
     stubs: list[dict] = [start]
     for i, status in enumerate(statuses):
         body: dict[str, Any] = {"JobStatus": status, "DocumentMetadata": {"Pages": 1}}

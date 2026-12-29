@@ -90,6 +90,13 @@ The record may not exist; DynamoDB then returns no `Item` key.
     {
       "service": "dynamodb",
       "operation": "GetItem",
+      "plain": true,
+      "match": {
+        "TableName": "inventory",
+        "Key": {
+          "pk": "SKU#nope"
+        }
+      },
       "response": {}
     }
   ]
