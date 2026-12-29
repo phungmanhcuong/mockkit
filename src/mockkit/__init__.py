@@ -350,13 +350,13 @@ class Kit:
 
     def _mysql_unused(self) -> list[str]:
         """MySQL stubs nobody used: one that the Data API answered counts as used."""
-        twin_used = {id(m): a["_used"] > 0 for m, a in self._twins}
         with self.mysql._lock:
-            return [
-                e["_src"]
-                for e in self.mysql.entries
-                if e["_used"] == 0 and not e.get("lenient") and not twin_used.get(id(e))
-            ]
+            return [e["_src"] for e in self.mysql.entries if self._never_used(e)]
+
+    def _never_used(self, e: dict) -> bool:
+        """A stub that should have been used: not a `lenient` one, nor a MySQL one whose twin the Data API used."""
+        by_data_api = any(mysql is e and twin["_used"] > 0 for mysql, twin in self._twins)
+        return e["_used"] == 0 and not e.get("lenient") and not by_data_api
 
     def _fill_aws_endpoints(self) -> None:
         """`{mysql_host}` / `{mysql_port}` (and `{mysql_reader_...}`) inside an AWS stub's response: the endpoint a

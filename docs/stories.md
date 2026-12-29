@@ -120,8 +120,7 @@ Orders in MySQL on AWS (RDS / Aurora): a driver, the Data API, IAM login and rea
 
 ### ✅ The serverless lookup (RDS Data API, no connection) sees the same order from the same stub
 
-- ❌ **Given** order A-1 (Ann, 19.90) is in the orders table
-  <br>`stub order_a1_exists.json#mysql[0] was never used`
+- **Given** order A-1 (Ann, 19.90) is in the orders table
 - **When** the serverless job looks up order A-1
 - **Then** it sees Ann and 19.90
 

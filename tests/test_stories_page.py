@@ -51,13 +51,28 @@ def test_the_page_names_no_folder_of_the_computer(pytester, monkeypatch):
     assert "| scans/a.pdf |" in page and "| ~/scans/b.pdf |" in page and "| . |" in page
 
 
+def test_a_mysql_stub_that_the_data_api_used_is_no_failure(pytester):
+    pytester.makepyfile(
+        """
+        import boto3
+        def test_x(story):
+            row = {"sql": "SELECT 1", "columns": ["n"], "rows": [[1]], "data_api": True}
+            story.given("one row", stub={"mysql": [row]})
+            ask = dict(resourceArn="r" * 20, secretArn="s" * 20, sql="SELECT 1")
+            client = boto3.client("rds-data", region_name="us-east-1")
+            result = story.when("it is read", lambda: client.execute_statement(**ask)["records"])
+            with story.then("it is there"):
+                assert result.value == [[{"longValue": 1}]]
+        """
+    )
+    pytester.runpytest("--mockkit-stories=stories.md").assert_outcomes(passed=1)
+    assert "❌ **" not in pytester.path.joinpath("stories.md").read_text()
+
+
 def test_a_folder_name_that_only_starts_like_the_project_stays():
-    record = {
-        "feature": "F", "title": "T", "file": "t.py", "line": 1, "name": "t", "nodeid": "t.py::t", "case": "", "group": "g",
-        "about": "", "case_order": [], "params": {}, "error": "", "reason": "", "status": "passed",
-        "steps": [{"keyword": "Given", "text": "/work/shop-data/x, /work/shop/y", "status": "passed",
-                   "stubs": [],
-                   "detail": "", "late": False, "after": ""}],
-    }  # fmt: skip
+    step = {"keyword": "Given", "status": "passed", "stubs": [], "detail": "", "late": False, "after": ""}
+    record = dict.fromkeys(("feature", "title", "name", "case", "group", "about", "error", "reason"), "x")
+    record |= {"file": "t.py", "line": 1, "nodeid": "t.py::t", "case_order": [], "params": {}, "status": "passed"}
+    record["steps"] = [{**step, "text": "/work/shop-data/x, /work/shop/y"}]
     page = render([record], Path("/work/shop/docs/s.md"), Path("/work/shop"))
     assert "/work/shop-data/x, y" in page
