@@ -192,6 +192,7 @@ Each of these was produced by changing the example's files one way and running i
 | The code asks for another order than the stub's `match` | `match.Key.pk.S: stub wants 'o-3', request has 'o-2'` (under `no stub for dynamodb.GetItem`) |
 | A stub the code never uses is added | `unused stub test_unpaid_order_is_skipped.json#aws[1]` |
 | `expect` wants 2 reads and the code made 1 | `expect.calls: dynamodb.GetItem: wanted exactly 2 calls, got 1 (#1)` |
+| The result is compared with a wrong value | the `assert`, and under it `mockkit: what was sent`: each call with its request and the stub that answered |
 | The file named in the marker is missing | `mock file ...missing.json: [Errno 2] No such file or directory` |
 
 ## Making the file

@@ -11,8 +11,13 @@ below say what your code must have sent.
 | `verify(mock, timeout(2000))` | `timeout=2` | waits for a call from another thread; **seconds**, not milliseconds |
 | `verify(mock, after(200))` | `after=0.2` | waits the whole time, so it can prove "never" or "at most"; seconds |
 | `inOrder(a, b).verify(...)` | `mockkit.in_order("dynamodb.PutItem", "POST /v1/refunds")` | across AWS and HTTP |
-| `ArgumentCaptor`, `assertArg` | the list that `verify` returns, `mockkit.calls` | each call has `.request` |
+| `when(...).thenReturn(...)` | `mockkit.stub("dynamodb.GetItem", {...}, {...})` | [one line](reference.md#a-stub-in-one-line), or a mock file |
+| the last stubbing wins | a `mockkit.stub` answers before the mock files | stubs of one test are asked in the order you wrote them |
+| `ArgumentCaptor` | the list that `verify` returns, `mockkit.calls` | each call has `.request` |
 | argument matchers | `match=` (the stub match language) and `{"$unordered": [...]}` | |
+| `argThat(...)`, `assertArg(...)` | a function in `match` | [True, False or a failed assert](reference.md#a-function-as-a-check) |
+| `mockingDetails(mock).printInvocations()` | printed under a failed test | [what was sent](#when-a-test-fails) |
+| `verifyNoMoreInteractions(mock)` | a note at the end of the run | only for a request [sent twice](which-mock.md#a-request-sent-twice) |
 | `lenient()` | `"lenient": true` on a stub | unused is fine |
 | `thenAnswer(...)` | `mockkit.answer("dynamodb.GetItem", fn)` | AWS only |
 | strict stubs | on by default | an unused stub fails the test |
@@ -234,9 +239,9 @@ Four stubs (12 lines of JSON) become one function.
 - What it returns is checked against the botocore shape, like a stub's response.
 - `match`, `times`, `lenient` and `name` work as in a stub. Like a stub, an answer that is never used fails the
   test, unless `lenient=True`. A call it answers counts for `verify`, also when the function raises an AWS error.
-- The first stub that matches answers. Stubs from the `@pytest.mark.mockkit` files come before an `answer` added in
-  the test, so an `answer` does not replace a stub for the same call (in Mockito the last stubbing wins). Among
-  several answers, add the narrow ones (with `match=`) before a general one.
+- The first one that matches answers: each `mockkit.stub` of the test, then the stubs of the `@pytest.mark.mockkit`
+  files, then the answers. So an `answer` is the fallback, and one `mockkit.stub` makes an exception. Among several
+  answers, add the narrow ones (with `match=`) before a general one.
 - To answer with an AWS error, raise a `ClientError` or any other botocore error (`BotoCoreError`, such as
   `ReadTimeoutError`). It reaches your code as it would from AWS:
 
@@ -269,12 +274,24 @@ POST /v1/refunds (#3): no stub answered
 The note also names a stub that was used up (`times`), a remembered value that no call has set yet, and AWS calls
 with no stub in other threads. It is printed even with `--show-capture=no`.
 
+Below it stands what the code sent, for every failed test that called something:
+
+```text
+---------------------------- mockkit: what was sent ----------------------------
+#1 dynamodb.GetItem {"TableName": "orders", "Key": {"pk": "ORDER#o-1"}}
+   answered by refund.json#aws[0]
+#2 POST /v1/refunds {"order": "o-1", "cents": 1990}
+   answered by test_refunds.py:12: stub POST /v1/refunds
+```
+
+DynamoDB values are plain, values under names such as `password` or `token` are hidden, and of more than 20 calls you
+see the first five and the last fifteen.
+
 ## What mockkit leaves out
 
 | Mockito / PowerMock | Why not |
 |---|---|
-| Fixed time and ids (`mockStatic(UUID.class)`) | `freezegun`, `time-machine` and `monkeypatch` do it; `$regex` and `${name}` check ids and times without it |
+| Fixed ids (`mockStatic(UUID.class)`) | `monkeypatch` does it; `$regex` and `${name}` check ids without it. For the time there is [`mockkit.clock`](flows.md#time) |
 | `spy()` on a real HTTP service | it could send real payments from a test. For AWS, [moto](flows.md#moto) can answer the calls no stub matches, if you turn it on; otherwise such a call fails |
 | Skipping import-time code | boto3 clients made at import time are already answered |
-| `when(...).thenReturn(...)` in Python | the JSON stubs do this; `answer` covers computed answers |
-| `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it. Use `verify` with a count for the calls that matter: a second call to a stub without `times` passes, and so does a "no stub" error that your code catches in the test's own thread |
+| `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it. Use `verify` with a count for the calls that matter: a second call to a stub without `times` passes, and so does a "no stub" error that your code catches in the test's own thread. The same `POST` or message sent twice is [noted](which-mock.md#a-request-sent-twice) |

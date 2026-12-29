@@ -106,6 +106,74 @@ class FileContent(dict):
         return repr({"$file": self.name})
 
 
+class CheckError(MockError):
+    """A function in a `match` is wrong itself: it raised, or did not say True or False."""
+
+
+class Check:
+    """A function as a value of `match` (Mockito's argThat): it gets the value of the request and says True or False.
+    An AssertionError means no, with a reason. Any other error is a bug in the function, not a "no": a `times=0`
+    would pass on it."""
+
+    def __init__(self, fn: Callable[[Any], Any], read: Callable[[Any], Any] | None = None) -> None:
+        self.fn, self.read = fn, read
+
+    def __deepcopy__(self, memo: dict) -> Check:
+        return self
+
+    def __repr__(self) -> str:
+        code = getattr(self.fn, "__code__", None)
+        name = str(getattr(self.fn, "__name__", type(self.fn).__name__)).strip("<>")
+        return f"{name} ({Path(code.co_filename).name}:{code.co_firstlineno})" if code is not None else name
+
+    def reading(self, read: Callable[[Any], Any]) -> Check:
+        """The same function, for a value that comes in another form: `{"S": "a"}` for the text `a`."""
+        return Check(self.fn, read)
+
+    def refusal(self, value: Any) -> str | None:
+        """Why the function does not take the value; None when it does."""
+        if value is NOT_JSON:
+            return "not JSON"
+        given = copy.deepcopy(value) if self.read is None else self.read(value)
+        try:
+            said = self.fn(given)
+        except AssertionError as e:
+            return (str(e).strip().splitlines() or ["its assert failed"])[0]
+        except Exception as e:
+            raise CheckError(f"match function {self!r} raised {type(e).__name__}: {e}; it got {given!r}") from e
+        if not isinstance(said, bool):
+            raise CheckError(f"match function {self!r} must return True or False, not {said!r}; it got {given!r}")
+        return None if said else f"says no to {given!r}"
+
+
+def with_checks(match: Any, src: str, http: bool) -> Any:
+    """A `match` written in Python: each function in it becomes a Check."""
+
+    def walk(v: Any) -> Any:
+        if type(v) is dict:
+            return {k: walk(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [walk(x) for x in v]
+        if isinstance(v, type):
+            raise MockError(f"{src}: {v.__name__} is a type; write lambda v: isinstance(v, {v.__name__})")
+        return Check(v) if callable(v) and not isinstance(v, Check) else v
+
+    if callable(match):
+        key = "json" if http else "Key"
+        raise MockError(f'{src}: a function checks one value of the request; put it under its key: {{"{key}": f}}')
+    if http and isinstance(match, dict):
+        for part in set(match) - {"query", "headers", "json", "ndjson"}:
+            if _has_function(match[part]):
+                raise MockError(f"{src}: `{part}` takes no function; use one in json, ndjson, query or headers")
+    return walk(match)
+
+
+def _has_function(v: Any) -> bool:
+    if isinstance(v, (dict, list)):
+        return any(map(_has_function, v.values() if isinstance(v, dict) else v))
+    return callable(v)
+
+
 def env_flag(name: str) -> bool:
     """1/true/yes/on (any case) is on; anything else, including "0" and "false", is off."""
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
@@ -382,6 +450,8 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     for part in ("match", "response", "json"):
         if part in e:
             e[part] = _with_files(e[part], base, src, section)
+    if "match" in e:
+        e["match"] = with_checks(e["match"], src, section == "http")
     check_operators(e.get("match"), src)
     e["_src"], e["_dir"], e["_used"] = src, base, 0
     return e
@@ -513,7 +583,10 @@ def read_json(text: Any) -> Any:
 def matches(expected: Any, actual: Any) -> bool:
     """Partial match: every key in `expected` must be in `actual` with a matching value; lists match item by item.
     Operators: {"$regex": "..."} (re.search on a string), {"$exists": true|false} (key present or absent),
-    {"$json": ...} (a string that holds JSON, matched as JSON), {"$unordered": [...]} (same items, any order)."""
+    {"$json": ...} (a string that holds JSON, matched as JSON), {"$unordered": [...]} (same items, any order).
+    A function of the test (Check) looks at the value itself."""
+    if isinstance(expected, Check):
+        return expected.refusal(actual) is None
     if isinstance(expected, dict) and set(expected) == {"$json"}:
         return matches(expected["$json"], read_json(actual))
     if isinstance(expected, dict) and set(expected) == {"$unordered"}:
@@ -543,5 +616,30 @@ def available(entry: dict) -> bool:
     return entry.get("times") is None or entry["_used"] < entry["times"]
 
 
+def never_used(e: dict) -> bool:
+    """Should the stub have been used? Not when it is `lenient`, nor when a stub made in the test answered for it. One
+    with `times` is a step of a sequence (two throttles, then the answer): without it the test shows less."""
+    return e["_used"] == 0 and not e.get("lenient") and ("_replaced" not in e or e.get("times") is not None)
+
+
 def unused(entries: list[dict]) -> list[str]:
-    return [e["_src"] for e in entries if e["_used"] == 0 and not e.get("lenient")]
+    return [
+        e["_src"] + (f" ({e['_replaced']} answered in its place)" if "_replaced" in e else "")
+        for e in entries
+        if never_used(e)
+    ]
+
+
+def put_first(entries: list[dict]) -> None:
+    """The entry added last is a `mockkit.stub` of the test: it goes to the front, behind the test's earlier ones."""
+    e = entries.pop()
+    e["_own"] = True
+    entries.insert(sum("_own" in x for x in entries), e)
+
+
+def replaced(entries: list[dict], hit: dict, would: Callable[[dict], bool]) -> None:
+    """A stub of the test answered: note which stub of a file would have done so without it."""
+    if "_own" in hit:
+        other = next((e for e in entries if "_own" not in e and available(e) and would(e)), None)
+        if other is not None:
+            other["_replaced"] = hit["_src"]

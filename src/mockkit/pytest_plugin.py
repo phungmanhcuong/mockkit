@@ -12,11 +12,12 @@ from typing import Any
 import pytest
 
 from . import Kit, MockError
+from .calllog import transcript
 from .jsonnet import imports, is_jsonnet
 from .limits import mode
 from .spec import either, env_flag, peek
 from .story import Story
-from .weak import HINT, Fixtures, Seen, judge, unseen
+from .weak import HINT, Fixtures, Seen, judge, sent_twice, unseen
 from .weak import mode as weak_mode
 from .weather import Weather, effects
 
@@ -305,6 +306,8 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
         cause = kit.causes()
         if cause:
             _section(rep, "mockkit", cause)
+        if kit.log.calls and not kit.record:  # a recording talks to AWS: its requests are not for a report
+            _section(rep, "mockkit: what was sent", transcript(kit.log.calls))
     story = item.stash.get(_STORY, None)
     if story is None and "story" not in getattr(item, "fixturenames", ()):  # also `request.getfixturevalue("story")`
         return
@@ -503,7 +506,10 @@ def _weak(config: pytest.Config) -> str:
 
 def _judge(request: pytest.FixtureRequest, kit: Kit, weak: str) -> None:
     """A test that passed: does it check anything, and which requests does it look at? (weak.py)"""
-    nothing, seen = judge(kit, *_code_of(request))
+    code = _code_of(request)
+    nothing, seen = judge(kit, *code)
+    if weak != "off":
+        request.node.user_properties += [(_NOTE, f"{request.node.nodeid}: {t}") for t in sent_twice(kit, *code)]
     if weak == "off":  # it says nothing against itself, and what it looks at still counts for the others
         seen, nothing = seen._replace(unlooked=[]), ""
     request.config.stash.setdefault(_REQUESTS, {})[request.node.nodeid] = seen

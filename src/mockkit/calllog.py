@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import difflib
 import itertools
+import json
 import math
 import re
 import threading
@@ -15,9 +16,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlencode
 
+from .memory import jsonable
+from .paste import IN_TEXT, SECRET
 from .spec import MockError
 
+SHOWN = 20  # calls that a failed test prints
 HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 TARGET = re.compile(r"(?P<method>[A-Za-z]+) (?P<path>\S+)|(?P<service>[\w-]+)\.(?P<op>[A-Za-z0-9]+)")
 
@@ -41,6 +46,48 @@ class Call:
         if not self.done:
             return f"#{self.seq} {self.target} (in flight)"
         return f"#{self.seq} {self.target}" + (f" ({self.stub})" if self.stub else "")
+
+
+def sent(c: Call) -> str:
+    """What a call sent, on one line: DynamoDB values plain, secrets hidden, long ones cut."""
+    parts: list[str] = []
+    body: Any = None  # of a MySQL call: the statement is the target
+    if c.kind == "aws":
+        from .aws import _untyped, service_model
+
+        service, op = c.target.split(".")
+        body = _untyped(service_model(service).operation_model(op).input_shape, c.request) or None
+    elif c.kind == "http":
+        if c.request["query"]:
+            parts.append("?" + urlencode(_open(c.request["query"]), doseq=True, safe="*"))
+        body = c.request["json"] if c.request["json"] is not None else c.request["body"] or None
+    if body is not None:
+        seen = _open(body)
+        parts.append(seen if isinstance(seen, str) else json.dumps(seen, ensure_ascii=False, default=repr))
+    text = " ".join(" ".join(parts).split())
+    return text if len(text) <= 300 else f"{text[:300]}... ({len(text)} characters)"
+
+
+def _open(v: Any, key: str = "") -> Any:
+    """A request that may be printed, in a public CI log too."""
+    if SECRET.search(key) and v is not None and not isinstance(v, bool):
+        return "***"
+    if isinstance(v, dict):
+        return {str(k): _open(x, str(k)) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_open(x, key) for x in v]
+    return "***" if isinstance(v, str) and IN_TEXT.search(v) else jsonable(v)
+
+
+def transcript(calls: list[Call]) -> str:
+    """Every call with what it sent and who answered, for the report of a failed test."""
+    lines = []
+    for c in calls:
+        who = "still being answered" if not c.done else f"answered by {c.stub}" if c.stub else "no stub answered"
+        lines.append(f"#{c.seq} {c.target} {sent(c)}".rstrip() + f"\n   {who}")
+    if len(lines) > SHOWN:  # the first ones and the last ones: the middle is mostly a loop
+        lines[5 : len(lines) - SHOWN + 5] = [f"   ... {len(lines) - SHOWN} more ..."]
+    return "\n".join(lines)
 
 
 class CallLog:

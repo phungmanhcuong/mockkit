@@ -31,7 +31,7 @@ from .calllog import CallLog
 from .clock import Clock
 from .memory import Memory, Unset, jsonable
 from .opensearch_state import Store, bulk_actions, check_opensearch, computes_bulk, serverless_refusal
-from .spec import MockError, available, matches, prepare, unused
+from .spec import MockError, available, matches, prepare, replaced, unused
 from .tlsutil import TlsMaterial
 
 SIGV4_SCOPE = re.compile(r"([^/\s=]+)/([0-9]{8})/([^/\s]+)/([^/\s]+)/aws4_request")
@@ -599,13 +599,9 @@ class HttpMock:
             self.calls.append(req)
             fixed = self._before_stubs(req)
             for e in self.entries if fixed is None else []:
-                if (
-                    e.get("method", "GET").upper() == r.method
-                    and self._path(e, r.path)
-                    and available(e)
-                    and self._match(e, req)
-                ):
+                if available(e) and self._takes(e, req):
                     self._keep(e, req)
+                    replaced(self.entries, e, lambda x: self._takes(x, req))
                     e["_used"] += 1
                     hit = {**e, **{k: self._fill(e[k], e) for k in ("json", "text") if k in e}}  # as known now
                     if computes_bulk(hit):
@@ -775,6 +771,10 @@ class HttpMock:
         if self.sigv4_credentials is None:
             return None
         return sigv4_problem(req, self.sigv4_credentials, self._moments())
+
+    def _takes(self, e: dict, req: dict) -> bool:
+        same = e.get("method", "GET").upper() == req["method"] and self._path(e, req["path"])
+        return same and self._match(e, req)
 
     def _match(self, e: dict, req: dict) -> bool:
         try:

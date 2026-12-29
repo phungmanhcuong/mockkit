@@ -10,12 +10,13 @@ import json
 import re
 import sysconfig
 import textwrap
+from collections import Counter
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from . import paste
-from .calllog import Call
+from .calllog import Call, sent
 from .spec import MockError
 
 if TYPE_CHECKING:
@@ -81,6 +82,57 @@ def judge(kit: Kit, function: Callable[..., Any] | None, fixtures: Fixtures | No
         return "", seen  # an error the code has to live with: that it does not raise is the check
     what = ", ".join(dict.fromkeys(c.target for c in calls))
     return f"this test checks nothing: stubs answered {what}, and no assert, verify or match looks at anything", seen
+
+
+# AWS calls that do their work a second time when they are sent a second time. Heartbeats are made to be repeated.
+SENDS = re.compile(
+    r"(?!.*Heartbeat)(Send|Publish|Submit|Run|Create|PutEvents$|PutRecord(s|Batch)?$|StartExecution$|StartJobRun$)"
+)
+# a key that lets the receiver see that two requests are one
+ONCE = re.compile(r"idempoten|deduplication|client-?_?(request-?_?)?token", re.IGNORECASE)
+
+
+def sent_twice(kit: Kit, function: Callable[..., Any] | None, fixtures: Fixtures | None = None) -> list[str]:
+    """For a test that passed: requests that went out twice, word for word, although the first one was answered well: a
+    customer paid twice, a message sent twice. A stub without `times` answers both and the test sees nothing. Only a
+    note: some code repeats a request on purpose."""
+    if kit.looked_at_all or kit.weather.effects:
+        return []
+    stubs = {_name(e): e for e in kit.aws.entries + kit.http.entries}
+    found: dict[str, tuple[Call, list[int]]] = {}
+    out: dict[str, tuple[Call, list[int]]] = {}
+    for c in kit.log.calls:
+        e = stubs.get(c.stub or "") if c.kind in ("aws", "http") else None
+        if e is None or not _repeats_harm(e, c):
+            continue
+        key = f"{c.stub} {c.target} {json.dumps(_whole(c), sort_keys=True, default=repr)}"
+        found.setdefault(key, (c, []))[1].append(c.seq)
+        if len(found[key][1]) > 1 and not kit.looked_at & {*found[key][1]}:
+            out[key] = found[key]
+    if out and function is not None and _Source(function, fixtures or Fixtures()).reads_calls():
+        return []
+    total = Counter(c.target for c in kit.log.calls)  # what a `verify` of the target counts
+    return [
+        f"sent {'twice' if len(seqs) == 2 else f'{len(seqs)} times'}: {c.target} {sent(c)} "
+        f"({', '.join(f'#{n}' for n in seqs)}). If this is right, say so: "
+        f'mockkit.verify("{c.target}", times={total[c.target]})'
+        for c, seqs in out.values()
+    ]
+
+
+def _repeats_harm(e: dict, c: Call) -> bool:
+    """Would the service do the work twice? After an error the code is right to try again, and `times` in the stub
+    says that somebody counted."""
+    if _refuses(e) or any(k in e for k in ("times", "_answer", "_choose", "idempotent")):
+        return False
+    if c.kind == "http":
+        once = any(ONCE.search(k) for k in c.request["headers"])
+        return c.target.startswith("POST ") and READ_ROUTE.search(e["path"]) is None and not once
+    return SENDS.match(c.target.split(".")[1]) is not None and not any(ONCE.search(k) for k in c.request)
+
+
+def _whole(c: Call) -> Any:
+    return c.request if c.kind == "aws" else [c.request["query"], c.request["body"]]
 
 
 def unseen(tests: dict[str, Seen]) -> list[str]:
