@@ -335,8 +335,9 @@ def test_who_answered():
     assert transcript([lost, open_]) == "#2 POST /x\n   no stub answered\n#3 POST /x\n   still being answered"
 
 
-def test_a_recording_is_not_shown(run):
+def test_a_recording_is_not_shown(run, monkeypatch):
     """It talks to AWS: what it sent does not belong in a log."""
+    monkeypatch.setenv("MOCKKIT_ALLOW_RECORD", "1")  # refused when CI is set; the call itself stops in conftest.py
     _, text = run(
         'try:\n    app.tell("private")\nexcept Exception:\n    pass\nassert False',
         "--mockkit-record",
