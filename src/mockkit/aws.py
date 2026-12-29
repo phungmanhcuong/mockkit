@@ -45,7 +45,7 @@ from .clock import Clock
 from .limits import mode as limits_mode
 from .memory import Memory, Unset, jsonable, refers
 from .rds import DataApiTransactions
-from .spec import MockError, available, matches, pairing, prepare, read_json, unused
+from .spec import Check, CheckError, MockError, available, matches, pairing, prepare, read_json, replaced, unused
 
 _SER = TypeSerializer()
 _DE = TypeDeserializer()
@@ -64,6 +64,8 @@ def _decimals(v: Any) -> Any:
 
 def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str | None = None) -> Any:
     """JSON value -> what botocore's parser would return: datetimes, bytes, StreamingBody, typed AttributeValues."""
+    if isinstance(value, Check):  # with plain values the function gets a plain one too
+        return value.reading(lambda v: _untyped(shape, v)) if plain else value
     if isinstance(value, dict) and set(value) == {"$exists"}:
         return value  # match operator at any level, handled by spec.matches
     if (
@@ -196,10 +198,12 @@ def _unordered_wire(shape: Shape | None, items: list, plain: bool) -> dict:
             }
         }
         options = []
-        if items and all(_number(i) or _regex(i) for i in items):
-            numbers = [str(_decimals(i)) if _number(i) else i for i in items]
+        if items and all(_number(i) or _regex(i) or isinstance(i, Check) for i in items):
+            numbers = [
+                str(_decimals(i)) if _number(i) else i.reading(Decimal) if isinstance(i, Check) else i for i in items
+            ]
             options.append({"NS": {"$unordered": numbers}})
-        if items and all(isinstance(i, str) or _matcher(i) for i in items):
+        if items and all(isinstance(i, (str, Check)) or _matcher(i) for i in items):
             options.append({"SS": {"$unordered": items}})
         if as_list not in options:
             options.append(as_list)
@@ -241,7 +245,7 @@ def _number(v: Any) -> bool:
 def _has_operator(v: Any) -> bool:
     if isinstance(v, dict):
         return any(k.startswith("$") for k in v) or any(_has_operator(x) for x in v.values())
-    return isinstance(v, list) and any(_has_operator(x) for x in v)
+    return isinstance(v, Check) or (isinstance(v, list) and any(_has_operator(x) for x in v))
 
 
 def to_json(shape: Shape | None, value: Any) -> Any:
@@ -308,6 +312,8 @@ def snapshot(v: Any) -> Any:
 
 def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
     """First place where a stub's `match` differs from the request."""
+    if isinstance(expected, Check):
+        return f"{path}: {expected!r}: {expected.refusal(actual)}"
     if isinstance(expected, dict) and set(expected) == {"$either"}:
         kind = next(iter(actual), None) if isinstance(actual, dict) and len(actual) == 1 else None
         same = [o for o in expected["$either"] if isinstance(o, dict) and kind in o]
@@ -1227,7 +1233,11 @@ def _answer_one(
         if m.record:
             context["mockkit_record"] = m
             return None
-        hit = m._find(model, request, near, region)
+        try:
+            hit = m._find(model, request, near, region)
+        except CheckError as e:  # like the bug of an answer function
+            _keep_error(active, f"{service}.{op}", "answer", str(e))
+            raise
         if hit is not None:
             for log, c in logged:
                 log.answered(c, hit.get("name", hit["_src"]))
@@ -1521,7 +1531,6 @@ class AwsMock:
             for e in self.entries:
                 if e["service"] != service or e["operation"] != op:
                     continue
-                expected = e.get("_match", e.get("match", {}))
                 if e.get("region") and e["region"] != region:  # AWS answers the resource's not-found error here
                     near.append(f"  {e['_src']}: the stub is for Region {e['region']}, the client is in {region}")
                     continue
@@ -1529,13 +1538,11 @@ class AwsMock:
                 if not available(e) and not first:
                     near.append(f"  {e['_src']}: used up (times={e['times']})")
                     continue
-                if self.memory.used_in(e.get("match")):
-                    try:
-                        found = self.memory.resolve(e["match"])
-                        expected = self._normal(e, found if e.get("plain") else jsonable(found))
-                    except Unset as unset:
-                        near.append(f"  {e['_src']}: needs ${{{unset}}}, which no earlier call has set")
-                        continue
+                try:
+                    expected = self._expected(e)
+                except Unset as unset:
+                    near.append(f"  {e['_src']}: needs ${{{unset}}}, which no earlier call has set")
+                    continue
                 if matches(expected, params) or matches(expected, _without_accounts(params)):
                     if "_page" in e:
                         listing = e["_listing"]
@@ -1554,12 +1561,29 @@ class AwsMock:
                     if e.get("remember"):
                         self.memory.remember(e, _untyped(model.input_shape, params) if e.get("plain") else params)
                     hit = self._filled(e)  # with this call's values, before another thread's call changes them
+                    replaced(self.entries, e, lambda x: self._would_answer(x, service, op, params, region))
                     e["_used"] += 1
                     jobs.keep_token(e, params, region)
                     return hit
                 else:
                     near.append(f"  {e['_src']}: {mismatch(expected, params)}")
         return None
+
+    def _expected(self, e: dict) -> Any:
+        """The `match` in the form requests have, with remembered values put in (raises Unset)."""
+        if not self.memory.used_in(e.get("match")):
+            return e.get("_match", e.get("match", {}))
+        found = self.memory.resolve(e["match"])
+        return self._normal(e, found if e.get("plain") else jsonable(found))
+
+    def _would_answer(self, e: dict, service: str, op: str, params: dict, region: str) -> bool:
+        if (e["service"], e["operation"]) != (service, op) or e.get("region", region) != region:
+            return False
+        try:
+            expected = self._expected(e)
+        except Unset:
+            return False
+        return matches(expected, params) or matches(expected, _without_accounts(params))
 
     def _filled(self, e: dict) -> dict:
         """The entry with remembered values put into its response."""

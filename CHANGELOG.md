@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Learned from Mockito
+- **Added**
+  - A function as a value of `match` in `mockkit.stub`, `answer` and `verify`: `{"cents": lambda c: c > 0}`. Before, it never
+    matched ([reference](docs/reference.md#a-function-as-a-check)).
+  - A failed test shows what the code sent and which stub answered. Secrets are hidden, and a recording is not shown.
+  - A `POST` or a message that goes out twice, word for word, is noted at the end of the run
+    ([guide](docs/which-mock.md#a-request-sent-twice)). No test fails because of it; `mockkit_weak = off` stops it.
+- **Changed**
+  - `mockkit.stub(...)` answers before the mock files and before an `answer`, as the last stubbing wins in Mockito. Before, a
+    file's stub for the same call won, and the test's was ignored without a word. **This can change a test that has both.**
+
 ## [0.11.0] - 2026-12-29
 
 ### Good tests with simple mocks

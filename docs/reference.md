@@ -163,12 +163,36 @@ the run ([transactions](mysql.md#transactions-a-missing-commit)).
 | `{"$unordered": [x, y]}` | the list has the same items in any order, each paired with one request item; with `plain`, it matches a DynamoDB list (`L`) or set (`SS`, `NS`) |
 | `{"$file": "a.pdf"}` | AWS bytes (S3 `Body`, Textract `Bytes`) equal to the file's; `{"$b64": "..."}` for bytes written here |
 | `true` | `true` only; `1` does not match |
+| `lambda v: v > 0` | in a test only, not in a file: the function returns `True` for the value ([a function as a check](#a-function-as-a-check)) |
 
 A `$` key that is nearly one of these is refused, with the right one: `` `$regx`: did you mean `$regex`? `` Other `$`
 keys, such as `$ref`, are data.
 
 Requests are compared in JSON form: bytes as JSON or base64, datetimes as ISO strings. A call with no matching stub
 fails with the first difference for each candidate stub.
+
+### A function as a check
+
+For a rule that no operator says. It works in the `match` of `mockkit.stub`, `answer` and `verify`, as the value of a key:
+
+```python
+def is_paid(order):
+    assert order["status"] == "paid", "only paid orders are shipped"
+    return True
+
+
+mockkit.stub("POST /v1/refunds", {"json": {"cents": lambda c: 0 < c <= 5000}}, {"status": "paid"})
+mockkit.stub("sqs.SendMessage", {"MessageBody": {"$json": is_paid}}, {"MessageId": "m-1"})
+```
+
+| The function | Means |
+|---|---|
+| gets | a copy of the value; with `plain`, a plain DynamoDB value (numbers are `Decimal`, sets are sets) |
+| returns `True` or `False` | it fits, or not |
+| fails an `assert` | it does not fit, and the message says why |
+| returns something else, or raises another error | the function is wrong: the test fails, also with `times=0` |
+
+For HTTP it works in `json`, `ndjson`, `query` and `headers`. It may be called more than once for a request, so let it only look.
 
 ## pytest
 
@@ -180,7 +204,7 @@ fails with the first difference for each candidate stub.
 | ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
 | ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
 | ini `mockkit_leave` / marker `leave=["textract"]` (also `Kit`) | These services are left to another tool, and stubs answer all others ([leave one service](simulators.md#leave-one-service-to-another-tool)). The marker wins |
-| ini `mockkit_weak` / marker `weak=` | `fail` (default), `note`, `off`: a test that checks nothing, and a request that no test of the run looks at ([which mock, when](which-mock.md#tests-that-would-not-notice)) |
+| ini `mockkit_weak` / marker `weak=` | `fail` (default), `note`, `off`: a test that checks nothing, and a request that no test of the run looks at ([which mock, when](which-mock.md#tests-that-would-not-notice)). Unless `off`, a request [sent twice](which-mock.md#a-request-sent-twice) is noted |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches, `simulators=["dynamodb"]` a [service simulator](simulators.md) |
 | `values={"status": "paid"}` on the marker (also `Kit`, `kit.load`) | The arguments of a [Jsonnet](jsonnet.md) mock file that is a function |
 | `hosts=["https://pay.example.com"]` on the marker (also `Kit`) | Addresses written into the code lead to mockkit's server, `mysql://...` to its MySQL server ([guide](legacy.md#addresses-written-into-the-code)) |
@@ -247,6 +271,10 @@ mockkit.stub("GET /v1/rates", error="connection_reset")
 | `plain` | DynamoDB values are plain (`{"qty": 12}`). `plain=False` takes the typed form (`{"qty": {"N": "12"}}`), which is refused otherwise |
 
 Messages name the line of the test: `unused stub test_stock.py:12: stub dynamodb.GetItem`.
+
+**It comes first.** For the same call it answers before a stub of a mock file and before an `answer`, so a test can change
+one answer of a shared file. The replaced stub of the file does not count as unused, unless it has `times`: then it is a
+step of a sequence, such as one throttle before the answer, and the test would no longer show it.
 
 ## Long jobs: `mockkit.jobs`
 

@@ -23,7 +23,7 @@ from .mysql import MysqlMock
 from .races import Meeting, together
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
-from .spec import MockError, Reading, check_operators, load, peek, prepare_doc
+from .spec import MockError, Reading, check_operators, load, never_used, peek, prepare_doc, put_first, with_checks
 from .tlsutil import TlsMaterial
 from .weather import Weather
 
@@ -356,7 +356,7 @@ class Kit:
     def _never_used(self, e: dict) -> bool:
         """A stub that should have been used: not a `lenient` one, nor a MySQL one whose twin the Data API used."""
         by_data_api = any(mysql is e and twin["_used"] > 0 for mysql, twin in self._twins)
-        return e["_used"] == 0 and not e.get("lenient") and not by_data_api
+        return never_used(e) and not by_data_api
 
     def _fill_aws_endpoints(self) -> None:
         """`{mysql_host}` / `{mysql_port}` (and `{mysql_reader_...}`) inside an AWS stub's response: the endpoint a
@@ -886,6 +886,9 @@ class Kit:
         doc = prepare_doc({kind: [entry]}, f"{where}: stub {label}", self.base)
         doc[kind][0]["_src"] = f"{where}: stub {label}" + (f" ({name})" if name else "")
         self._add(doc, self.base)
+        mock = self.aws if kind == "aws" else self.http
+        with mock._lock:  # before those of the files and before every `answer`: in Mockito the last stubbing wins
+            put_first(mock.entries)
 
     def answer(
         self,
@@ -1039,6 +1042,7 @@ class Kit:
 
         if match is not None and not isinstance(match, dict):
             raise MockError(f"{label}: match must be an object, e.g. {{'json': {{'amount': 3000}}}}; got {match!r}")
+        match = with_checks(match, f"{label}: match", kind == "http")
         check_operators(match, f"{label}: match")  # `"$exists": "false"` would make times=0 pass
         text = json.dumps(match, default=repr) if match is not None else ""
         unknown = sorted(set(REF.findall(text)) - self.memory.names)

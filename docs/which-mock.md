@@ -124,6 +124,25 @@ path says it all, and searches, logins and model calls sent with `POST`.
 This is checked only when all tests were started and none failed: `pytest`, `pytest tests`, also with pytest-xdist. With `-k`, one file
 or one test nothing is said, because the test that looks may be in the rest. A skipped test looks at nothing.
 
+### A request sent twice
+
+A stub without `times` answers any number of calls, so a customer may be paid twice and the test stays green. When the
+same request goes out again, word for word, although the first one was answered well, the run ends with a note. The test
+still passes:
+
+```text
+tests/test_refunds.py::test_paid: sent twice: POST /v1/refunds {"order": "o-1"} (#1, #2). If this is right, say so:
+mockkit.verify("POST /v1/refunds", times=2)
+```
+
+| Looked at | Left out |
+|---|---|
+| HTTP `POST`; AWS calls that send, publish, create, run or submit | reads, and writes that change nothing the second time (`PutItem`, `PUT`) |
+| calls that a stub answered | a second try after an error, a stub with `times`, an `answer` function, moto and simulators, [rough weather](weather.md) |
+| requests without a key that makes them one | an idempotency key, a deduplication id, a client token |
+
+Nothing is said when the test counts or reads the calls (`verify`, `mockkit.calls`).
+
 ## Settings
 
 | Setting | Effect |

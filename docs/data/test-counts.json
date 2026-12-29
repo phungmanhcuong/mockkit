@@ -69,6 +69,7 @@
   "tests/test_flow_review.py": 70,
   "tests/test_flow_threads.py": 11,
   "tests/test_fmt.py": 14,
+  "tests/test_from_mockito.py": 71,
   "tests/test_hosts.py": 26,
   "tests/test_http.py": 12,
   "tests/test_iam_token.py": 9,
