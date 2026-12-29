@@ -80,7 +80,7 @@
   "tests/test_lambda_invoke_types.py": 14,
   "tests/test_lambda_runtime.py": 6,
   "tests/test_learned.py": 35,
-  "tests/test_leave.py": 16,
+  "tests/test_leave.py": 17,
   "tests/test_limits.py": 65,
   "tests/test_limits_page.py": 1,
   "tests/test_limits_pinned.py": 22,

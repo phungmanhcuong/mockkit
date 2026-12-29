@@ -1,7 +1,7 @@
 """One test for each row of docs/which-mock.md."""
 
-import pytest
 import paybacks
+import pytest
 
 pytestmark = pytest.mark.mockkit(
     env={

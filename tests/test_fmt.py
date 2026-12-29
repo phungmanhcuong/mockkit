@@ -75,6 +75,7 @@ def test_only_mock_files_are_touched(tmp_path):
         "list.json": [1, 2],
         "package.json": {"name": "x", "env": {}},
         "http.json": {"http": "not stubs"},
+        "server.json": {"http": [{"path": "/x"}], "port": 80},
         ".hidden/m.json": DOC,
         "node_modules/m.json": DOC,
     }

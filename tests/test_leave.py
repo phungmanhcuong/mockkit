@@ -55,6 +55,21 @@ def test_weather_permissions_and_limits_do_not_touch_a_left_service(other_tool, 
     assert len(seen) == 1
 
 
+def test_the_answer_of_the_other_tool_is_not_followed_either(other_tool):
+    """A story would hand on a message that was never sent through mockkit."""
+    seen, followed = [], []
+    client = other_tool(boto3.client("sqs", region_name=R), seen, "sqs")
+    for leave, expected in (([], ["sqs.SendMessage"]), (["sqs"], [])):
+        followed.clear()
+        with Kit(leave=leave) as kit:
+            kit.aws.watchers.append(lambda service, op, *_: followed.append(f"{service}.{op}"))
+            if not leave:
+                kit.stub("sqs.SendMessage", {}, {"MessageId": "m"})
+            client.send_message(QueueUrl="https://sqs.us-east-1.amazonaws.com/123456789012/q", MessageBody="x")
+        assert followed == expected
+    assert len(seen) == 1
+
+
 @pytest.mark.parametrize(
     ("given", "said"),
     [

@@ -850,7 +850,6 @@ class Kit:
         error code (or the whole `error` object), for HTTP a fault such as "connection_reset". An HTTP `response` is
         JSON, or a body when it is text, bytes or `{"$file": "a.pdf"}`. DynamoDB values are plain; `plain=False` takes
         the typed form ({"S": "a"})."""
-        import copy
         import sys
 
         caller = sys._getframe(1)
@@ -884,7 +883,7 @@ class Kit:
             for key, value in (("status", status), ("headers", headers), ("fault", error)):
                 if value is not None:
                     entry[key] = value
-        doc = prepare_doc(copy.deepcopy({kind: [entry]}), f"{where}: stub {label}", self.base)
+        doc = prepare_doc({kind: [entry]}, f"{where}: stub {label}", self.base)
         doc[kind][0]["_src"] = f"{where}: stub {label}" + (f" ({name})" if name else "")
         self._add(doc, self.base)
 
