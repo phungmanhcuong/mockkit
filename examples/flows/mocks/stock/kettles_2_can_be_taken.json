@@ -6,13 +6,9 @@
       "plain": true,
       "match": {
         "TableName": "inventory",
-        "Key": {
-          "pk": "SKU#kettle"
-        },
+        "Key": {"pk": "SKU#kettle"},
         "ConditionExpression": "qty >= :n",
-        "ExpressionAttributeValues": {
-          ":n": 2
-        }
+        "ExpressionAttributeValues": {":n": 2}
       },
       "response": {}
     }

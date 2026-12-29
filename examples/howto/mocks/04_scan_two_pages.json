@@ -6,25 +6,12 @@
       "operation": "Scan",
       "plain": true,
       "times": 1,
-      "match": {
-        "ExclusiveStartKey": {
-          "$exists": false
-        }
-      },
+      "match": {"ExclusiveStartKey": {"$exists": false}},
       "response": {
-        "Items": [
-          {
-            "pk": "SKU#kettle"
-          },
-          {
-            "pk": "SKU#toaster"
-          }
-        ],
+        "Items": [{"pk": "SKU#kettle"}, {"pk": "SKU#toaster"}],
         "Count": 2,
         "ScannedCount": 2,
-        "LastEvaluatedKey": {
-          "pk": "SKU#toaster"
-        }
+        "LastEvaluatedKey": {"pk": "SKU#toaster"}
       }
     },
     {
@@ -32,20 +19,8 @@
       "operation": "Scan",
       "plain": true,
       "times": 1,
-      "match": {
-        "ExclusiveStartKey": {
-          "pk": "SKU#toaster"
-        }
-      },
-      "response": {
-        "Items": [
-          {
-            "pk": "SKU#mug"
-          }
-        ],
-        "Count": 1,
-        "ScannedCount": 1
-      }
+      "match": {"ExclusiveStartKey": {"pk": "SKU#toaster"}},
+      "response": {"Items": [{"pk": "SKU#mug"}], "Count": 1, "ScannedCount": 1}
     }
   ]
 }

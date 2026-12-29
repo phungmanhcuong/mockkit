@@ -1,6 +1,6 @@
 """mockkit openapi SPEC -o FILE | mockkit check FILE [--spec SPEC] | mockkit fake SCHEMA --count N --cache FILE
 mockkit schema | mockkit render FILE [--value status=paid]
-mockkit scan PATH..."""
+mockkit scan PATH... | mockkit fmt PATH... [--check]"""
 
 from __future__ import annotations
 
@@ -45,6 +45,9 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--refresh", action="store_true")
     sc = sub.add_parser("schema", help="print the JSON Schema of mock files (for editors)")
     sc.add_argument("--cases", action="store_true", help="the schema of *.cases.json files instead")
+    m = sub.add_parser("fmt", help="write mock files on fewer lines (what fits on a line stays on it), same content")
+    m.add_argument("paths", nargs="+", help="files, or folders: every mock file and *.cases.json in them")
+    m.add_argument("--check", action="store_true", help="write nothing; exit code 1 when a file would change")
     s = sub.add_parser(
         "scan", help="where to test code that has no tests, and what to mock there (reads, never runs it)"
     )
@@ -57,6 +60,12 @@ def main(argv: list[str] | None = None) -> int:
         if a.cmd == "schema":
             name = "cases-file" if a.cases else "mock-file"
             print((Path(__file__).parent / "schema" / f"{name}.schema.json").read_text(encoding="utf-8"), end="")
+        elif a.cmd == "fmt":
+            from .fmt import run
+
+            lines, changed = run([Path(p) for p in a.paths], a.check)
+            print("\n".join(lines))
+            return 1 if a.check and changed else 0
         elif a.cmd == "scan":
             from .scan import report
 

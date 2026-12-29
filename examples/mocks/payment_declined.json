@@ -1,14 +1,5 @@
 {
- "http": [
-  {
-   "method": "POST",
-   "path": "/v1/charges",
-   "status": 402,
-   "json": {
-    "error": {
-     "code": "card_declined"
-    }
-   }
-  }
- ]
+  "http": [
+    {"method": "POST", "path": "/v1/charges", "status": 402, "json": {"error": {"code": "card_declined"}}}
+  ]
 }

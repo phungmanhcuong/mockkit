@@ -42,65 +42,36 @@ def handler(event, context):
 ```json
 {
   "call": "orders:ship",
-  "path": [
-    "."
-  ],
+  "path": ["."],
   "cases": [
     {
       "name": "a paid order is queued",
-      "input": [
-        "o-1"
-      ],
+      "input": ["o-1"],
       "mocks": "mocks/paid.json",
-      "output": {
-        "order": "o-1",
-        "result": "queued",
-        "priority": "normal"
-      }
+      "output": {"order": "o-1", "result": "queued", "priority": "normal"}
     },
     {
       "name": "arguments and keyword arguments",
-      "input": {
-        "args": [
-          "o-5"
-        ],
-        "kwargs": {
-          "priority": "high"
-        }
-      },
+      "input": {"args": ["o-5"], "kwargs": {"priority": "high"}},
       "mocks": "mocks/priority.json",
-      "output": {
-        "order": "o-5",
-        "result": "queued",
-        "priority": "high"
-      }
+      "output": {"order": "o-5", "result": "queued", "priority": "high"}
     },
     {
       "name": "an unpaid order is skipped (input from a file)",
       "input_file": "in/o-2.json",
       "mocks": "mocks/unpaid.json",
-      "output": {
-        "order": "o-2",
-        "result": "skipped"
-      }
+      "output": {"order": "o-2", "result": "skipped"}
     },
     {
       "name": "a missing order is an error",
-      "input": [
-        "o-9"
-      ],
+      "input": ["o-9"],
       "mocks": "mocks/missing.json",
-      "raises": {
-        "type": "KeyError",
-        "match": "o-9"
-      }
+      "raises": {"type": "KeyError", "match": "o-9"}
     },
     {
       "name": "a Lambda handler (expected output from a file)",
       "lambda": "orders:handler",
-      "event": {
-        "order": "o-3"
-      },
+      "event": {"order": "o-3"},
       "mocks": "mocks/handler.json",
       "output_file": "out/handler.json"
     }
@@ -122,40 +93,17 @@ The mock file is the same file you would put on a Python test (see [getting star
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "Key": {
-          "pk": "o-1"
-        }
-      },
-      "response": {
-        "Item": {
-          "pk": "o-1",
-          "status": "paid"
-        }
-      }
+      "match": {"Key": {"pk": "o-1"}},
+      "response": {"Item": {"pk": "o-1", "status": "paid"}}
     },
     {
       "service": "sqs",
       "operation": "SendMessage",
-      "match": {
-        "MessageBody": {
-          "$json": {
-            "id": "o-1",
-            "priority": "normal"
-          }
-        }
-      },
-      "response": {
-        "MessageId": "m-1"
-      }
+      "match": {"MessageBody": {"$json": {"id": "o-1", "priority": "normal"}}},
+      "response": {"MessageId": "m-1"}
     }
   ],
-  "expect": {
-    "calls": {
-      "dynamodb.GetItem": 1,
-      "sqs.SendMessage": 1
-    }
-  }
+  "expect": {"calls": {"dynamodb.GetItem": 1, "sqs.SendMessage": 1}}
 }
 ```
 

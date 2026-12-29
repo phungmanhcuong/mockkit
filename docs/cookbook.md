@@ -36,19 +36,8 @@ Your code reads one item and you test what it does with it.
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "TableName": "inventory",
-        "Key": {
-          "pk": "SKU#kettle"
-        }
-      },
-      "response": {
-        "Item": {
-          "pk": "SKU#kettle",
-          "qty": 12,
-          "name": "Kettle"
-        }
-      }
+      "match": {"TableName": "inventory", "Key": {"pk": "SKU#kettle"}},
+      "response": {"Item": {"pk": "SKU#kettle", "qty": 12, "name": "Kettle"}}
     }
   ]
 }
@@ -91,12 +80,7 @@ The record may not exist; DynamoDB then returns no `Item` key.
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "TableName": "inventory",
-        "Key": {
-          "pk": "SKU#nope"
-        }
-      },
+      "match": {"TableName": "inventory", "Key": {"pk": "SKU#nope"}},
       "response": {}
     }
   ]
@@ -141,18 +125,11 @@ A write carries a business rule in `ConditionExpression`. Match the condition, s
       "operation": "UpdateItem",
       "plain": true,
       "match": {
-        "Key": {
-          "pk": "SKU#kettle"
-        },
+        "Key": {"pk": "SKU#kettle"},
         "ConditionExpression": "qty >= :n",
-        "ExpressionAttributeValues": {
-          ":n": 50
-        }
+        "ExpressionAttributeValues": {":n": 50}
       },
-      "error": {
-        "code": "ConditionalCheckFailedException",
-        "message": "The conditional request failed"
-      }
+      "error": {"code": "ConditionalCheckFailedException", "message": "The conditional request failed"}
     }
   ]
 }
@@ -206,20 +183,11 @@ On a lost race the error carries the stored item; put it under `error.extra`.
       "service": "dynamodb",
       "operation": "PutItem",
       "plain": true,
-      "match": {
-        "ConditionExpression": "version = :v",
-        "ReturnValuesOnConditionCheckFailure": "ALL_OLD"
-      },
+      "match": {"ConditionExpression": "version = :v", "ReturnValuesOnConditionCheckFailure": "ALL_OLD"},
       "error": {
         "code": "ConditionalCheckFailedException",
         "message": "The conditional request failed",
-        "extra": {
-          "Item": {
-            "pk": "SKU#kettle",
-            "qty": 9,
-            "version": 8
-          }
-        }
+        "extra": {"Item": {"pk": "SKU#kettle", "qty": 9, "version": 8}}
       }
     }
   ]
@@ -275,25 +243,12 @@ def restock(sku: str, qty: int, version: int) -> dict:
       "operation": "Scan",
       "plain": true,
       "times": 1,
-      "match": {
-        "ExclusiveStartKey": {
-          "$exists": false
-        }
-      },
+      "match": {"ExclusiveStartKey": {"$exists": false}},
       "response": {
-        "Items": [
-          {
-            "pk": "SKU#kettle"
-          },
-          {
-            "pk": "SKU#toaster"
-          }
-        ],
+        "Items": [{"pk": "SKU#kettle"}, {"pk": "SKU#toaster"}],
         "Count": 2,
         "ScannedCount": 2,
-        "LastEvaluatedKey": {
-          "pk": "SKU#toaster"
-        }
+        "LastEvaluatedKey": {"pk": "SKU#toaster"}
       }
     },
     {
@@ -301,20 +256,8 @@ def restock(sku: str, qty: int, version: int) -> dict:
       "operation": "Scan",
       "plain": true,
       "times": 1,
-      "match": {
-        "ExclusiveStartKey": {
-          "pk": "SKU#toaster"
-        }
-      },
-      "response": {
-        "Items": [
-          {
-            "pk": "SKU#mug"
-          }
-        ],
-        "Count": 1,
-        "ScannedCount": 1
-      }
+      "match": {"ExclusiveStartKey": {"pk": "SKU#toaster"}},
+      "response": {"Items": [{"pk": "SKU#mug"}], "Count": 1, "ScannedCount": 1}
     }
   ]
 }
@@ -367,21 +310,13 @@ A stubbed error goes through botocore's own retry decision: throttle then succes
       "service": "dynamodb",
       "operation": "GetItem",
       "times": 1,
-      "error": {
-        "code": "ProvisionedThroughputExceededException",
-        "message": "Rate exceeded"
-      }
+      "error": {"code": "ProvisionedThroughputExceededException", "message": "Rate exceeded"}
     },
     {
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "response": {
-        "Item": {
-          "pk": "SKU#kettle",
-          "qty": 12
-        }
-      }
+      "response": {"Item": {"pk": "SKU#kettle", "qty": 12}}
     }
   ]
 }
@@ -421,11 +356,7 @@ Any modeled error code; a throttle that never stops reaches the caller after bot
     {
       "service": "dynamodb",
       "operation": "GetItem",
-      "error": {
-        "code": "ProvisionedThroughputExceededException",
-        "message": "Rate exceeded",
-        "status": 400
-      }
+      "error": {"code": "ProvisionedThroughputExceededException", "message": "Rate exceeded", "status": 400}
     }
   ]
 }
@@ -470,17 +401,8 @@ The same stub file answers an async client. Stubbed errors on async clients are 
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "Key": {
-          "pk": "SKU#kettle"
-        }
-      },
-      "response": {
-        "Item": {
-          "pk": "SKU#kettle",
-          "qty": 12
-        }
-      }
+      "match": {"Key": {"pk": "SKU#kettle"}},
+      "response": {"Item": {"pk": "SKU#kettle", "qty": 12}}
     }
   ]
 }
@@ -531,35 +453,17 @@ async def get_stock_async(sku: str) -> int | None:
     {
       "service": "lambda",
       "operation": "Invoke",
-      "match": {
-        "FunctionName": "tax-calculator",
-        "Payload": {
-          "amount_cents": 1000,
-          "country": "SG"
-        }
-      },
-      "response": {
-        "StatusCode": 200,
-        "Payload": {
-          "total_cents": 1090
-        }
-      }
+      "match": {"FunctionName": "tax-calculator", "Payload": {"amount_cents": 1000, "country": "SG"}},
+      "response": {"StatusCode": 200, "Payload": {"total_cents": 1090}}
     },
     {
       "service": "lambda",
       "operation": "Invoke",
-      "match": {
-        "Payload": {
-          "country": "XX"
-        }
-      },
+      "match": {"Payload": {"country": "XX"}},
       "response": {
         "StatusCode": 200,
         "FunctionError": "Unhandled",
-        "Payload": {
-          "errorMessage": "unknown country XX",
-          "errorType": "KeyError"
-        }
+        "Payload": {"errorMessage": "unknown country XX", "errorType": "KeyError"}
       }
     }
   ]
@@ -614,14 +518,8 @@ def price_with_tax(amount_cents: int, country: str) -> int:
     {
       "service": "lambda",
       "operation": "Invoke",
-      "match": {
-        "FunctionName": "notify",
-        "InvocationType": "Event"
-      },
-      "response": {
-        "StatusCode": 202,
-        "Payload": ""
-      }
+      "match": {"FunctionName": "notify", "InvocationType": "Event"},
+      "response": {"StatusCode": 202, "Payload": ""}
     }
   ]
 }
@@ -668,11 +566,7 @@ def notify_low_stock(sku: str) -> int:
     {
       "service": "textract",
       "operation": "AnalyzeDocument",
-      "match": {
-        "FeatureTypes": [
-          "TABLES"
-        ]
-      },
+      "match": {"FeatureTypes": ["TABLES"]},
       "from_document": "../../docs/invoice.docx"
     }
   ]
@@ -719,28 +613,15 @@ Start returns a `JobId`; Get serves the simulated pages, at most 1,000 blocks ea
     {
       "service": "textract",
       "operation": "StartDocumentAnalysis",
-      "match": {
-        "DocumentLocation": {
-          "S3Object": {
-            "Bucket": "scans",
-            "Name": "fy2025.pdf"
-          }
-        }
-      },
-      "response": {
-        "JobId": "job-1"
-      }
+      "match": {"DocumentLocation": {"S3Object": {"Bucket": "scans", "Name": "fy2025.pdf"}}},
+      "response": {"JobId": "job-1"}
     },
     {
       "service": "textract",
       "operation": "GetDocumentAnalysis",
-      "match": {
-        "JobId": "job-1"
-      },
+      "match": {"JobId": "job-1"},
       "from_document": "../../docs/financial_report.docx",
-      "features": [
-        "TABLES"
-      ]
+      "features": ["TABLES"]
     }
   ]
 }
@@ -797,31 +678,12 @@ Entries are tried in order and `times: 1` makes a sequence. Match the body and h
 {
   "description": "Third-party HTTP API: first call 503, the retry succeeds. Matches the body subset and the API key header.",
   "http": [
+    {"method": "POST", "path": "/v1/quotes", "times": 1, "status": 503, "json": {"error": "busy"}},
     {
       "method": "POST",
       "path": "/v1/quotes",
-      "times": 1,
-      "status": 503,
-      "json": {
-        "error": "busy"
-      }
-    },
-    {
-      "method": "POST",
-      "path": "/v1/quotes",
-      "match": {
-        "json": {
-          "sku": "kettle",
-          "country": "SG"
-        },
-        "headers": {
-          "X-Api-Key": "test-key"
-        }
-      },
-      "json": {
-        "price_cents": 1500,
-        "currency": "SGD"
-      }
+      "match": {"json": {"sku": "kettle", "country": "SG"}, "headers": {"X-Api-Key": "test-key"}},
+      "json": {"price_cents": 1500, "currency": "SGD"}
     }
   ]
 }
@@ -879,18 +741,9 @@ def shipping_quote(sku: str, qty: int, country: str) -> int:
       "match": {},
       "times": 1,
       "status": 404,
-      "json": {
-        "error": "not found"
-      }
+      "json": {"error": "not found"}
     },
-    {
-      "method": "GET",
-      "path": "/v1/parcels/{id}",
-      "delay": 1.0,
-      "json": {
-        "status": "in transit"
-      }
-    }
+    {"method": "GET", "path": "/v1/parcels/{id}", "delay": 1.0, "json": {"status": "in transit"}}
   ]
 }
 ```
@@ -934,11 +787,7 @@ def track_parcel(tracking_id: str) -> str | None:
 {
   "description": "The carrier drops the connection (TCP reset); the client sees a ConnectionError.",
   "http": [
-    {
-      "method": "GET",
-      "path": "/v1/parcels/{id}",
-      "fault": "connection_reset"
-    }
+    {"method": "GET", "path": "/v1/parcels/{id}", "fault": "connection_reset"}
   ]
 }
 ```
@@ -1049,18 +898,9 @@ def create_label(order_id: str, weight_g: int) -> dict:
     {
       "method": "POST",
       "path": "/v1/labels",
-      "match": {
-        "json_exact": {
-          "order_id": "o-9",
-          "weight_g": 750
-        }
-      },
+      "match": {"json_exact": {"order_id": "o-9", "weight_g": 750}},
       "status": 201,
-      "json": {
-        "order_id": "o-9",
-        "weight_g": 750,
-        "label_url": "https://labels.example/o-9.pdf"
-      }
+      "json": {"order_id": "o-9", "weight_g": 750, "label_url": "https://labels.example/o-9.pdf"}
     }
   ]
 }
@@ -1105,20 +945,16 @@ def create_label(order_id: str, weight_g: int) -> dict:
 
 ```json
 {
- "openapi": "../specs/shipping.yaml",
- "http": [
-  {
-   "method": "POST",
-   "path": "/v1/quotes",
-   "status": 200,
-   "description": "createQuote",
-   "json": {
-    "price_cents": 1500,
-    "currency": "SGD",
-    "eta_days": 3
-   }
-  }
- ]
+  "openapi": "../specs/shipping.yaml",
+  "http": [
+    {
+      "method": "POST",
+      "path": "/v1/quotes",
+      "status": 200,
+      "description": "createQuote",
+      "json": {"price_cents": 1500, "currency": "SGD", "eta_days": 3}
+    }
+  ]
 }
 ```
 
@@ -1205,11 +1041,7 @@ With an `openapi` key the request your code sends is checked too (query paramete
       "method": "POST",
       "path": "/v1/labels",
       "status": 201,
-      "json": {
-        "order_id": "o-9",
-        "weight_g": 750,
-        "label_url": "https://labels.example/o-9.pdf"
-      }
+      "json": {"order_id": "o-9", "weight_g": 750, "label_url": "https://labels.example/o-9.pdf"}
     }
   ]
 }
@@ -1294,38 +1126,14 @@ Keep the full response in one shared file; each test merges in only its hits (`r
     {
       "method": "POST",
       "path": "/products/_search",
-      "match": {
-        "json": {
-          "query": {
-            "match": {
-              "name": "kettle"
-            }
-          }
-        }
-      },
+      "match": {"json": {"query": {"match": {"name": "kettle"}}}},
       "response_file": "../shared/search_base.json",
       "merge": {
         "hits": {
-          "total": {
-            "value": 2
-          },
+          "total": {"value": 2},
           "hits": [
-            {
-              "_index": "products",
-              "_id": "1",
-              "_score": 1.3,
-              "_source": {
-                "name": "Kettle 1.7 L"
-              }
-            },
-            {
-              "_index": "products",
-              "_id": "2",
-              "_score": 1.1,
-              "_source": {
-                "name": "Travel kettle"
-              }
-            }
+            {"_index": "products", "_id": "1", "_score": 1.3, "_source": {"name": "Kettle 1.7 L"}},
+            {"_index": "products", "_id": "2", "_score": 1.1, "_source": {"name": "Travel kettle"}}
           ]
         }
       }
@@ -1394,31 +1202,13 @@ def search_products(text: str) -> list[str]:
     {
       "method": "POST",
       "path": "/_bulk",
-      "match": {
-        "body_contains": "\"_id\":\"kettle\""
-      },
+      "match": {"body_contains": "\"_id\":\"kettle\""},
       "json": {
         "took": 5,
         "errors": false,
         "items": [
-          {
-            "index": {
-              "_index": "products",
-              "_id": "kettle",
-              "_version": 1,
-              "result": "created",
-              "status": 201
-            }
-          },
-          {
-            "index": {
-              "_index": "products",
-              "_id": "mug",
-              "_version": 1,
-              "result": "created",
-              "status": 201
-            }
-          }
+          {"index": {"_index": "products", "_id": "kettle", "_version": 1, "result": "created", "status": 201}},
+          {"index": {"_index": "products", "_id": "mug", "_version": 1, "result": "created", "status": 201}}
         ]
       }
     }
@@ -1467,25 +1257,12 @@ Managed domains sign with `es`, Serverless with `aoss`; `match.sigv4_service` an
     {
       "method": "POST",
       "path": "/products/_search",
-      "match": {
-        "sigv4_service": "aoss"
-      },
+      "match": {"sigv4_service": "aoss"},
       "response_file": "../shared/search_base.json",
       "merge": {
         "hits": {
-          "total": {
-            "value": 1
-          },
-          "hits": [
-            {
-              "_index": "products",
-              "_id": "1",
-              "_score": 1.0,
-              "_source": {
-                "name": "Kettle 1.7 L"
-              }
-            }
-          ]
+          "total": {"value": 1},
+          "hits": [{"_index": "products", "_id": "1", "_score": 1.0, "_source": {"name": "Kettle 1.7 L"}}]
         }
       }
     }
@@ -1552,17 +1329,7 @@ A default answer for every test in a module; a test's own file is tried first.
 {
   "description": "A default answer every test in a module gets; a test's own file wins over it.",
   "aws": [
-    {
-      "service": "dynamodb",
-      "operation": "GetItem",
-      "plain": true,
-      "response": {
-        "Item": {
-          "pk": "SKU#any",
-          "qty": 1
-        }
-      }
-    }
+    {"service": "dynamodb", "operation": "GetItem", "plain": true, "response": {"Item": {"pk": "SKU#any", "qty": 1}}}
   ]
 }
 ```

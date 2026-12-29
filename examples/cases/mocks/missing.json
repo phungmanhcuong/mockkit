@@ -1,15 +1,5 @@
 {
   "aws": [
-    {
-      "service": "dynamodb",
-      "operation": "GetItem",
-      "plain": true,
-      "match": {
-        "Key": {
-          "pk": "o-9"
-        }
-      },
-      "response": {}
-    }
+    {"service": "dynamodb", "operation": "GetItem", "plain": true, "match": {"Key": {"pk": "o-9"}}, "response": {}}
   ]
 }

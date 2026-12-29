@@ -4,11 +4,7 @@
     {
       "service": "dynamodb",
       "operation": "GetItem",
-      "error": {
-        "code": "ProvisionedThroughputExceededException",
-        "message": "Rate exceeded",
-        "status": 400
-      }
+      "error": {"code": "ProvisionedThroughputExceededException", "message": "Rate exceeded", "status": 400}
     }
   ]
 }

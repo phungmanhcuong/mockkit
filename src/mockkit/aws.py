@@ -1756,8 +1756,11 @@ def _mockkit_version() -> str:
 
 def write_recording(path: Path, recorded: list[dict], regions: Any = ()) -> None:
     """Replace the `aws` section of a mock file with recorded calls (http and other keys are kept).
-    Stable output (sorted keys, 2-space indent) so a re-record shows real changes in the diff."""
-    doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    Stable output (sorted keys, the style the file has) so a re-record shows real changes in the diff."""
+    from .fmt import in_style_of
+
+    old = path.read_text(encoding="utf-8") if path.exists() else None
+    doc = json.loads(old) if old is not None else {}
     doc["aws"] = [{k: scrub(v, in_match=(k == "match")) for k, v in entry.items()} for entry in recorded]
     doc["recorded"] = {
         "botocore": botocore.__version__,
@@ -1765,4 +1768,4 @@ def write_recording(path: Path, recorded: list[dict], regions: Any = ()) -> None
         "mockkit": _mockkit_version(),
         "regions": sorted(regions),
     }
-    path.write_text(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(in_style_of(old, doc, sort_keys=True), encoding="utf-8")

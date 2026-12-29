@@ -1,10 +1,6 @@
 {
   "description": "The carrier drops the connection (TCP reset); the client sees a ConnectionError.",
   "http": [
-    {
-      "method": "GET",
-      "path": "/v1/parcels/{id}",
-      "fault": "connection_reset"
-    }
+    {"method": "GET", "path": "/v1/parcels/{id}", "fault": "connection_reset"}
   ]
 }

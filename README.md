@@ -73,19 +73,8 @@ The answer it should get lives in a JSON file next to the test:
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "TableName": "inventory",
-        "Key": {
-          "pk": "SKU#kettle"
-        }
-      },
-      "response": {
-        "Item": {
-          "pk": "SKU#kettle",
-          "qty": 12,
-          "name": "Kettle"
-        }
-      }
+      "match": {"TableName": "inventory", "Key": {"pk": "SKU#kettle"}},
+      "response": {"Item": {"pk": "SKU#kettle", "qty": 12, "name": "Kettle"}}
     }
   ]
 }

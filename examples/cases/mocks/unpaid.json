@@ -4,22 +4,9 @@
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "Key": {
-          "pk": "o-2"
-        }
-      },
-      "response": {
-        "Item": {
-          "pk": "o-2",
-          "status": "new"
-        }
-      }
+      "match": {"Key": {"pk": "o-2"}},
+      "response": {"Item": {"pk": "o-2", "status": "new"}}
     }
   ],
-  "expect": {
-    "calls": {
-      "sqs.SendMessage": 0
-    }
-  }
+  "expect": {"calls": {"sqs.SendMessage": 0}}
 }

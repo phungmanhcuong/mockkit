@@ -3,24 +3,10 @@
     {
       "method": "POST",
       "path": "/v1/labels",
-      "match": {
-        "json": {
-          "order": "o-1",
-          "weight_g": 500
-        }
-      },
+      "match": {"json": {"order": "o-1", "weight_g": 500}},
       "status": 200,
-      "json": {
-        "label_id": "L-1"
-      }
+      "json": {"label_id": "L-1"}
     },
-    {
-      "method": "GET",
-      "path": "/v1/tracking/L-1",
-      "status": 200,
-      "json": {
-        "status": "in_transit"
-      }
-    }
+    {"method": "GET", "path": "/v1/tracking/L-1", "status": 200, "json": {"status": "in_transit"}}
   ]
 }

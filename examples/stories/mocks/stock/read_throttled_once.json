@@ -5,21 +5,13 @@
       "service": "dynamodb",
       "operation": "GetItem",
       "times": 1,
-      "error": {
-        "code": "ProvisionedThroughputExceededException",
-        "message": "Rate exceeded"
-      }
+      "error": {"code": "ProvisionedThroughputExceededException", "message": "Rate exceeded"}
     },
     {
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "response": {
-        "Item": {
-          "pk": "SKU#kettle",
-          "qty": 12
-        }
-      }
+      "response": {"Item": {"pk": "SKU#kettle", "qty": 12}}
     }
   ]
 }
