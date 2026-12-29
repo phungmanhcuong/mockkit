@@ -5,6 +5,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Learned from Cucumber
+- **Added**
+  - Stories: `feature(rule="...")` groups them by business rule, `table=[{...}]` shows data under a step, and a Given that a
+    fixture tells is the background of a feature ([guide](docs/writing-stories.md#rules-backgrounds-and-tables)).
+  - A story of sentences only is planned: skipped, and 🚧 in the document ([guide](docs/writing-stories.md#planned-stories)).
+- **Changed**
+  - A step that does nothing fails the test: `story.then("...")` without `with`, a Then with an empty block, a When without
+    an action. They passed, and the Then was missing in the document. **This can fail a test that passed before.**
+  - The document writes "And" when a step has the same word as the one before.
+  - An unknown argument of `feature(...)` is an error. It was ignored.
+
 ### Learned from Mockito
 - **Added**
   - A function as a value of `match` in `mockkit.stub`, `answer` and `verify`: `{"cents": lambda c: c > 0}`. Before, it never

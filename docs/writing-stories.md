@@ -29,6 +29,8 @@ def test_customer_cannot_reserve_more_than_in_stock(story):
 - [When: the action under test](#when-the-action-under-test)
 - [Then: plain asserts](#then-plain-asserts)
 - [Features, titles and examples](#features-titles-and-examples)
+- [Rules, backgrounds and tables](#rules-backgrounds-and-tables)
+- [Planned stories](#planned-stories)
 - [When a story fails](#when-a-story-fails)
 - [The living document](#the-living-document)
 - [Stories with a service simulator](#stories-with-a-service-simulator)
@@ -166,6 +168,18 @@ with story.then("the customer is quoted 15.00"):
 - `result.error`: the exception, or `None`. Reading it counts as checked, so prefer `raised(Kind, match=...)`.
 - A story can have several Thens; an error may be checked in any of them.
 
+### A step that does nothing fails
+
+A sentence with nothing behind it must not count as passed, so these fail the test:
+
+| Written | Message |
+|---|---|
+| `story.then("10 kettles are left")` | `did nothing: write "with story.then(...):" and check the outcome in the block` |
+| `with story.then("10 kettles are left"): pass` | `checks nothing: its block is empty` |
+| `story.when("the customer reserves 2 kettles")` | `did nothing: pass the action, ...` |
+
+A test of sentences only is something else: a [planned story](#planned-stories).
+
 ### Checking the calls your code makes
 
 The request is checked by the stub: `match` in a Given's stub states what the code must send (keys, body fields,
@@ -195,6 +209,46 @@ def test_stock_is_reported_as_stored(story, qty):
     with story.then(f"the clerk sees {qty} kettles"):
         assert stock.value == qty
 ```
+
+## Rules, backgrounds and tables
+
+```python
+SHELF = [{"product": "kettle", "qty": 12}, {"product": "mug", "qty": 3}]
+
+
+@pytest.fixture(autouse=True)
+def shop(story, mockkit):
+    story.given("these products are in stock", table=SHELF, run=lambda: fill(mockkit, SHELF))
+
+
+@feature(rule="Nobody gets more than there is")
+class TestLimits:
+    def test_the_last_ones(self, story): ...
+```
+
+| | In the document |
+|---|---|
+| **Rule**: `feature(rule="...")` on a class or a test, `feature("Stock", rule="...")` for a module | The stories stand under "Rule: ...", as examples of it. The feature's name comes from the module |
+| **Background**: a Given that a fixture tells | Said once at the top, when all stories of the feature begin with it. One that a test tells stays with its story |
+| **Table**: `table=` on `given`, `then` and `Fact`, a list of dicts | Shown under the step, also when a test fails. Use the same list in `run`, `stub` or the check, so that words and data agree |
+| **And** | The same word again is written as "And". You always write `given`, `when`, `then` |
+
+Working example: [test_opening_day.py](../examples/stories/test_opening_day.py), and [what it looks like](stories.md#opening-day).
+
+## Planned stories
+
+Write the sentences first, with product owners, and the code later. A test that holds nothing else is **planned**:
+
+```python
+def test_a_customer_gives_kettles_back(story):
+    """A customer can give kettles back."""
+    story.given("a customer has 2 kettles")
+    story.when("the customer gives 1 back")
+    story.then("13 kettles are in stock")
+```
+
+pytest skips it (`planned: only words so far`, see `pytest -rs`), and the document shows it with 🚧 instead of ✅. As soon as
+one step has code, every step needs some.
 
 ## When a story fails
 
@@ -236,7 +290,7 @@ On Python 3.11 and later the step is also added to the exception as a note, so i
 pytest examples/stories examples/flows --mockkit-stories=docs/stories.md
 ```
 
-writes [docs/stories.md](stories.md): a summary table per feature, then every scenario with its steps, ✅ / ❌ / ⏭️,
+writes [docs/stories.md](stories.md): a summary table per feature, then every scenario with its steps, ✅ / ❌ / ⏭️ / 🚧,
 the examples table, skip and expected-failure reasons, and a collapsed block with links to the test and its stubs.
 
 - Deterministic: sorted, no timestamps, paths from the project or from `~`, so it can be committed and reviewed in a

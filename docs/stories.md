@@ -9,12 +9,13 @@
 | Catalogue | 1 | 1 | 1 | 0 | 0 |
 | Fulfilment | 2 | 4 | 4 | 0 | 0 |
 | Invoicing | 1 | 1 | 1 | 0 | 0 |
+| Opening day | 3 | 3 | 3 | 0 | 0 |
 | Orders database | 6 | 6 | 6 | 0 | 0 |
 | Pricing | 2 | 2 | 2 | 0 | 0 |
 | Product search | 5 | 5 | 5 | 0 | 0 |
 | Shipping | 2 | 2 | 2 | 0 | 0 |
 | Stock | 4 | 6 | 6 | 0 | 0 |
-| **Total** | 23 | 27 | 27 | 0 | 0 |
+| **Total** | 26 | 30 | 30 | 0 | 0 |
 
 ## Catalogue
 
@@ -41,13 +42,13 @@ An order is placed, packed and shipped. moto keeps the orders; the carrier and t
 ### ✅ An order is shipped once and mailed once, however its messages are delivered
 
 - **Given** 12 kettles are in stock
-- **Given** the carrier sells label L-77 for 1500 g
-- **Given** Ann can be mailed her tracking number
+- **And** the carrier sells label L-77 for 1500 g
+- **And** Ann can be mailed her tracking number
 - **When** Ann orders 2 kettles
 - **When** the warehouse packs the order *(after: Ann orders 2 kettles)*
 - **When** the order is shipped *(after: the warehouse packs the order)*
 - **Then** the order is shipped with label L-77
-- **Then** the carrier and the mail both name Ann's order
+- **And** the carrier and the mail both name Ann's order
 
 *Steps shown for the example (after).*
 
@@ -67,11 +68,11 @@ An order is placed, packed and shipped. moto keeps the orders; the carrier and t
 ### ✅ An order that is placed gets packed and shipped, and the customer gets the tracking number
 
 - **Given** 2 kettles can be taken from stock
-- **Given** orders are stored and packing jobs queued
-- **Given** the carrier sells label L-77 for 1500 g
-- **Given** the label is saved with the order
-- **Given** the order can be marked shipped
-- **Given** Ann can be mailed her tracking number
+- **And** orders are stored and packing jobs queued
+- **And** the carrier sells label L-77 for 1500 g
+- **And** the label is saved with the order
+- **And** the order can be marked shipped
+- **And** Ann can be mailed her tracking number
 - **When** Ann orders 2 kettles
 - **When** the warehouse packs the order *(after: Ann orders 2 kettles)*
 - **When** the order is shipped *(after: the warehouse packs the order)*
@@ -98,6 +99,56 @@ Invoicing: reading supplier invoices.
 
 - Test: [`examples/stories/test_invoicing.py`](../examples/stories/test_invoicing.py) `test_the_total_is_read_from_a_supplier_invoice`
 - Stubs: [`examples/stories/mocks/invoicing/meridian_invoice.json`](../examples/stories/mocks/invoicing/meridian_invoice.json)
+
+</details>
+
+## Opening day
+
+Opening day: what customers may take from a shop that has just opened.
+
+**Background**, true for every scenario here:
+
+- **Given** these products are in stock
+
+  | product | qty |
+  |---|---|
+  | kettle | 12 |
+  | mug | 3 |
+
+
+### ✅ What a customer takes is no longer there
+
+- **When** a customer reserves 2 kettles
+- **Then** 10 kettles are left
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_opening_day.py`](../examples/stories/test_opening_day.py) `test_a_customer_takes_some`
+
+</details>
+
+### Rule: Nobody gets more than there is
+
+#### ✅ A customer may take the last ones
+
+- **When** a customer reserves 3 mugs
+- **Then** no mug is left
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_opening_day.py`](../examples/stories/test_opening_day.py) `test_the_last_ones`
+
+</details>
+
+#### ✅ A customer cannot take one more
+
+- **When** a customer reserves 4 mugs
+- **Then** the customer is refused
+- **And** 3 mugs are still there
+
+<details><summary>Details</summary>
+
+- Test: [`examples/stories/test_opening_day.py`](../examples/stories/test_opening_day.py) `test_one_too_many`
 
 </details>
 

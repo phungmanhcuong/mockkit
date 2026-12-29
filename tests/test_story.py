@@ -589,7 +589,7 @@ def test_strict_xpass(story):
 
 def test_r3_document_skipped_first_case_keyword_feature_strict_xpass(project):
     r = run(project, DOC3, "--mockkit-stories=docs/stories.md")
-    r.assert_outcomes(passed=2, skipped=1, failed=1)
+    r.assert_outcomes(passed=1, skipped=2, failed=1)  # a story of words is planned: it is skipped
     doc = (project.path / "docs" / "stories.md").read_text()
     first = doc.split("First case skipped")[1].split("<details>")[0]
     assert "**When** the customer reserves 2" in first  # steps of a case that ran
