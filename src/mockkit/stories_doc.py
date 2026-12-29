@@ -15,7 +15,8 @@ from typing import Any, cast
 import pytest
 
 KEY = "mockkit_story"
-ICON = {"passed": "✅", "failed": "❌", "skipped": "⏭️"}
+ICON = {"passed": "✅", "failed": "❌", "skipped": "⏭️", "planned": "🚧"}
+PLANNED = "planned: only words so far"  # why such a test is skipped
 
 
 def scenario_title(item: pytest.Item) -> str:
@@ -27,11 +28,32 @@ def scenario_title(item: pytest.Item) -> str:
     return words[:1].upper() + words[1:]
 
 
+def feature_and_rule(item: pytest.Item) -> tuple[str, str]:
+    """The nearest `feature` that has a name, and a rule given there or nearer: `feature("Stock")` for a module,
+    `feature(rule="...")` on a class or a test."""
+    rule = ""
+    for mark in item.iter_markers("feature"):
+        rule = rule or str(mark.kwargs.get("rule", ""))
+        name = mark.args[0] if mark.args else mark.kwargs.get("name")
+        if name is not None:
+            return str(name), rule
+    return "General", rule
+
+
+def check_feature(item: pytest.Item) -> None:
+    """pytest takes any argument of a marker, and a misspelled `rule` would be left out without a word."""
+    for mark in item.iter_markers("feature"):
+        extra = set(mark.kwargs) - {"name", "rule"}
+        if extra or len(mark.args) > 1:
+            raise TypeError(f"feature(name, rule=...): unknown {sorted(extra) or mark.args[1:]}")
+
+
 def base_record(item: pytest.Item) -> dict[str, Any]:
-    mark = item.get_closest_marker("feature")
+    feature, rule = feature_and_rule(item)
     callspec = getattr(item, "callspec", None)
     return {
-        "feature": str(mark.args[0] if mark.args else mark.kwargs.get("name", "General")) if mark else "General",
+        "feature": feature,
+        "rule": rule,
         "title": scenario_title(item),
         "file": Path(item.location[0]).as_posix(),
         "line": item.location[1] or 0,
@@ -81,6 +103,7 @@ class Collector:
                 rec["reason"] = "expected to fail" + (f": {why}" if why else "")
             else:
                 rec["reason"] = str(longrepr[2]).removeprefix("Skipped: ") if isinstance(longrepr, tuple) else ""
+                rec["status"] = "planned" if rec["reason"] == PLANNED else "skipped"
 
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
         opt = session.config.option
@@ -111,7 +134,9 @@ def code(text: str) -> str:
 
 
 def _worst(statuses: list[str]) -> str:
-    return "failed" if "failed" in statuses else "skipped" if all(s == "skipped" for s in statuses) else "passed"
+    if "failed" in statuses:
+        return "failed"
+    return next((one for one in ("skipped", "planned") if all(s == one for s in statuses)), "passed")
 
 
 SCOPE = (
@@ -138,12 +163,14 @@ def render(records: list[dict[str, Any]], out: Path, root: Path, deselected: int
     if partial:
         why = " and ".join(partial)
         lines += ["> [!WARNING]", f"> Partial run: {why}, so this document shows only the scenarios that ran.", ""]
-    lines += ["| Feature | Scenarios | Cases | ✅ Passed | ❌ Failed | ⏭️ Skipped |", "|---|---:|---:|---:|---:|---:|"]
-    totals = [0, 0, 0, 0, 0]
+    shown = [s for s in ICON if s != "planned" or any(r["status"] == s for r in records)]
+    names = ["Scenarios", "Cases", *(f"{ICON[s]} {s.capitalize()}" for s in shown)]
+    lines += [f"| Feature | {' | '.join(names)} |", "|---|" + "---:|" * len(names)]
+    totals = [0] * len(names)
     for f in features:
         keys = [k for k in scenarios if k[0] == f]
         cases = [r for k in keys for r in scenarios[k]]
-        row = [len(keys), len(cases), *(sum(r["status"] == s for r in cases) for s in ICON)]
+        row = [len(keys), len(cases), *(sum(r["status"] == s for r in cases) for s in shown)]
         totals = [a + b for a, b in zip(totals, row, strict=True)]
         lines.append(f"| {cell(f)} | " + " | ".join(map(str, row)) + " |")
     lines.append("| **Total** | " + " | ".join(map(str, totals)) + " |")
@@ -155,9 +182,15 @@ def render(records: list[dict[str, Any]], out: Path, root: Path, deselected: int
         keys = sorted(
             (k for k in scenarios if k[0] == f), key=lambda k: (k[1], min(r["line"] for r in scenarios[k]), k[2])
         )
-        for k in keys:
-            cases = sorted(scenarios[k], key=lambda r: (r["case_order"], r["case"], r["nodeid"]))
-            lines += _scenario(cases, out, root)
+        background = _background([r for k in keys for r in scenarios[k]])
+        if background:
+            lines += ["", "**Background**, true for every scenario here:", "", *_steps(background, "")]
+        rule = {k: next((r["rule"] for r in scenarios[k] if r.get("rule")), "") for k in keys}
+        for heading in dict.fromkeys(["", *rule.values()]):  # what belongs to no rule comes first
+            lines += ["", f"### Rule: {cell(heading)}"] if heading else []
+            for k in (k for k in keys if rule[k] == heading):
+                cases = sorted(scenarios[k], key=lambda r: (r["case_order"], r["case"], r["nodeid"]))
+                lines += _scenario(cases, out, root, "####" if heading else "###", len(background))
     return _without_folders("\n".join(lines) + "\n", root)
 
 
@@ -174,21 +207,49 @@ def _without_folders(text: str, root: Path) -> str:
     return text
 
 
-def _scenario(cases: list[dict[str, Any]], out: Path, root: Path) -> list[str]:
-    first = next((c for c in cases if c["status"] == "failed"), next((c for c in cases if c["steps"]), cases[0]))
-    status = _worst([c["status"] for c in cases])
-    lines = ["", f"### {ICON[status]} {first['title']}", ""]
-    if status == "skipped":
-        lines.append(f"*Skipped: {first['reason'] or 'no reason given'}*")
-    for s in first["steps"]:
+def _background(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The Givens that fixtures told, when every scenario of a feature begins with the same ones."""
+    told = [r["steps"] for r in records if r["steps"]]
+    if len({r["group"] for r in records}) < 2 or not told:
+        return []
+    same = []
+    for steps in zip(*told, strict=False):
+        first = steps[0]
+        if first["keyword"] != "Given" or not all(s.get("setup") and s["status"] == "passed" for s in steps):
+            break
+        if any((s["text"], s.get("table")) != (first["text"], first.get("table")) for s in steps):
+            break
+        same.append(first)
+    return same
+
+
+def _steps(steps: list[dict[str, Any]], error: str) -> list[str]:
+    lines: list[str] = []
+    before = ""
+    for s in steps:
+        word = "And" if s["keyword"] == before and not s.get("after") else s["keyword"]  # sent by a message: by itself
+        before = s["keyword"]
         link = f" *(after: {cell(s['after'])})*" if s.get("after") else ""
-        if s["status"] == "passed":
-            lines.append(f"- **{s['keyword']}** {cell(s['text'])}{link}")
-        else:
-            lines.append(f"- ❌ **{s['keyword']}** {cell(s['text'])}{link}")
-            lines.append(f"  <br>{code(s['detail'] or first['error'])}")
+        lines.append(f"- {'' if s['status'] == 'passed' else '❌ '}**{word}** {cell(s['text'])}{link}")
+        if s.get("table"):
+            head, *rows = ["  | " + " | ".join(map(cell, row)) + " |" for row in s["table"]]
+            lines += ["", head, "  |" + "---|" * len(s["table"][0]), *rows, ""]
+        if s["status"] != "passed":
+            lines.append(f"  <br>{code(s['detail'] or error)}")
             if not s.get("late"):
                 lines.append("  <br>*The test stopped here.*")
+    return lines
+
+
+def _scenario(cases: list[dict[str, Any]], out: Path, root: Path, level: str, told: int) -> list[str]:
+    first = next((c for c in cases if c["status"] == "failed"), next((c for c in cases if c["steps"]), cases[0]))
+    status = _worst([c["status"] for c in cases])
+    lines = ["", f"{level} {ICON[status]} {first['title']}", ""]
+    if status == "skipped":
+        lines.append(f"*Skipped: {first['reason'] or 'no reason given'}*")
+    if status == "planned":
+        lines += ["*Planned: nobody has built this yet.*", ""]
+    lines += _steps(first["steps"][told:], first["error"])
     if first["status"] == "failed" and first["error"] and all(s["status"] == "passed" for s in first["steps"]):
         lines.append(f"- ❌ {code(first['error'])}")
     if len(cases) > 1 or cases[0]["params"]:

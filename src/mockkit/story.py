@@ -14,6 +14,8 @@ writes the scenarios as a document (see mockkit.stories_doc).
 
 from __future__ import annotations
 
+import ast
+import functools
 import inspect
 import itertools
 import json
@@ -23,7 +25,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
@@ -53,6 +55,7 @@ from .flow import (
 from .flow import Consumer as Consumer  # also imported from here (cases.py)
 from .flow import LambdaContext as LambdaContext
 from .spec import MockError, either
+from .weak import _tree as source_tree
 
 if TYPE_CHECKING:
     from .router import Refusal, Router
@@ -63,7 +66,8 @@ P = ParamSpec("P")
 T = TypeVar("T")
 
 feature = pytest.mark.feature
-"""`@feature("Stock")`: groups scenarios in the document (a registered pytest marker, so `-m feature` works)."""
+"""`@feature("Stock")`: groups scenarios in the document (a registered pytest marker, so `-m feature` works).
+`@feature(rule="Never sell what is not there")`: the business rule that a scenario is an example of."""
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,7 @@ class Fact:
 
     text: str
     stub: str | dict | list[str | dict] | None = None
+    table: list[dict[str, Any]] | None = None  # shown under the text
 
 
 @dataclass(eq=False)
@@ -86,6 +91,8 @@ class Step:
     stubs: list[str] = field(default_factory=list)
     detail: str = ""
     after: str = ""  # a step run by a message: the step that sent it
+    table: list[list[str]] = field(default_factory=list)  # the names of the columns, then the rows
+    setup: bool = False  # told by a fixture, before the test itself
     late: bool = False  # the problem was found after later steps ran (teardown checks, an unchecked error)
     marks: tuple[int, int] = (0, 0)  # contract violations and unmatched HTTP calls seen when the step started
     ended: tuple[int, int] | None = None  # the same counts when it ended (When steps): steps can run inside others
@@ -101,6 +108,8 @@ class Step:
             "detail": self.detail,
             "late": self.late,
             "after": self.after,
+            "table": self.table,
+            "setup": self.setup,
         }
 
 
@@ -169,6 +178,10 @@ class Story:
         self._outer: Step | None = None  # the step of the test itself, for messages sent from other threads
         self._groups = itertools.count(1)
         self._in_then = False
+        self._idle: list[Step] = []  # a Then or a When with no `with` and no action: only words
+        self._empty: list[Step] = []  # a Then whose block holds only `pass`
+        self.in_test = False  # the test itself runs: what was told before came from fixtures
+        self.planned = False  # nothing but words so far
         self._broken: BaseException | None = (
             None  # a consumer's error under "at_once": raised after the sender returned
         )
@@ -191,15 +204,17 @@ class Story:
         *,
         stub: str | dict | list[str | dict] | None = None,
         run: Callable[[], Any] | None = None,
+        table: list[dict[str, Any]] | None = None,
     ) -> None:
         """A precondition, in business words. `stub` names mock files by business fact: `"stock/kettles_12"` is
         `mocks/stock/kettles_12.json` next to the test; a dict is a mock document built in Python. `run` sets things
-        up with code, e.g. `run=lambda: mockkit.table("stock", {"pk": "kettle", "qty": 12})` with moto."""
+        up with code, e.g. `run=lambda: mockkit.table("stock", {"pk": "kettle", "qty": 12})` with moto. `table`, a list
+        of dicts, is shown under the text; use the same list in `run` or `stub`, so that both say the same."""
         __tracebackhide__ = True
-        if isinstance(fact, Fact) and stub is not None:
-            raise TypeError("given(Fact(...), stub=...): put the stub inside the Fact, not both")
+        if isinstance(fact, Fact) and (stub is not None or table is not None):
+            raise TypeError("given(Fact(...), stub=... or table=...): put it inside the Fact, not both")
         text, stubs = (fact.text, fact.stub) if isinstance(fact, Fact) else (fact, stub)
-        step = self._start("Given", text)
+        step = self._start("Given", text, fact.table if isinstance(fact, Fact) else table)
         try:
             for i, s in enumerate(stubs if isinstance(stubs, list) else ([] if stubs is None else [stubs])):
                 before = len(self.kit.aws.entries), len(self.kit.http.entries), len(self.kit.mysql.entries)
@@ -251,6 +266,7 @@ class Story:
         result: Result[Any] = Result(step, self)
         self._results.append(result)
         if action is None:
+            self._idle.append(step)  # until its block starts
             return _WhenBlock(self, result)
         try:
             with self._inside(step):
@@ -1011,11 +1027,19 @@ class Story:
         return line
 
     # -- then ---------------------------------------------------------------------------------------------------
+    def then(self, text: str, *, table: list[dict[str, Any]] | None = None) -> AbstractContextManager[None]:
+        """An expected outcome, in business words; put plain `assert`s inside the block. `table`, a list of dicts, is
+        shown under the text."""
+        step = self._start("Then", text, table)
+        self._idle.append(step)  # until its block starts
+        caller = sys._getframe(1)
+        if caller.f_lineno in _empty_blocks(caller.f_code.co_filename):
+            self._empty.append(step)
+        return _ThenBlock(self, step)
+
     @contextmanager
-    def then(self, text: str) -> Iterator[None]:
-        """An expected outcome, in business words; put plain `assert`s inside the block."""
+    def _checking(self, step: Step) -> Iterator[None]:
         __tracebackhide__ = True
-        step = self._start("Then", text)
         self._in_then = True
         try:
             yield
@@ -1040,9 +1064,11 @@ class Story:
             self._in_then = False
 
     # -- bookkeeping --------------------------------------------------------------------------------------------
-    def _start(self, keyword: str, text: str) -> Step:
+    def _start(self, keyword: str, text: str, table: Any = None) -> Step:
+        rows = _rows(table, text)
         self.kit.weather.resting = keyword != "When"  # what prepares or checks is not the code under test
-        step = Step(keyword, text, marks=(len(self.kit.http.contract_violations), len(self.kit.http.unmatched)))
+        marks = len(self.kit.http.contract_violations), len(self.kit.http.unmatched)
+        step = Step(keyword, text, marks=marks, table=rows, setup=not self.in_test)
         self.steps.append(step)
         return step
 
@@ -1078,6 +1104,33 @@ class Story:
             elif problem not in step.detail:
                 step.detail += f"; {problem}"
 
+    def check_steps(self) -> None:
+        """At the end of the test: a step that did nothing must not count as passed (in Cucumber: undefined)."""
+        __tracebackhide__ = True
+        if any(r._error is not None and not r._checked for r in self._results):
+            return  # `check_results` fails with that error, which says more
+        why = {
+            id(s): f"{s.keyword} {s.text!r} did nothing: "
+            + ("write `with story.then(...):` and check the outcome in the block" if s.keyword == "Then" else "")
+            + (
+                "pass the action, story.when(text, action, ...), or write `with story.when(...):`"
+                if s.keyword == "When"
+                else ""
+            )
+            for s in self._idle
+        }
+        why.update({id(s): f"Then {s.text!r} checks nothing: its block is empty" for s in self._empty})
+        found = [s for s in self.steps if id(s) in why]
+        if not found:
+            return
+        error = MockError(
+            "\n".join(why[id(s)] for s in found) + "\nA story that is only planned holds nothing but its sentences: no "
+            "code, no stubs"
+        )
+        for s in found:
+            s.status, s.detail, s.late = "failed", why[id(s)].split(": ", 1)[1], s is not self.steps[-1]
+        raise error
+
     def check_results(self) -> None:
         """An action that raised and was never looked at fails the test with its own error."""
         __tracebackhide__ = True
@@ -1108,10 +1161,88 @@ class Story:
             lines.append(f"{icon[s.status]} {s.keyword} {s.text}" + (f"  — {s.detail}" if s.detail else ""))
             if s.after:
                 lines[-1] += f"\n   after: {s.after}"
+            lines += [f"     {line}" for line in _aligned(s.table)]
             if s.status != "passed" and not s.late:
                 lines.append("   (the test stopped here)")
                 break
         return "\n".join(lines)
+
+
+def _rows(table: Any, text: str) -> list[list[str]]:
+    """The table of a step: the names of its columns, then its rows."""
+    if table is None:
+        return []
+    good = isinstance(table, list) and table and all(isinstance(r, dict) and r for r in table)
+    if not good:
+        raise TypeError(f"{text!r}: table= takes a list of dicts, one for each row; got {table!r}")
+    names = list(dict.fromkeys(name for row in table for name in row))
+    return [[str(n) for n in names], *([str(row.get(n, "")) for n in names] for row in table)]
+
+
+def _aligned(table: list[list[str]]) -> list[str]:
+    wide = [max(len(row[i]) for row in table) for i in range(len(table[0]))] if table else []
+    return ["| " + " | ".join(c.ljust(w) for c, w in zip(row, wide, strict=True)) + " |" for row in table]
+
+
+@functools.lru_cache(maxsize=512)
+def _empty_blocks(file: str) -> frozenset[int]:
+    """Lines of a test file with a `.then(...)` whose `with` block holds nothing: `pass`, `...` or a comment as text."""
+    try:
+        tree = ast.parse(Path(file).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return frozenset()
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.With, ast.AsyncWith)) and all(_nothing(x) for x in node.body):
+            for call in (i.context_expr for i in node.items):
+                if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "then":
+                    lines.update(range(call.lineno, (call.end_lineno or call.lineno) + 1))
+    return frozenset(lines)
+
+
+def _nothing(node: ast.stmt) -> bool:
+    return isinstance(node, ast.Pass) or (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))
+
+
+def only_words(function: Any) -> bool:
+    """Is the test nothing but sentences: `story.given("...")`, `story.when("...")`, `story.then("...")`? Then somebody
+    has planned it, and nobody has built it. False when its source cannot be read."""
+    tree = source_tree(getattr(function, "__func__", function))
+    body = (
+        next((n.body for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))), [])
+        if tree
+        else []
+    )
+    told = [n for n in body if not _nothing(n)]
+    return bool(told) and all(_is_sentence(n) for n in told)
+
+
+def _is_sentence(node: ast.stmt) -> bool:
+    call = node.value if isinstance(node, ast.Expr) else None
+    return (
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr in ("given", "when", "then")
+        and isinstance(call.func.value, ast.Name)
+        and call.func.value.id == "story"
+        and len(call.args) == 1
+        and isinstance(call.args[0], (ast.Constant, ast.JoinedStr))
+        and all(k.arg == "table" for k in call.keywords)
+    )
+
+
+class _ThenBlock:
+    def __init__(self, story: Story, step: Step) -> None:
+        self.story, self.step = story, step
+        self._block = story._checking(step)
+
+    def __enter__(self) -> None:
+        self.story._idle.remove(self.step)
+        self._block.__enter__()
+
+    def __exit__(self, kind: type[BaseException] | None, e: BaseException | None, tb: Any) -> bool | None:
+        __tracebackhide__ = True
+        return self._block.__exit__(kind, e, tb)
 
 
 def _short(text: str) -> str:
@@ -1125,6 +1256,7 @@ class _WhenBlock:
         self.story, self.result = story, result
 
     def __enter__(self) -> Result[Any]:
+        self.story._idle.remove(self.result._step)
         self._inside = self.story._inside(self.result._step)
         self._inside.__enter__()
         return self.result
