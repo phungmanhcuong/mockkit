@@ -16,7 +16,8 @@ from .calllog import transcript
 from .jsonnet import imports, is_jsonnet
 from .limits import mode
 from .spec import either, env_flag, peek
-from .story import Story
+from .stories_doc import PLANNED, check_feature
+from .story import Story, only_words
 from .weak import HINT, Fixtures, Seen, judge, sent_twice, unseen
 from .weak import mode as weak_mode
 from .weather import Weather, effects
@@ -263,7 +264,10 @@ def pytest_configure(config: pytest.Config) -> None:
         '(docs/permissions.md); weather=, seed=: what AWS may do (docs/weather.md); weak="off": the test may pass '
         "whatever the code does (docs/which-mock.md)",
     )
-    config.addinivalue_line("markers", "feature(name): the business feature a story scenario belongs to")
+    config.addinivalue_line(
+        "markers",
+        "feature(name, rule=None): the business feature a story scenario belongs to, and the rule it is an example of",
+    )
     config.addinivalue_line("markers", "no_mockkit: with ini mockkit_auto, leave this test without the mocks")
     if config.getoption("mockkit_fill") and config.getoption("mockkit_record"):
         raise pytest.UsageError("--mockkit-fill and --mockkit-record both write the mock file: use one at a time")
@@ -360,6 +364,7 @@ OPTIONS = (  # of the marker
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
+_IN_TEST = pytest.StashKey[bool]()  # the test itself has started: its fixtures are done
 _WEATHER = pytest.StashKey[Weather]()
 
 
@@ -758,10 +763,17 @@ def _no_orphans(request: pytest.FixtureRequest) -> None:
 def pytest_runtest_call(item: pytest.Item) -> Generator[None, Any, None]:
     """The mock file's `expect` checks run when the test body has passed, with the mocks still on, so a broken
     expectation is a failure of the test itself (and an xfail test stays an xfail)."""
+    item.stash[_IN_TEST] = True
+    if (told := item.stash.get(_STORY, None)) is not None:
+        told.in_test = True
     outcome: Any = yield
-    kit = item.stash.get(_KIT, None)
+    kit, story = item.stash.get(_KIT, None), item.stash.get(_STORY, None)  # also `request.getfixturevalue("story")`
     if kit is not None and outcome.excinfo is None:
         try:
+            if story is not None and not item.get_closest_marker("xfail") and only_words(getattr(item, "obj", None)):
+                pytest.skip(PLANNED)
+            if story is not None:
+                story.check_steps()
             kit.check_expect()
         except BaseException as e:
             outcome.force_exception(e)
@@ -874,6 +886,8 @@ def story(request: pytest.FixtureRequest, mockkit: Kit) -> Iterator[Story]:
         root=Path(request.config.rootpath),
         mocks_dir=str(request.config.getini("mockkit_mocks_dir")),
     )
+    check_feature(request.node)
+    st.in_test = request.node.stash.get(_IN_TEST, False)
     request.node.stash[_STORY] = st
     yield st
     if request.node.stash.get(_FAILED, False):  # failed, skipped or xfailed: that outcome stands
