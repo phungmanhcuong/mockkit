@@ -1069,7 +1069,7 @@ class Story:
             (step_at(i, 1), f"no stub matched HTTP {r['method']} {r['path']}") for i, r in enumerate(http.unmatched)
         ]
         for s in self.steps if unused else []:
-            late += [(s, f"stub {e['_src']} was never used") for e in s.entries if e["_used"] == 0]
+            late += [(s, f"stub {e['_src']} was never used") for e in s.entries if not (e["_used"] or e.get("lenient"))]
         for step, problem in late:
             if step is None:
                 continue
