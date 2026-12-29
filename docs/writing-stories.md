@@ -36,9 +36,9 @@ def test_customer_cannot_reserve_more_than_in_stock(story):
 
 ## The `story` fixture
 
-Set up mockkit as in [Getting started](getting-started.md) (fake AWS credentials and region in a `conftest.py`; the
-plugin answers boto3 calls itself, no `endpoint_url` needed). Then ask for `story` in the test. It comes with mockkit's plugin and uses the same `mockkit` fixture underneath, so the
-test still fails when a stub is never used or a request breaks an OpenAPI contract.
+Set up mockkit as in [Getting started](getting-started.md) (the plugin answers boto3 calls itself, no `endpoint_url`
+needed). Then ask for `story` in the test. It comes with mockkit's plugin and uses the same `mockkit` fixture underneath,
+so the test still fails when a stub is never used or a request breaks an OpenAPI contract.
 
 ## Given: stubs named by business fact
 

@@ -16,6 +16,7 @@ below say what your code must have sent.
 | `ArgumentCaptor` | the list that `verify` returns, `mockkit.calls` | each call has `.request` |
 | argument matchers | `match=` (the stub match language) and `{"$unordered": [...]}` | |
 | `argThat(...)`, `assertArg(...)` | a function in `match` | [True, False or a failed assert](reference.md#a-function-as-a-check) |
+| `mockStatic(Payment.class)`, `doThrow(...).when(spy)` | `mockkit.replace("payment.charge", raises=Declined)` | [a Python function gives way](reference.md#a-python-function-in-the-way), its arguments checked |
 | `mockingDetails(mock).printInvocations()` | printed under a failed test | [what was sent](#when-a-test-fails) |
 | `verifyNoMoreInteractions(mock)` | a note at the end of the run | only for a request [sent twice](which-mock.md#a-request-sent-twice) |
 | `lenient()` | `"lenient": true` on a stub | unused is fine |
@@ -291,7 +292,7 @@ see the first five and the last fifteen.
 
 | Mockito / PowerMock | Why not |
 |---|---|
-| Fixed ids (`mockStatic(UUID.class)`) | `monkeypatch` does it; `$regex` and `${name}` check ids without it. For the time there is [`mockkit.clock`](flows.md#time) |
+| Fixed ids (`mockStatic(UUID.class)`) | `mockkit.replace("uuid.uuid4", returns=...)` or `monkeypatch` does it; `$regex` and `${name}` check ids without it. For the time there is [`mockkit.clock`](flows.md#time) |
 | `spy()` on a real HTTP service | it could send real payments from a test. For AWS, [moto](flows.md#moto) can answer the calls no stub matches, if you turn it on; otherwise such a call fails |
 | Skipping import-time code | boto3 clients made at import time are already answered |
 | `verifyNoMoreInteractions()` in every test | Mockito's own docs advise against it. Use `verify` with a count for the calls that matter: a second call to a stub without `times` passes, and so does a "no stub" error that your code catches in the test's own thread. The same `POST` or message sent twice is [noted](which-mock.md#a-request-sent-twice) |

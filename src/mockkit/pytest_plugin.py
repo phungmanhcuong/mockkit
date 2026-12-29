@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from . import Kit, MockError
+from . import Kit, MockError, aws_defaults, waits
 from .calllog import transcript
 from .jsonnet import imports, is_jsonnet
 from .limits import mode
@@ -104,6 +104,19 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "a test that checks nothing, and in a run of all tests a request that none of them looks at "
         "(docs/which-mock.md): fail (default), note, off; for one test the marker's weak= wins",
         default="fail",
+    )
+    parser.addini(
+        "mockkit_sleep",
+        "real (default), or skip: time.sleep of the code returns at once, and mockkit.waits holds the seconds; the "
+        "marker's sleep= wins",
+        default="real",
+    )
+    parser.addini(
+        "mockkit_fake_aws",
+        "true (default): tests without a Region get us-east-1, and tests without AWS keys, or with real ones from your "
+        "shell, get fake keys; what the project sets itself stays",
+        type="bool",
+        default=True,
     )
     parser.addini(
         "mockkit_complete_answers",
@@ -248,8 +261,11 @@ def pytest_configure(config: pytest.Config) -> None:
     try:
         effects(config.getoption("mockkit_weather"), "--mockkit-weather")
         _weak(config)
+        waits.mode(str(config.getini("mockkit_sleep")).strip().lower(), "ini mockkit_sleep")
     except MockError as e:
         raise pytest.UsageError(str(e)) from None
+    if config.getini("mockkit_fake_aws") and not record:
+        config.add_cleanup(aws_defaults.with_region())
     if config.getoption("mockkit_seed") is None:  # pytest-xdist: the workers take the controller's
         sent = getattr(config, "workerinput", {}).get("mockkit_seed")
         config.option.mockkit_seed = random.randrange(1_000_000) if sent is None else sent
@@ -257,7 +273,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "mockkit(*files, strict=True, moto=[], env={}, aws=True, tls=False): mock files (paths relative to the "
         'test file), moto services, environment variables ("{url}" = the HTTP server, "{ca}" = its CA file with '
-        "tls=True), aws=False leaves AWS to another tool, leave= the services in its list, tls=True serves HTTPS; "
+        "tls=True), aws=False leaves AWS to another tool, leave= the services in its list, tls=True serves HTTPS, "
+        'sleep="skip": time.sleep returns at once; '
         "require_sigv4=, sigv4_credentials=, "
         "opensearch= set the HTTP server up (docs/opensearch.md); deny=, policy= refuse AWS calls "
         '(docs/permissions.md); weather=, seed=: what AWS may do (docs/weather.md); weak="off": the test may pass '
@@ -357,6 +374,7 @@ OPTIONS = (  # of the marker
     "hosts",
     "leave",
     "weak",
+    "sleep",
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
@@ -437,6 +455,14 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         ),
         _weak(request.config),
     )
+    sleep = next(
+        (
+            waits.mode(m.kwargs["sleep"], "@pytest.mark.mockkit: sleep=")
+            for m in _markers(request.node)
+            if "sleep" in m.kwargs
+        ),
+        waits.mode(str(request.config.getini("mockkit_sleep")).strip().lower(), "ini mockkit_sleep"),
+    )
     env = _env(request)  # checked before the mocks start, so a mistake cannot leave them on
     hosts = [h for m in _markers(request.node) for h in _hosts(m)]  # of the test, its class and its module
     kit = Kit(
@@ -456,11 +482,18 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         weather=weather,
         hosts=list(dict.fromkeys(hosts)),
         leave=leave,
+        sleep=sleep,
         **server,
     )
     for names, given in files:
         kit.load_files(names, given)
     kit.where = request.node.nodeid
+    if aws and not (record or leave) and request.config.getini("mockkit_fake_aws"):
+        fake, drop = aws_defaults.environment()
+        for k in drop:
+            monkeypatch.delenv(k)
+        for k, v in fake.items():
+            monkeypatch.setenv(k, v)
     for k, v in kit.environment(env, "before").items():  # e.g. the region the resources are made in
         monkeypatch.setenv(k, v)
     kit.__enter__()
@@ -931,6 +964,7 @@ class CaseItem(pytest.Item):
             strict_age=self.config.getoption("mockkit_strict_age"),
             weather=_weather(self),
             leave=self.config.getini("mockkit_leave"),
+            sleep=str(self.config.getini("mockkit_sleep")).strip().lower(),
             seen=self.config.stash.setdefault(_REQUESTS, {}),
         )
         self.user_properties += [(_NOTE, n) for n in notes]

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import waits
 from .access import rules
 from .age import doubts
 from .aws import AwsMock, service_model, typed_value, write_recording
@@ -21,6 +22,7 @@ from .http import HttpMock, SigV4Credentials
 from .jsonnet import HOW, is_jsonnet, takes_values
 from .mysql import MysqlMock
 from .races import Meeting, together
+from .replace import Replacement
 from .scene import KEYS as SCENE_KEYS
 from .scene import Scene
 from .spec import MockError, Reading, check_operators, load, never_used, peek, prepare_doc, put_first, with_checks
@@ -60,6 +62,7 @@ class Kit:
         values: dict[str, Any] | None = None,
         hosts: list[str] | tuple[str, ...] = (),
         leave: list[str] | tuple[str, ...] = (),
+        sleep: str = "real",
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -124,6 +127,9 @@ class Kit:
         self.looked_at: set[int] = set()  # numbers of the calls that `verify` returned
         self.looked_at_all = False  # the test read `calls`, or functions received the messages it sent
         self.counted = False  # `verify` or `in_order` was used
+        self.replaced: list[Replacement] = []  # Python functions, newest last (see replace.py)
+        self._sleep = waits.mode(sleep, "sleep=")
+        self.waits: list[float] = []  # seconds the code would have slept, with sleep="skip"
         self._entered = self._settled = False
         self._file_limits = False  # a file set `limits`: the first one (the test's own) wins over later files
         self.meetings: list[Meeting] = []
@@ -462,6 +468,8 @@ class Kit:
                     finally:
                         self._restore_env()
             raise
+        if self._sleep == "skip":
+            waits.start(self)
         self._entered = True
         return self
 
@@ -558,6 +566,7 @@ class Kit:
             # for an answer still running, not for unused stubs
             if not self._settled:
                 self._wait_for_unused(failed=exc_type is not None)
+            waits.stop(self)
             if exc_type is None and not self.record and self.scene.has_expect and not self.scene.checked:
                 expected = self._expect_problems()  # `with Kit(...)` without the plugin
         finally:
@@ -571,6 +580,9 @@ class Kit:
                     if self.aws_on:
                         self.aws.__exit__(exc_type, *rest)
                 finally:
+                    waits.stop(self)
+                    for r in reversed(self.replaced):  # of two for one function, the older one kept the real one
+                        r.stop()
                     try:
                         self._stop_moto()
                     finally:
@@ -890,6 +902,38 @@ class Kit:
         with mock._lock:  # before those of the files and before every `answer`: in Mockito the last stubbing wins
             put_first(mock.entries)
 
+    def replace(
+        self,
+        target: str,
+        *,
+        returns: Any = None,
+        raises: BaseException | type[BaseException] | None = None,
+        runs: Callable[..., Any] | None = None,
+        times: int | None = None,
+        lenient: bool = False,
+    ) -> Replacement:
+        """A Python function gives way until the test ends: `replace("payment.charge", returns="ok")`,
+        `raises=Declined`, or `runs=fn` with the same arguments; without one of them it returns None. For what
+        mockkit cannot answer
+        (mail, a printer) and for a crash in the middle: what the function itself does is no longer tested.
+
+        A call that the real function would not take is a TypeError, a replacement nobody used fails the test (unless
+        `lenient`), and `verify` and `in_order` know its calls by `target`. `times=1` answers one call, then the real
+        function is back. The returned object has the real function as `.original`."""
+        import sys
+
+        caller = sys._getframe(1)
+        src = f"{Path(caller.f_code.co_filename).name}:{caller.f_lineno}: replace {target}"
+        if sum(x is not None for x in (returns, raises, runs)) > 1:
+            raise MockError(f"{src}: give one of returns, raises and runs")
+        if times is not None and (isinstance(times, bool) or not isinstance(times, int) or times < 1):
+            raise MockError(f"{src}: times must be a whole number of calls, 1 or more; got {times!r}")
+        new = Replacement(
+            target, self.log, src, returns=returns, raises=raises, runs=runs, times=times, lenient=lenient
+        )
+        self.replaced.append(new)
+        return new
+
     def answer(
         self,
         target: str,
@@ -995,6 +1039,16 @@ class Kit:
         self.log.in_order(picked, snapshot)
         self.counted = True
 
+    def _parse(self, target: str) -> tuple[str, str, Any]:
+        """A target of `verify` and `in_order`; a function that this test replaced goes by its own name."""
+        mine = list(dict.fromkeys(r.target for r in self.replaced))
+        if target in mine:
+            return "python", target, None
+        try:
+            return parse_target(target)
+        except MockError as e:
+            raise MockError(f"{e}; replaced in this test: {', '.join(mine)}") from None if mine else e
+
     def _selector(
         self, target: str | None, stub: str | None, match: Any, plain: bool
     ) -> tuple[Any, str, Any, Any, Any]:
@@ -1002,7 +1056,7 @@ class Kit:
 
         tests: list[Callable[[Call], bool]] = []
         label = ""
-        kind, name, rx = parse_target(target) if target is not None else (None, None, None)
+        kind, name, rx = self._parse(target) if target is not None else (None, None, None)
         if target is not None:
             label = name or ""
             if kind == "aws" and label.split(".")[0] in self.leave:
@@ -1010,8 +1064,8 @@ class Kit:
                     f"{label}: {label.split('.')[0]} is left to another tool, so mockkit does not see its calls; ask "
                     f"that tool"
                 )
-            if kind == "aws":
-                tests.append(lambda c: c.target == name)
+            if kind in ("aws", "python"):
+                tests.append(lambda c: c.kind == kind and c.target == name)
             else:
                 method = (name or "").split(" ")[0]
 
@@ -1031,7 +1085,7 @@ class Kit:
             tests.append(lambda c: c.stub == stub)
             label = f"{label} (stub {stub})" if label else f"stub {stub}"
         if plain:
-            if kind == "http":
+            if kind in ("http", "python"):
                 raise MockError(f"{label}: plain= is for AWS calls (DynamoDB values as plain JSON)")
             if kind is None:  # stub= only: the stub says which operation
                 entry = next((e for e in self.aws.entries if e.get("name") == stub), None)
@@ -1140,7 +1194,7 @@ class Kit:
             raise MockError(f"stub {stub!r} answers {answers}, not {label}")
 
     def _fits(self, c: Call, want: Any) -> bool:
-        if c.kind == "aws":
+        if c.kind in ("aws", "python"):
             from .spec import matches
 
             return matches(want, c.request)
@@ -1148,7 +1202,7 @@ class Kit:
 
     @staticmethod
     def _why(c: Call, want: Any, mismatch: Any) -> str:
-        if c.kind == "aws":
+        if c.kind in ("aws", "python"):
             return str(mismatch(want, c.request))
         req = c.request
         for part in ("json", "query"):
@@ -1210,7 +1264,12 @@ class Kit:
         end = start + (self.settle if self.strict and not self.record and not failed else 0.0)
         while time.monotonic() < end:
             seen = self.log.rev
-            if not self.aws.unused() + self.http.unused() + self._mysql_unused():
+            if (
+                not self.aws.unused()
+                + self.http.unused()
+                + self._mysql_unused()
+                + [r for r in self.replaced if r.unused]
+            ):
                 break
             self.log.wait_for_more(seen, end - time.monotonic())
         # last: an answer still being worked out in another thread (checked after the stubs, so a call that took
@@ -1259,6 +1318,7 @@ class Kit:
         problems = self._thread_errors()
         problems += [p for m in self.meetings if (p := m.problem())]
         problems += [f"unused stub {s}" for s in self.aws.unused() + self.http.unused() + self._mysql_unused()]
+        problems += [f"unused {r.src}: nobody called it" for r in self.replaced if r.unused]
         problems += self._url_hint()
         problems += [
             f"no stub matched HTTP {r['method']} {r['path']} query={_tidy_query(r['query'])}"

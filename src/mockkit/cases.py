@@ -447,6 +447,7 @@ def run(
     strict_age: bool | int = False,
     weather: Any = None,
     leave: list[str] | tuple[str, ...] = (),
+    sleep: str = "real",
     seen: dict[str, Seen] | None = None,
 ) -> list[str]:
     """Run one case: mocks on, call, compare. Raises CaseFailed (or MockError for a mock problem) when it fails;
@@ -463,6 +464,7 @@ def run(
         strict_age=strict_age,
         weather=weather,
         leave=leave,
+        sleep=sleep,
     )
     kit.where, kit.expects_error = f"{c.file.name}: case {c.name!r}", c.raises is not None
     problem: str | None = None

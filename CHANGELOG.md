@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Less need for monkeypatch
+- **Added**
+  - `mockkit.replace("payment.charge", returns="ok")`: a Python function gives way for one test. Its arguments are checked, one
+    that nobody calls fails the test, and `verify` and `in_order` know it
+    ([reference](docs/reference.md#a-python-function-in-the-way)).
+  - `sleep="skip"` on the marker and `Kit`, or `mockkit_sleep = skip`: the code does not wait, the clock of the test moves on,
+    and `mockkit.waits` holds the seconds ([reference](docs/reference.md#nobody-waits)).
+- **Changed**
+  - A test needs no Region and no AWS keys of its own: `us-east-1` and fake keys where there are none. Real keys from the shell
+    are taken away while a test runs. What a project sets stays; off with `mockkit_fake_aws = false`
+    ([reference](docs/reference.md#region-and-keys)).
+
 ### Learned from Mockito
 - **Added**
   - A function as a value of `match` in `mockkit.stub`, `answer` and `verify`: `{"cents": lambda c: c > 0}`. Before, it never

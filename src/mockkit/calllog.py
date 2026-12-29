@@ -61,6 +61,8 @@ def sent(c: Call) -> str:
         if c.request["query"]:
             parts.append("?" + urlencode(_open(c.request["query"]), doseq=True, safe="*"))
         body = c.request["json"] if c.request["json"] is not None else c.request["body"] or None
+    elif c.kind == "python":
+        body = c.request or None
     if body is not None:
         seen = _open(body)
         parts.append(seen if isinstance(seen, str) else json.dumps(seen, ensure_ascii=False, default=repr))

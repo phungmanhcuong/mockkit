@@ -23,6 +23,10 @@ Google's testing book gives the same order: real code first, then a
 [fake that behaves like the real thing, then stubs](https://abseil.io/resources/swe-book/html/ch13.html), and checks of
 calls mostly for calls that change something outside.
 
+**And your own Python functions?** Let them run. A test that replaces them proves little, and breaks with the first cleaning.
+Two cases are left for [`mockkit.replace`](reference.md#a-python-function-in-the-way): something that mockkit cannot answer
+(mail, a printer), and a crash in the middle of the work.
+
 ## One example of each
 
 All of them run in CI: [examples/which](../examples/which).
