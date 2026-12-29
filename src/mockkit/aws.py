@@ -904,13 +904,18 @@ def _token_patcher() -> Any:
     return mock.patch.object(RequestSigner, "generate_presigned_url", presign)
 
 
-def _waiter_config(kwargs: dict) -> dict:
+def _waiter_config(kwargs: dict, waiter: Any = None) -> dict:
     """A waiter sleeps between tries (20 s for a DynamoDB table). A stubbed answer does not need the time: the
     delay is 0 while a mock is active. A mock that records talks to real AWS, so then the delay stays. The delay
-    the caller gave is still checked, so a mistake there fails as it would without mockkit."""
+    the caller gave is still checked, so a mistake there fails as it would without mockkit. A service left to another
+    tool keeps its delay."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
     if not active or any(m.record for m in active):
+        return kwargs
+    method = getattr(getattr(waiter, "_operation_method", None), "_client_method", None)
+    client = getattr(method, "__self__", None)
+    if client is not None and any(client.meta.service_model.service_name in m.leave for m in active):
         return kwargs
     config = kwargs.get("WaiterConfig", {})
     if not isinstance(config, dict):
@@ -929,7 +934,7 @@ def _waiter_patchers() -> list[Any]:
     original = Waiter.wait
 
     def wait(self: Any, **kwargs: Any) -> Any:
-        return original(self, **_waiter_config(kwargs))
+        return original(self, **_waiter_config(kwargs, self))
 
     patchers = [mock.patch.object(Waiter, "wait", wait)]
     try:
@@ -939,7 +944,7 @@ def _waiter_patchers() -> list[Any]:
     original_async = AIOWaiter.wait
 
     async def wait_async(self: Any, **kwargs: Any) -> Any:
-        return await original_async(self, **_waiter_config(kwargs))
+        return await original_async(self, **_waiter_config(kwargs, self))
 
     return [*patchers, mock.patch.object(AIOWaiter, "wait", wait_async)]
 
@@ -967,11 +972,19 @@ def _attach(client: BaseClient) -> None:
 
 
 def _stash(params: dict, context: dict, model: OperationModel | None = None, **_: Any) -> None:
-    if _ACTIVE:  # handlers stay attached after a mock ends; they do nothing then
+    # handlers stay attached after a mock ends; they do nothing then
+    if _ACTIVE and not (model is not None and _left(model)):
         context["mockkit_params"] = snapshot(params)
         if model is not None:
             _for_moto(params, model)
             weather.prepare(params, context, model)
+
+
+def _left(model: OperationModel) -> bool:
+    """Is this service left to another tool (`leave`)? Its handler for `before-call` runs after mockkit's own."""
+    service = model.service_model.service_name
+    with _STATE["lock"]:
+        return any(service in m.leave for m in _ACTIVE)
 
 
 def _for_moto(params: dict, model: OperationModel) -> None:
@@ -997,7 +1010,7 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
     its length is kept in the call log."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
-    if not active:
+    if not active or _left(model):
         return None
     if getattr(SETUP, "on", False):
         service = model.service_model.service_name
@@ -1259,6 +1272,8 @@ def _own_limit(arn: str) -> int | None:
 
 
 def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> Any:
+    if _left(model):
+        return None
     rec = context.get("mockkit_record")
     streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
     if rec is not None and inspect.iscoroutinefunction(getattr(parsed.get(streaming), "read", None)):
@@ -1355,6 +1370,7 @@ class AwsMock:
         self.transactions = DataApiTransactions()  # the ids the RDS Data API has given out
         self.weather = weather.Weather()  # calm; replaced by the Kit's
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
+        self.leave: frozenset[str] = frozenset()  # services another tool answers: their calls are not touched
         self.simulators: dict[str, Any] = {}  # service -> the simulator that answers then, instead of moto
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures
@@ -1374,6 +1390,11 @@ class AwsMock:
             if "_src" in e:
                 e["_used"] = 0
             prepare(e, "aws", f"inline#aws[{n + i}]")
+            if e["service"] in self.leave:
+                raise MockError(
+                    f"{e['_src']}: {e['service']} is left to another tool (leave=, mockkit_leave), so this would never "
+                    f"answer: remove this stub, or take {e['service']} out of the list"
+                )
             e["_complete"] = bool(e.get("complete", self.complete_answers and not e.get("partial")))
             check_entry(e)
             if "match" in e:  # normalise once to the JSON form requests are compared in (plain -> typed too)

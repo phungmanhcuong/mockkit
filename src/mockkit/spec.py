@@ -413,8 +413,8 @@ def _with_files(v: Any, base: Path, src: str, section: str) -> Any:
 
 
 def check_spelling(v: dict, src: str) -> None:
-    """`{"$regx": ...}` would be compared, or answered, as it stands. Only a key close to an operator is refused: others,
-    such as `$ref` and `$set`, are data of the services themselves."""
+    """`{"$regx": ...}` would be compared, or answered, as it stands. Only a key close to an operator is refused:
+    others, such as `$ref` and `$set`, are data of the services themselves."""
     key = next(iter(v)) if len(v) == 1 else None
     if not isinstance(key, str) or not key.startswith("$") or key in OPERATORS:
         return

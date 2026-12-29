@@ -91,6 +91,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=True,
     )
     parser.addini(
+        "mockkit_leave",
+        "AWS services left to another tool, such as a simulator: their calls are not touched, stubs answer all others",
+        type="args",
+        default=[],
+    )
+    parser.addini(
         "mockkit_complete_answers",
         "AWS stubs must hold every output member the botocore model calls required; `partial` in a stub lets it out",
         type="bool",
@@ -241,7 +247,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "mockkit(*files, strict=True, moto=[], env={}, aws=True, tls=False): mock files (paths relative to the "
         'test file), moto services, environment variables ("{url}" = the HTTP server, "{ca}" = its CA file with '
-        "tls=True), aws=False leaves AWS to another tool, tls=True serves HTTPS; require_sigv4=, sigv4_credentials=, "
+        "tls=True), aws=False leaves AWS to another tool, leave= the services in its list, tls=True serves HTTPS; "
+        "require_sigv4=, sigv4_credentials=, "
         "opensearch= set the HTTP server up (docs/opensearch.md); deny=, policy= refuse AWS calls "
         "(docs/permissions.md); weather=, seed=: what AWS may do (docs/weather.md)",
     )
@@ -335,6 +342,7 @@ OPTIONS = (  # of the marker
     "simulators",
     "values",
     "hosts",
+    "leave",
 )
 _KIT = pytest.StashKey[Kit]()
 _STORY = pytest.StashKey["Story"]()
@@ -372,6 +380,10 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     simulators = next(
         (m.kwargs["simulators"] for m in _markers(request.node) if "simulators" in m.kwargs),
         request.config.getini("mockkit_simulators"),
+    )
+    leave = next(
+        (m.kwargs["leave"] for m in _markers(request.node) if "leave" in m.kwargs),
+        request.config.getini("mockkit_leave"),
     )
     aws = next(
         (bool(m.kwargs["aws"]) for m in _markers(request.node) if "aws" in m.kwargs),
@@ -421,6 +433,7 @@ def mockkit(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
         limits=_limits(request.config),
         weather=weather,
         hosts=list(dict.fromkeys(hosts)),
+        leave=leave,
         **server,
     )
     for names, given in files:
@@ -797,6 +810,7 @@ class CaseItem(pytest.Item):
             complete_answers=bool(self.config.getini("mockkit_complete_answers")),
             strict_age=self.config.getoption("mockkit_strict_age"),
             weather=_weather(self),
+            leave=self.config.getini("mockkit_leave"),
         )
         self.user_properties += [(_NOTE, n) for n in notes]
 

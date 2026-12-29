@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from .access import rules
 from .age import doubts
-from .aws import AwsMock, write_recording
+from .aws import AwsMock, service_model, write_recording
 from .calllog import Call, CallLog, parse_target
 from .hosts import Redirect
 from .hosts import check as check_hosts
@@ -58,6 +58,7 @@ class Kit:
         seed: int | None = None,
         values: dict[str, Any] | None = None,
         hosts: list[str] | tuple[str, ...] = (),
+        leave: list[str] | tuple[str, ...] = (),
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -86,6 +87,12 @@ class Kit:
         if simulators and (record or not aws):
             raise MockError("simulators answer AWS calls here; they do not go with record mode or aws=False")
         self.simulators = tuple(simulators)
+        if isinstance(leave, str):
+            raise MockError(f"leave takes a list of services, e.g. leave=[{leave!r}]")
+        for service in leave:
+            service_model(service)  # a misspelled name would leave nothing, without a word
+        self.leave = frozenset(leave)
+        self._not_left(*self.moto, *self.simulators)
         self._hosts = check_hosts(hosts)  # addresses in the code that lead to the HTTP server
         self._redirect: Redirect | None = None
         https = tls or any(scheme == "https" for scheme, _ in self._hosts.values())
@@ -94,7 +101,7 @@ class Kit:
         # what AWS is allowed to do to the code: "rough", or effects by name (see weather.py)
         self.weather = self.aws.weather = weather if isinstance(weather, Weather) else Weather(weather, seed)
         self.clock = self.aws.clock  # one clock: event times, S3 sequencers, SQS delays (see clock.py)
-        self.aws.moto = self.moto
+        self.aws.moto, self.aws.leave = self.moto, self.leave
         self.http = HttpMock(
             tls=https, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials, opensearch=opensearch
         )
@@ -119,6 +126,14 @@ class Kit:
         self.aws.meetings = self.http.meetings = self.meetings
         self._add_access({"deny": deny, "policy": policy}, "Kit", self.base)
         self.load_files(files, values)
+
+    def _not_left(self, *services: str) -> None:
+        for service in services:
+            if service in self.leave:
+                raise MockError(
+                    f"{service} is left to another tool (leave=, mockkit_leave), and moto or a simulator is to hold "
+                    f"its state here: one of the two"
+                )
 
     def _add_access(self, doc: dict, name: str, folder: Path) -> None:
         """The rules of `deny` and `policy`; those of every file and of the Kit count together."""
@@ -391,6 +406,7 @@ class Kit:
         need = tuple(s for s in self.scene.services() if s not in self.simulators)
         if need and self.record:
             raise MockError("record mode writes real answers; a mock file with `resources` (moto) cannot be recorded")
+        self._not_left(*need)
         if need:  # the file names its resources, so it names the moto services too
             self.moto = tuple(sorted({*self.moto, *need}))
             self.aws.moto = self.moto
@@ -918,6 +934,11 @@ class Kit:
         kind, name, rx = parse_target(target) if target is not None else (None, None, None)
         if target is not None:
             label = name or ""
+            if kind == "aws" and label.split(".")[0] in self.leave:
+                raise MockError(
+                    f"{label}: {label.split('.')[0]} is left to another tool, so mockkit does not see its calls; ask "
+                    f"that tool"
+                )
             if kind == "aws":
                 tests.append(lambda c: c.target == name)
             else:
