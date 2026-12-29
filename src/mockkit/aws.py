@@ -138,6 +138,42 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     return value
 
 
+_TYPES: dict[str, type | tuple[type, ...]] = {
+    **dict.fromkeys(("S", "N"), str),
+    **dict.fromkeys(("BOOL", "NULL"), bool),
+    **dict.fromkeys(("L", "SS", "NS", "BS"), (list, tuple)),
+    "B": (bytes, str),
+    "M": dict,
+}
+
+
+def typed_value(entry: dict) -> Any:
+    """The first DynamoDB value of a stub that is written in the typed form ({"S": "a"}), or None. Looked for where the
+    service has such values, so an error's fields or a condition's names are not taken for one."""
+
+    def first(shape: Shape | None, v: Any, inside: bool = False) -> Any:
+        if shape is not None and shape.name == "AttributeValue":
+            inside = True
+        if inside:
+            if isinstance(v, dict) and len(v) == 1:
+                kind, x = next(iter(v.items()))
+                if kind in _TYPES and isinstance(x, _TYPES[kind]):
+                    return v
+            below = [(None, x) for x in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else ())]
+        elif isinstance(v, dict):
+            members = getattr(shape, "members", None)
+            below = [
+                (members.get(k) if members is not None else getattr(shape, "value", None), x) for k, x in v.items()
+            ]
+        else:
+            below = [(getattr(shape, "member", None), x) for x in v] if isinstance(v, list) else []
+        return next((found for s, x in below if (found := first(s, x, inside)) is not None), None)
+
+    model = service_model(entry["service"]).operation_model(entry["operation"])
+    found = first(model.input_shape, entry.get("match"))
+    return found if found is not None else first(model.output_shape, entry.get("response"))
+
+
 def _b64(value: dict) -> bytes | None:
     """The bytes of {"$b64": "..."}, or None when the text is not base64."""
     try:

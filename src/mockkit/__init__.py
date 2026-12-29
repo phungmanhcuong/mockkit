@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from collections.abc import Callable, Iterable
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 
 from .access import rules
 from .age import doubts
-from .aws import AwsMock, service_model, write_recording
+from .aws import AwsMock, service_model, typed_value, write_recording
 from .calllog import Call, CallLog, parse_target
 from .hosts import Redirect
 from .hosts import check as check_hosts
@@ -823,6 +824,66 @@ class Kit:
         if self._moto is None or service not in self.moto:
             raise MockError(f"this needs moto for {service}: @pytest.mark.mockkit(moto=[{service!r}])")
 
+    def stub(
+        self,
+        target: str,
+        match: Any = None,
+        response: Any = None,
+        *,
+        error: str | dict | None = None,
+        status: int | None = None,
+        headers: dict[str, str] | None = None,
+        times: int | None = None,
+        lenient: bool = False,
+        name: str | None = None,
+        plain: bool = True,
+    ) -> None:
+        """One stub in one line, for a test that needs no file:
+        `stub("dynamodb.GetItem", {"Key": {"pk": "a"}}, {"Item": {"qty": 12}})`,
+        `stub("POST /v1/refunds", {"json": {"amount": 3000}}, {"id": "r-1"}, status=201)`.
+
+        Checked like a stub in a mock file, and `match`, `times`, `lenient` and `name` mean the same. `error` is an AWS
+        error code (or the whole `error` object), for HTTP a fault such as "connection_reset". An HTTP `response` is
+        JSON, or a body when it is text, bytes or `{"$file": "a.pdf"}`. DynamoDB values are plain; `plain=False` takes
+        the typed form ({"S": "a"})."""
+        import copy
+        import sys
+
+        caller = sys._getframe(1)
+        where = f"{Path(caller.f_code.co_filename).name}:{caller.f_lineno}"
+        kind, label, _ = parse_target(target)
+        if response is not None and error is not None:
+            raise MockError(f"{where}: stub {label}: give response or error, not both")
+        given = {"match": match, "times": times, "name": name, "lenient": lenient or None}
+        entry: dict[str, Any] = {k: v for k, v in given.items() if v is not None}
+        if kind == "aws":
+            if status is not None or headers is not None:
+                raise MockError(
+                    f"{where}: stub {label}: status= and headers= are for HTTP; use error= for an AWS error"
+                )
+            entry["service"], entry["operation"] = label.split(".")
+            if error is not None:
+                entry["error"] = {"code": error} if isinstance(error, str) else error
+            else:
+                entry["response"] = {} if response is None else response
+            if entry["service"] in ("dynamodb", "dynamodbstreams") and plain:
+                typed = typed_value(entry)
+                if typed is not None:
+                    raise MockError(
+                        f"{where}: stub {label}: {typed!r} is a typed DynamoDB value; write plain values "
+                        f'({{"pk": "a", "qty": 3}}), or pass plain=False'
+                    )
+                entry["plain"] = True
+        else:
+            entry["method"], entry["path"] = label.split(" ", 1)
+            entry.update(_http_body(response))
+            for key, value in (("status", status), ("headers", headers), ("fault", error)):
+                if value is not None:
+                    entry[key] = value
+        doc = prepare_doc(copy.deepcopy({kind: [entry]}), f"{where}: stub {label}", self.base)
+        doc[kind][0]["_src"] = f"{where}: stub {label}" + (f" ({name})" if name else "")
+        self._add(doc, self.base)
+
     def answer(
         self,
         target: str,
@@ -1237,6 +1298,19 @@ class _ExpectNoStub:
                 f"expected a call with no stub{what} inside kit.expect_no_stub(), but there was none"
                 + (f"; other calls with no stub: {others} (any_thread=True counts every thread)" if others else "")
             )
+
+
+def _http_body(response: Any) -> dict[str, Any]:
+    """The key of an HTTP stub that a body in Python goes to."""
+    if response is None:
+        return {}
+    if isinstance(response, str):
+        return {"text": response}
+    if isinstance(response, (bytes, bytearray)):
+        return {"body_b64": base64.b64encode(response).decode()}
+    if isinstance(response, dict) and set(response) == {"$file"}:
+        return {"body_file": response["$file"]}
+    return {"json": response}
 
 
 def _wants_mysql(stubs: Any) -> bool:
