@@ -121,8 +121,8 @@ What counts as looking: a `match`, `verify`, `mockkit.calls`, `remember`, an [`a
 simulator took in some test. Calls with nothing to look at are left out: errors, calls without input, HTTP calls whose
 path says it all, and searches, logins and model calls sent with `POST`.
 
-This is checked only when all tests ran and passed: `pytest`, `pytest tests`, also with pytest-xdist. With `-k`, one file
-or one test nothing is said, because the test that looks may be in the rest.
+This is checked only when all tests were started and none failed: `pytest`, `pytest tests`, also with pytest-xdist. With `-k`, one file
+or one test nothing is said, because the test that looks may be in the rest. A skipped test looks at nothing.
 
 ## Settings
 
