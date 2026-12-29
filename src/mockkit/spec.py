@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import difflib
 import json
 import os
 import re
@@ -52,6 +54,7 @@ HTTP_KEYS = {
     "json",
     "text",
     "body_b64",
+    "body_file",
     "headers",
     "delay",
     "times",
@@ -84,6 +87,23 @@ TOP_KEYS = {
     "sigv4_credentials",
     "opensearch",
 }
+
+
+OPERATORS = ("$regex", "$exists", "$json", "$unordered", "$b64", "$file")
+
+
+class FileContent(dict):
+    """`{"$file": "a.pdf"}` after loading: the file's bytes in the form of `{"$b64": ...}`, shown as it was written."""
+
+    def __init__(self, name: str, data: bytes) -> None:
+        super().__init__({"$b64": base64.b64encode(data).decode()})
+        self.name = name
+
+    def __deepcopy__(self, memo: dict) -> FileContent:
+        return self  # never changed; a large file is not copied for each call
+
+    def __repr__(self) -> str:
+        return repr({"$file": self.name})
 
 
 def env_flag(name: str) -> bool:
@@ -237,8 +257,9 @@ def _absolute(doc: dict, folder: Path) -> None:
         buckets = part.get("buckets") if isinstance(part, dict) else None
         for objects in buckets.values() if isinstance(buckets, dict) else ():
             for body in objects.values() if isinstance(objects, dict) else ():
-                if isinstance(body, dict) and isinstance(body.get("file"), str):
-                    body["file"] = str((folder / body["file"]).resolve())
+                for key in ("file", "$file"):
+                    if isinstance(body, dict) and isinstance(body.get(key), str):
+                        body[key] = str((folder / body[key]).resolve())
 
 
 def load(path: str | Path, how: Reading | None = None, values: dict[str, Any] | None = None) -> dict:
@@ -315,7 +336,7 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
     need = ("service", "operation") if section == "aws" else ("path",)
     if any(k not in e for k in need):
         raise MockError(f"{src}: needs {need}")
-    inline = [k for k in ("response", "json", "text", "body_b64", "response_file") if k in e]
+    inline = [k for k in ("response", "json", "text", "body_b64", "body_file", "response_file") if k in e]
     if len(inline) > 1:
         raise MockError(f"{src}: {inline} all give the response; keep one")
     if "merge" in e and not isinstance(e["merge"], dict):
@@ -337,6 +358,10 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         e[rf] = merge_patch(loaded, e["merge"]) if "merge" in e else loaded
     elif "merge" in e:
         raise MockError(f"{src}: `merge` needs `response_file`")
+    if "body_file" in e:
+        if not isinstance(e["body_file"], str) or not e["body_file"]:
+            raise MockError(f"{src}: `body_file` must be a path, got {e['body_file']!r}")
+        e["body_b64"] = _file(e["body_file"], base, f"{src}: body_file")["$b64"]
     if unfinished(e):  # also in what a response_file holds
         raise MockError(f"{src}: a `$todo` is left; fill in what the service answers")
     if "bulk_errors" in e:
@@ -354,9 +379,48 @@ def prepare(e: dict, section: str, src: str, base: Path = Path(".")) -> dict:
         if not isinstance(e["name"], str) or not e["name"].strip():
             raise MockError(f"{src}: `name` must be a non-empty string, got {e['name']!r}")
         src = f"{src} ({e['name']})"
+    for part in ("match", "response", "json"):
+        if part in e:
+            e[part] = _with_files(e[part], base, src, section)
     check_operators(e.get("match"), src)
     e["_src"], e["_dir"], e["_used"] = src, base, 0
     return e
+
+
+def _file(name: Any, base: Path, what: str) -> FileContent:
+    if not isinstance(name, str) or not name:
+        raise MockError(f"{what}: `$file` takes a path, counted from the mock file; got {name!r}")
+    try:
+        return FileContent(name, (base / name).read_bytes())
+    except OSError as e:
+        raise MockError(f"{what}: {e}") from None
+
+
+def _with_files(v: Any, base: Path, src: str, section: str) -> Any:
+    """`{"$file": "a.pdf"}` -> the file's content, and no `$` key that is a spelling mistake."""
+    if isinstance(v, FileContent):  # a stub of an included file: read already, from its own folder
+        return v
+    if isinstance(v, dict):
+        check_spelling(v, src)
+        if set(v) == {"$file"}:
+            if section == "http":
+                raise MockError(
+                    f"{src}: `$file` stands for bytes, and JSON has none; use `body_file` for the whole body"
+                )
+            return _file(v["$file"], base, f"{src}: $file")
+        return {k: _with_files(x, base, src, section) for k, x in v.items()}
+    return [_with_files(x, base, src, section) for x in v] if isinstance(v, list) else v
+
+
+def check_spelling(v: dict, src: str) -> None:
+    """`{"$regx": ...}` would be compared, or answered, as it stands. Only a key close to an operator is refused: others,
+    such as `$ref` and `$set`, are data of the services themselves."""
+    key = next(iter(v)) if len(v) == 1 else None
+    if not isinstance(key, str) or not key.startswith("$") or key in OPERATORS:
+        return
+    close = ["$b64"] if key.lower() == "$base64" else difflib.get_close_matches(key.lower(), OPERATORS, 1, 0.8)
+    if close:
+        raise MockError(f"{src}: `{key}`: did you mean `{close[0]}`?")
 
 
 def check_operators(v: Any, src: str, unordered: bool = False) -> None:
@@ -364,6 +428,7 @@ def check_operators(v: Any, src: str, unordered: bool = False) -> None:
     empty, `$unordered` a list; and a `$regex` inside `$unordered` cannot remember named groups (which item pairs with
     which is not fixed, so the value would be a guess)."""
     if isinstance(v, dict):
+        check_spelling(v, src)
         if "$either" in v:
             raise MockError(f"{src}: `$either` is not a match operator (mockkit uses it inside); use `$unordered`")
         ops = [k for k in v if k in ("$regex", "$json", "$exists", "$unordered")]

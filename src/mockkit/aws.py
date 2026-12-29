@@ -81,6 +81,9 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     if isinstance(value, dict) and set(value) == {"$unordered"}:
         return _unordered_wire(shape, value["$unordered"], plain)
     if plain and shape is not None and shape.name == "AttributeValue":
+        if isinstance(value, dict) and set(value) == {"$b64"}:
+            decoded = _b64(value)
+            return {"B": value if decoded is None else decoded}
         if isinstance(value, dict) and _has_operator(value):  # a map holding match operators: keep them working
             return {"M": {k: to_wire(shape, v, plain) for k, v in value.items()}}
         if isinstance(value, list) and _has_operator(value):
@@ -304,7 +307,12 @@ def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
         for i, (a, b) in enumerate(zip(expected, actual, strict=True)):
             if not matches(a, b):
                 return mismatch(a, b, f"{path}[{i}]")
-    return f"{path}: stub wants {expected!r}, request has {actual!r}"
+    return f"{path}: stub wants {_brief(expected)}, request has {_brief(actual)}"
+
+
+def _brief(v: Any) -> str:
+    """A long text, such as a file as base64, by its start and length."""
+    return f"{v[:80]!r}... ({len(v)} characters)" if isinstance(v, str) and len(v) > 1000 else repr(v)
 
 
 GENERIC_ERRORS = {

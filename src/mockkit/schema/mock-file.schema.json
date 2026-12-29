@@ -165,7 +165,7 @@
           },
           "match": {
             "type": "object",
-            "description": "Partial match; $regex, $exists, $json, $unordered, ${name}"
+            "description": "Partial match; $regex, $exists, $json, $unordered, $b64, $file, ${name}"
           },
           "merge": {
             "type": "object"
@@ -219,6 +219,10 @@
         "properties": {
           "body_b64": {
             "type": "string"
+          },
+          "body_file": {
+            "type": "string",
+            "description": "A file, next to the mock file, whose bytes are the body"
           },
           "bulk_errors": {
             "type": "array",
@@ -496,7 +500,7 @@
           "additionalProperties": {
             "type": "object",
             "additionalProperties": {
-              "description": "Content of an object: text, {\"$json\": ...} for JSON, {\"$b64\": \"...\"} for bytes, or {\"file\": \"name\"} (a file next to the mock file).",
+              "description": "Content of an object: text, {\"$json\": ...} for JSON, {\"$b64\": \"...\"} for bytes, or {\"$file\": \"name\"} (a file next to the mock file).",
               "anyOf": [
                 {
                   "type": "object",
@@ -520,6 +524,18 @@
                   },
                   "required": [
                     "$b64"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "$file": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$file"
                   ],
                   "additionalProperties": false
                 },
@@ -681,7 +697,7 @@
           "additionalProperties": {
             "type": "object",
             "additionalProperties": {
-              "description": "Content of an object: text, {\"$json\": ...} for JSON, {\"$b64\": \"...\"} for bytes, or {\"file\": \"name\"} (a file next to the mock file).",
+              "description": "Content of an object: text, {\"$json\": ...} for JSON, {\"$b64\": \"...\"} for bytes, or {\"$file\": \"name\"} (a file next to the mock file).",
               "anyOf": [
                 {
                   "type": "object",
@@ -705,6 +721,18 @@
                   },
                   "required": [
                     "$b64"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "$file": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "$file"
                   ],
                   "additionalProperties": false
                 },

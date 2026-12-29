@@ -534,7 +534,8 @@ def _uses_own_file(item: Any) -> bool:
 
 
 def _content_files(mock_file: Path, seen: frozenset[Path] = frozenset(), values: Any = None) -> set[Path]:
-    """Files a mock file uses: those it includes or imports, and bucket content ({"file": "payload.json"})."""
+    """Files a mock file uses: those it includes or imports, the answers of its stubs (`response_file`, `body_file`,
+    `{"$file": ...}`) and bucket content."""
     out = set(imports(mock_file)) if is_jsonnet(mock_file) else set()
     doc = peek(mock_file, values)
     names = doc.get("include", [])
@@ -542,14 +543,27 @@ def _content_files(mock_file: Path, seen: frozenset[Path] = frozenset(), values:
         under = (mock_file.parent / str(name)).resolve()
         if under not in seen:
             out |= {under, *_content_files(under, seen | {under})}
+    named: list[Any] = []
     for section in ("resources", "expect"):
         part = doc.get(section)
         buckets = part.get("buckets") if isinstance(part, dict) else None
         for objects in buckets.values() if isinstance(buckets, dict) else ():
             for body in objects.values() if isinstance(objects, dict) else ():
-                if isinstance(body, dict) and isinstance(body.get("file"), str):
-                    out.add((mock_file.parent / body["file"]).resolve())
-    return out
+                named += [body.get("file"), body.get("$file")] if isinstance(body, dict) else []
+    for section in ("aws", "http"):
+        for stub in doc[section] if isinstance(doc.get(section), list) else ():
+            if isinstance(stub, dict):
+                named += [stub.get("response_file"), stub.get("body_file")]
+                named += [x for part in ("match", "response") for x in _files_in(stub.get(part))]
+    return out | {(mock_file.parent / name).resolve() for name in named if isinstance(name, str)}
+
+
+def _files_in(v: Any) -> Iterator[Any]:
+    """The names in `{"$file": name}`, at any depth."""
+    if isinstance(v, dict):
+        yield v.get("$file")
+    for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
+        yield from _files_in(x)
 
 
 def _no_orphans(request: pytest.FixtureRequest) -> None:
