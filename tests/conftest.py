@@ -72,3 +72,12 @@ def _loopback(host):
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+@pytest.fixture
+def weak_stubs(request, monkeypatch):
+    """For tests about something else, whose inner tests use stubs without a `match` on purpose: `mockkit_weak = off`.
+    What that check does is in test_weak.py."""
+    if "pytester" in request.fixturenames:
+        request.getfixturevalue("pytester")  # it clears the variable when it starts
+        monkeypatch.setenv("PYTEST_ADDOPTS", "-o mockkit_weak=off")

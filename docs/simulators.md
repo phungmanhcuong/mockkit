@@ -21,6 +21,21 @@ mockkit_simulators = ["dynamodb", "s3"]
 
 Install them with `uv add --dev "mockkit[simulators] @ git+https://github.com/phungmanhcuong/mockkit"`. Resources of a mock file are made in the simulator too.
 
+## Leave one service to another tool
+
+A tool that installs its own hook, such as the pytest plugin of a simulator, answers by itself. Name its service, and
+mockkit does not touch its calls; stubs go on answering all others:
+
+```toml
+[tool.pytest.ini_options]
+mockkit_offline = true
+mockkit_leave = ["textract"]
+```
+
+or for one test `@pytest.mark.mockkit(leave=["textract"])`. mockkit does not see these calls: limits, permissions and
+weather do not apply, and a stub or a `verify` for the service is refused. With `mockkit_offline` a call that the other
+tool does not answer is still kept from AWS. To leave all of AWS, use [`mockkit_aws = false`](writing-stories.md#stories-with-a-service-simulator).
+
 ## Which one
 
 | You test | Use | Why |

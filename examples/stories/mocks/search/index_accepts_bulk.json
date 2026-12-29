@@ -6,24 +6,10 @@
       "path": "/_bulk",
       "match": {
         "ndjson": [
-          {
-            "index": {
-              "_index": "products",
-              "_id": "kettle"
-            }
-          },
-          {
-            "name": "Kettle"
-          },
-          {
-            "index": {
-              "_index": "products",
-              "_id": "mug"
-            }
-          },
-          {
-            "name": "Mug"
-          }
+          {"index": {"_index": "products", "_id": "kettle"}},
+          {"name": "Kettle"},
+          {"index": {"_index": "products", "_id": "mug"}},
+          {"name": "Mug"}
         ]
       },
       "status": 200,
@@ -37,11 +23,7 @@
               "_id": "kettle",
               "_version": 1,
               "result": "created",
-              "_shards": {
-                "total": 2,
-                "successful": 1,
-                "failed": 0
-              },
+              "_shards": {"total": 2, "successful": 1, "failed": 0},
               "_seq_no": 0,
               "_primary_term": 1,
               "status": 201
@@ -53,11 +35,7 @@
               "_id": "mug",
               "_version": 1,
               "result": "created",
-              "_shards": {
-                "total": 2,
-                "successful": 1,
-                "failed": 0
-              },
+              "_shards": {"total": 2, "successful": 1, "failed": 0},
               "_seq_no": 0,
               "_primary_term": 1,
               "status": 201

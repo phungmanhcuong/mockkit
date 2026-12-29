@@ -1,9 +1,11 @@
 {
- "aws": [
-  {
-   "service": "dynamodb",
-   "operation": "GetItem",
-   "response": {}
-  }
- ]
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {"Key": {"pk": "ORDER#nope", "sk": "META"}},
+      "response": {}
+    }
+  ]
 }

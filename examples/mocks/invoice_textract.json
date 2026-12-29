@@ -1,14 +1,10 @@
 {
- "aws": [
-  {
-   "service": "textract",
-   "operation": "AnalyzeDocument",
-   "from_document": "../docs/invoice.docx",
-   "match": {
-    "FeatureTypes": [
-     "TABLES"
-    ]
-   }
-  }
- ]
+  "aws": [
+    {
+      "service": "textract",
+      "operation": "AnalyzeDocument",
+      "from_document": "../docs/invoice.docx",
+      "match": {"FeatureTypes": ["TABLES"]}
+    }
+  ]
 }

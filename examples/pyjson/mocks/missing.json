@@ -5,12 +5,7 @@
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "TableName": "orders",
-        "Key": {
-          "pk": "o-9"
-        }
-      },
+      "match": {"TableName": "orders", "Key": {"pk": "o-9"}},
       "response": {}
     }
   ]

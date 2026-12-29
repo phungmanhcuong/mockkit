@@ -7,17 +7,8 @@
       "match": {},
       "times": 1,
       "status": 404,
-      "json": {
-        "error": "not found"
-      }
+      "json": {"error": "not found"}
     },
-    {
-      "method": "GET",
-      "path": "/v1/parcels/{id}",
-      "delay": 1.0,
-      "json": {
-        "status": "in transit"
-      }
-    }
+    {"method": "GET", "path": "/v1/parcels/{id}", "delay": 1.0, "json": {"status": "in transit"}}
   ]
 }

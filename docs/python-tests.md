@@ -99,63 +99,26 @@ def fake_aws(monkeypatch):
 ```json
 {
   "description": "A paid order: read it, get a label from the shipping API, queue it. Each stub's `match` is what the code must send; `response` is what comes back.",
-  "env": {
-    "SHIPPING_URL": "{url}"
-  },
+  "env": {"SHIPPING_URL": "{url}"},
   "aws": [
     {
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "TableName": "orders",
-        "Key": {
-          "pk": "o-1"
-        }
-      },
-      "response": {
-        "Item": {
-          "pk": "o-1",
-          "status": "paid"
-        }
-      }
+      "match": {"TableName": "orders", "Key": {"pk": "o-1"}},
+      "response": {"Item": {"pk": "o-1", "status": "paid"}}
     },
     {
       "service": "sqs",
       "operation": "SendMessage",
-      "match": {
-        "MessageBody": {
-          "$json": {
-            "id": "o-1",
-            "label": "LBL-1"
-          }
-        }
-      },
-      "response": {
-        "MessageId": "m-1"
-      }
+      "match": {"MessageBody": {"$json": {"id": "o-1", "label": "LBL-1"}}},
+      "response": {"MessageId": "m-1"}
     }
   ],
   "http": [
-    {
-      "method": "POST",
-      "path": "/v1/labels",
-      "match": {
-        "json": {
-          "order": "o-1"
-        }
-      },
-      "json": {
-        "label": "LBL-1"
-      }
-    }
+    {"method": "POST", "path": "/v1/labels", "match": {"json": {"order": "o-1"}}, "json": {"label": "LBL-1"}}
   ],
-  "expect": {
-    "calls": {
-      "dynamodb.GetItem": 1,
-      "sqs.SendMessage": 1
-    }
-  }
+  "expect": {"calls": {"dynamodb.GetItem": 1, "sqs.SendMessage": 1}}
 }
 ```
 
@@ -184,27 +147,14 @@ throttling error; boto3 retries, and the second stub answers:
       "service": "dynamodb",
       "operation": "GetItem",
       "times": 1,
-      "error": {
-        "code": "ProvisionedThroughputExceededException",
-        "message": "Rate exceeded"
-      }
+      "error": {"code": "ProvisionedThroughputExceededException", "message": "Rate exceeded"}
     },
     {
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "TableName": "orders",
-        "Key": {
-          "pk": "o-2"
-        }
-      },
-      "response": {
-        "Item": {
-          "pk": "o-2",
-          "status": "new"
-        }
-      }
+      "match": {"TableName": "orders", "Key": {"pk": "o-2"}},
+      "response": {"Item": {"pk": "o-2", "status": "new"}}
     }
   ]
 }
@@ -226,7 +176,8 @@ from mockkit import jobs
 @pytest.mark.mockkit
 def test_the_report_is_read_when_the_scan_is_done(mockkit):
     lines = [{"BlockType": "LINE", "Id": "1", "Text": "Total 7"}]
-    mockkit.load_doc({"aws": jobs.textract_job("detection", ("IN_PROGRESS", "SUCCEEDED"), blocks=lines)})
+    scan = {"DocumentLocation": {"S3Object": {"Name": "scan.pdf"}}}
+    mockkit.load_doc({"aws": jobs.textract_job("detection", ("IN_PROGRESS", "SUCCEEDED"), blocks=lines, match=scan)})
     assert scanner.read("scan.pdf") == ["Total 7"]
 ```
 

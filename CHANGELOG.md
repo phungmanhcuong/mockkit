@@ -5,6 +5,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-29
+
+### Good tests with simple mocks
+- **Added**
+  - `mockkit.stub("dynamodb.GetItem", {"Key": {"pk": "a"}}, {"Item": {"qty": 12}})`: a stub in one line of Python, for AWS and
+    HTTP, with the checks of a mock file ([reference](docs/reference.md#a-stub-in-one-line)).
+  - `leave=["textract"]` on the marker and `Kit`, or `mockkit_leave` in the ini file: one service is left to another tool, and
+    stubs answer all others ([guide](docs/simulators.md#leave-one-service-to-another-tool)).
+  - `mockkit fmt PATH`: mock files on fewer lines, same content. The examples of this repository went from 2,078 to 1,242
+    lines. `--mockkit-fill` and `--mockkit-record` write new files this way; an existing file keeps its style.
+  - `{"$file": "a.pdf"}` gives the bytes of a file, in an answer or a `match`; `body_file` does it for an HTTP body.
+  - `jobs.textract_job(match=...)` and `jobs.execution(input=...)` say what the start of a job must ask for.
+  - [Which mock, when](docs/which-mock.md): one page, with rules to copy for coding agents.
+- **Fixed**
+  - A plain DynamoDB value `{"$b64": ...}` is bytes. It was a map with the key `$b64`.
+  - A `response_file` in the mock folder of its test was reported as a file no test uses.
+  - The stories page showed a red cross for a `lenient` stub that was not used, and for a MySQL stub that the Data API used.
+    It no longer holds the path of the project or of the home folder.
+
 ### Code without tests
 - **Added**
   - `mockkit scan PATH` reads old code and says where to test it: which functions first, what to mock there, what stands in
@@ -50,6 +69,11 @@ All notable changes to this project are documented here. The format follows
   - The access-denied message of a function with a role of its own ends its ARN with the function's name, as on AWS.
 
 ### Changed (behaviour that can fail a test that passed before)
+- A test that checks nothing fails, and a run of all tests ends with exit code 1 when none of them looks at a request a
+  mock answered ([tests that would not notice](docs/which-mock.md#tests-that-would-not-notice)). `mockkit_weak = note` only says
+  it, `off` switches it off. On the 1,034 tests of [mockkit-by-example](https://github.com/phungmanhcuong/mockkit-by-example) it
+  found one gap, and a planted bug showed that it was real.
+- A `$` key that is nearly an operator, such as `$regx`, is refused. It was compared, or answered, as it stood.
 - A call with no stub now fails the test at the end even when the code under test caught the error. A test that
   makes such a call on purpose wraps it in `with kit.expect_no_stub():`.
 - An error stub with no `status` takes the status of the modeled exception (404 for `NoSuchKey`), and

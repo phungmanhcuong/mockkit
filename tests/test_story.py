@@ -6,6 +6,8 @@ import re
 import pytest
 import requests  # noqa: F401  loaded once: pytester in-process runs would re-import it and mix its classes
 
+pytestmark = pytest.mark.usefixtures("weak_stubs")  # the stubs here are weak on purpose
+
 STOCK = {
     "aws": [
         {

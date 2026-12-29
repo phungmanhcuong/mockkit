@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from collections.abc import Callable, Iterable
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 
 from .access import rules
 from .age import doubts
-from .aws import AwsMock, write_recording
+from .aws import AwsMock, service_model, typed_value, write_recording
 from .calllog import Call, CallLog, parse_target
 from .hosts import Redirect
 from .hosts import check as check_hosts
@@ -58,6 +59,7 @@ class Kit:
         seed: int | None = None,
         values: dict[str, Any] | None = None,
         hosts: list[str] | tuple[str, ...] = (),
+        leave: list[str] | tuple[str, ...] = (),
     ):
         if not aws and (record or moto):
             raise MockError("aws=False leaves AWS calls to another tool; it cannot record or start moto")
@@ -86,6 +88,12 @@ class Kit:
         if simulators and (record or not aws):
             raise MockError("simulators answer AWS calls here; they do not go with record mode or aws=False")
         self.simulators = tuple(simulators)
+        if isinstance(leave, str):
+            raise MockError(f"leave takes a list of services, e.g. leave=[{leave!r}]")
+        for service in leave:
+            service_model(service)  # a misspelled name would leave nothing, without a word
+        self.leave = frozenset(leave)
+        self._not_left(*self.moto, *self.simulators)
         self._hosts = check_hosts(hosts)  # addresses in the code that lead to the HTTP server
         self._redirect: Redirect | None = None
         https = tls or any(scheme == "https" for scheme, _ in self._hosts.values())
@@ -94,7 +102,7 @@ class Kit:
         # what AWS is allowed to do to the code: "rough", or effects by name (see weather.py)
         self.weather = self.aws.weather = weather if isinstance(weather, Weather) else Weather(weather, seed)
         self.clock = self.aws.clock  # one clock: event times, S3 sequencers, SQS delays (see clock.py)
-        self.aws.moto = self.moto
+        self.aws.moto, self.aws.leave = self.moto, self.leave
         self.http = HttpMock(
             tls=https, require_sigv4=require_sigv4, sigv4_credentials=sigv4_credentials, opensearch=opensearch
         )
@@ -112,6 +120,10 @@ class Kit:
         self.scene = Scene()  # env / resources / expect from the mock files
         self._env, self._apply_env = dict(env or {}), apply_env  # the pytest plugin sets env through monkeypatch
         self._env_before: dict[str, str | None] = {}
+        # what the test looked at, for the check of weak tests (see weak.py)
+        self.looked_at: set[int] = set()  # numbers of the calls that `verify` returned
+        self.looked_at_all = False  # the test read `calls`, or functions received the messages it sent
+        self.counted = False  # `verify` or `in_order` was used
         self._entered = self._settled = False
         self._file_limits = False  # a file set `limits`: the first one (the test's own) wins over later files
         self.meetings: list[Meeting] = []
@@ -119,6 +131,14 @@ class Kit:
         self.aws.meetings = self.http.meetings = self.meetings
         self._add_access({"deny": deny, "policy": policy}, "Kit", self.base)
         self.load_files(files, values)
+
+    def _not_left(self, *services: str) -> None:
+        for service in services:
+            if service in self.leave:
+                raise MockError(
+                    f"{service} is left to another tool (leave=, mockkit_leave), and moto or a simulator is to hold "
+                    f"its state here: one of the two"
+                )
 
     def _add_access(self, doc: dict, name: str, folder: Path) -> None:
         """The rules of `deny` and `policy`; those of every file and of the Kit count together."""
@@ -330,13 +350,13 @@ class Kit:
 
     def _mysql_unused(self) -> list[str]:
         """MySQL stubs nobody used: one that the Data API answered counts as used."""
-        twin_used = {id(m): a["_used"] > 0 for m, a in self._twins}
         with self.mysql._lock:
-            return [
-                e["_src"]
-                for e in self.mysql.entries
-                if e["_used"] == 0 and not e.get("lenient") and not twin_used.get(id(e))
-            ]
+            return [e["_src"] for e in self.mysql.entries if self._never_used(e)]
+
+    def _never_used(self, e: dict) -> bool:
+        """A stub that should have been used: not a `lenient` one, nor a MySQL one whose twin the Data API used."""
+        by_data_api = any(mysql is e and twin["_used"] > 0 for mysql, twin in self._twins)
+        return e["_used"] == 0 and not e.get("lenient") and not by_data_api
 
     def _fill_aws_endpoints(self) -> None:
         """`{mysql_host}` / `{mysql_port}` (and `{mysql_reader_...}`) inside an AWS stub's response: the endpoint a
@@ -391,6 +411,7 @@ class Kit:
         need = tuple(s for s in self.scene.services() if s not in self.simulators)
         if need and self.record:
             raise MockError("record mode writes real answers; a mock file with `resources` (moto) cannot be recorded")
+        self._not_left(*need)
         if need:  # the file names its resources, so it names the moto services too
             self.moto = tuple(sorted({*self.moto, *need}))
             self.aws.moto = self.moto
@@ -807,6 +828,65 @@ class Kit:
         if self._moto is None or service not in self.moto:
             raise MockError(f"this needs moto for {service}: @pytest.mark.mockkit(moto=[{service!r}])")
 
+    def stub(
+        self,
+        target: str,
+        match: Any = None,
+        response: Any = None,
+        *,
+        error: str | dict | None = None,
+        status: int | None = None,
+        headers: dict[str, str] | None = None,
+        times: int | None = None,
+        lenient: bool = False,
+        name: str | None = None,
+        plain: bool = True,
+    ) -> None:
+        """One stub in one line, for a test that needs no file:
+        `stub("dynamodb.GetItem", {"Key": {"pk": "a"}}, {"Item": {"qty": 12}})`,
+        `stub("POST /v1/refunds", {"json": {"amount": 3000}}, {"id": "r-1"}, status=201)`.
+
+        Checked like a stub in a mock file, and `match`, `times`, `lenient` and `name` mean the same. `error` is an AWS
+        error code (or the whole `error` object), for HTTP a fault such as "connection_reset". An HTTP `response` is
+        JSON, or a body when it is text, bytes or `{"$file": "a.pdf"}`. DynamoDB values are plain; `plain=False` takes
+        the typed form ({"S": "a"})."""
+        import sys
+
+        caller = sys._getframe(1)
+        where = f"{Path(caller.f_code.co_filename).name}:{caller.f_lineno}"
+        kind, label, _ = parse_target(target)
+        if response is not None and error is not None:
+            raise MockError(f"{where}: stub {label}: give response or error, not both")
+        given = {"match": match, "times": times, "name": name, "lenient": lenient or None}
+        entry: dict[str, Any] = {k: v for k, v in given.items() if v is not None}
+        if kind == "aws":
+            if status is not None or headers is not None:
+                raise MockError(
+                    f"{where}: stub {label}: status= and headers= are for HTTP; use error= for an AWS error"
+                )
+            entry["service"], entry["operation"] = label.split(".")
+            if error is not None:
+                entry["error"] = {"code": error} if isinstance(error, str) else error
+            else:
+                entry["response"] = {} if response is None else response
+            if entry["service"] in ("dynamodb", "dynamodbstreams") and plain:
+                typed = typed_value(entry)
+                if typed is not None:
+                    raise MockError(
+                        f"{where}: stub {label}: {typed!r} is a typed DynamoDB value; write plain values "
+                        f'({{"pk": "a", "qty": 3}}), or pass plain=False'
+                    )
+                entry["plain"] = True
+        else:
+            entry["method"], entry["path"] = label.split(" ", 1)
+            entry.update(_http_body(response))
+            for key, value in (("status", status), ("headers", headers), ("fault", error)):
+                if value is not None:
+                    entry[key] = value
+        doc = prepare_doc({kind: [entry]}, f"{where}: stub {label}", self.base)
+        doc[kind][0]["_src"] = f"{where}: stub {label}" + (f" ({name})" if name else "")
+        self._add(doc, self.base)
+
     def answer(
         self,
         target: str,
@@ -847,6 +927,7 @@ class Kit:
     @property
     def calls(self) -> list[Call]:
         """Every AWS and HTTP call of this test, numbered in the order they happened."""
+        self.looked_at_all = True
         return self.log.calls
 
     def verify(
@@ -879,6 +960,8 @@ class Kit:
         got = self.log.verify(select, label, times, at_least, at_most, timeout, after, near, pending)
         if unset[0] is not None:  # still unset at the last look: fail even when the count looked right (times=0)
             raise MockError(f"{label}: match needs ${{{unset[0]}}}, which no call has set yet")
+        self.counted = True
+        self.looked_at.update(c.seq for c in got)
         return got
 
     def in_order(self, *steps: str | Call | list[Call]) -> None:
@@ -907,6 +990,7 @@ class Kit:
             else:
                 raise MockError(f"in_order takes targets or calls from verify, got {s!r}")
         self.log.in_order(picked, snapshot)
+        self.counted = True
 
     def _selector(
         self, target: str | None, stub: str | None, match: Any, plain: bool
@@ -918,6 +1002,11 @@ class Kit:
         kind, name, rx = parse_target(target) if target is not None else (None, None, None)
         if target is not None:
             label = name or ""
+            if kind == "aws" and label.split(".")[0] in self.leave:
+                raise MockError(
+                    f"{label}: {label.split('.')[0]} is left to another tool, so mockkit does not see its calls; ask "
+                    f"that tool"
+                )
             if kind == "aws":
                 tests.append(lambda c: c.target == name)
             else:
@@ -1216,6 +1305,19 @@ class _ExpectNoStub:
                 f"expected a call with no stub{what} inside kit.expect_no_stub(), but there was none"
                 + (f"; other calls with no stub: {others} (any_thread=True counts every thread)" if others else "")
             )
+
+
+def _http_body(response: Any) -> dict[str, Any]:
+    """The key of an HTTP stub that a body in Python goes to."""
+    if response is None:
+        return {}
+    if isinstance(response, str):
+        return {"text": response}
+    if isinstance(response, (bytes, bytearray)):
+        return {"body_b64": base64.b64encode(response).decode()}
+    if isinstance(response, dict) and set(response) == {"$file"}:
+        return {"body_file": response["$file"]}
+    return {"json": response}
 
 
 def _wants_mysql(stubs: Any) -> bool:

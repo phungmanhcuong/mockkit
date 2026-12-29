@@ -8,6 +8,8 @@ import pytest
 
 from mockkit.weather import Weather
 
+pytestmark = pytest.mark.usefixtures("weak_stubs")  # the stubs here are weak on purpose
+
 APP = """
     import boto3
 

@@ -13,6 +13,8 @@ import urllib3
 
 from mockkit import Kit, MockError
 
+pytestmark = pytest.mark.usefixtures("weak_stubs")  # the stubs here are weak on purpose
+
 PAY = {"method": "POST", "path": "/v1/charges", "status": 201, "json": {"id": "ch-1"}}
 OK = {"path": "/ok", "json": {"ok": True}}
 

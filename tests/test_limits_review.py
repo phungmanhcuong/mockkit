@@ -11,6 +11,8 @@ from limit_calls import MIB, Q, c, item, send_batch, sqs_entry
 
 from mockkit import AwsMock, Kit, MockError, limits, moto_backend
 
+pytestmark = pytest.mark.usefixtures("weak_stubs")  # the stubs here are weak on purpose
+
 ROOT = Path(__file__).resolve().parents[1]
 pytest_plugins = ["pytester"]
 

@@ -1,20 +1,12 @@
 {
- "description": "duplicate create -> ConditionalCheckFailedException; match the guard itself, so dropping it fails the test",
- "aws": [
-  {
-   "service": "dynamodb",
-   "operation": "PutItem",
-   "plain": true,
-   "match": {
-    "Item": {
-     "pk": "ORDER#o-1"
-    },
-    "ConditionExpression": "attribute_not_exists(pk)"
-   },
-   "error": {
-    "code": "ConditionalCheckFailedException",
-    "message": "The conditional request failed"
-   }
-  }
- ]
+  "description": "duplicate create -> ConditionalCheckFailedException; match the guard itself, so dropping it fails the test",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "PutItem",
+      "plain": true,
+      "match": {"Item": {"pk": "ORDER#o-1"}, "ConditionExpression": "attribute_not_exists(pk)"},
+      "error": {"code": "ConditionalCheckFailedException", "message": "The conditional request failed"}
+    }
+  ]
 }

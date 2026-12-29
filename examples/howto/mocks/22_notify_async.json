@@ -4,14 +4,8 @@
     {
       "service": "lambda",
       "operation": "Invoke",
-      "match": {
-        "FunctionName": "notify",
-        "InvocationType": "Event"
-      },
-      "response": {
-        "StatusCode": 202,
-        "Payload": ""
-      }
+      "match": {"FunctionName": "notify", "InvocationType": "Event"},
+      "response": {"StatusCode": 202, "Payload": ""}
     }
   ]
 }

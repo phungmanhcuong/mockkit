@@ -35,6 +35,7 @@ from typing import Any
 from .jsonnet import is_jsonnet
 from .memory import jsonable
 from .spec import MockError, check_operators, matches, pairing, read_file
+from .weak import Seen, judge
 
 FILE_KEYS = {"$schema", "description", "call", "lambda", "path", "cases"}
 CASE_KEYS = {
@@ -445,6 +446,8 @@ def run(
     complete_answers: bool = False,
     strict_age: bool | int = False,
     weather: Any = None,
+    leave: list[str] | tuple[str, ...] = (),
+    seen: dict[str, Seen] | None = None,
 ) -> list[str]:
     """Run one case: mocks on, call, compare. Raises CaseFailed (or MockError for a mock problem) when it fails;
     returns the notes about its mock file."""
@@ -459,6 +462,7 @@ def run(
         complete_answers=complete_answers,
         strict_age=strict_age,
         weather=weather,
+        leave=leave,
     )
     kit.where, kit.expects_error = f"{c.file.name}: case {c.name!r}", c.raises is not None
     problem: str | None = None
@@ -479,6 +483,8 @@ def run(
         problem = problem or _judge(c, result, raised)
     if problem:
         raise CaseFailed(f"{c.file.name}: case {c.name!r}\n  input: {_short(c.shown_input)}\n  {problem}")
+    if seen is not None:  # what its mocks were asked, for the check at the end of the run (weak.py)
+        seen[kit.where] = judge(kit, None)[1]
     return kit.notes()
 
 

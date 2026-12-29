@@ -4,18 +4,9 @@
     {
       "method": "POST",
       "path": "/v1/labels",
-      "match": {
-        "json_exact": {
-          "order_id": "o-9",
-          "weight_g": 750
-        }
-      },
+      "match": {"json_exact": {"order_id": "o-9", "weight_g": 750}},
       "status": 201,
-      "json": {
-        "order_id": "o-9",
-        "weight_g": 750,
-        "label_url": "https://labels.example/o-9.pdf"
-      }
+      "json": {"order_id": "o-9", "weight_g": 750, "label_url": "https://labels.example/o-9.pdf"}
     }
   ]
 }

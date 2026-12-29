@@ -5,27 +5,14 @@
       "service": "dynamodb",
       "operation": "GetItem",
       "times": 1,
-      "error": {
-        "code": "ProvisionedThroughputExceededException",
-        "message": "Rate exceeded"
-      }
+      "error": {"code": "ProvisionedThroughputExceededException", "message": "Rate exceeded"}
     },
     {
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "TableName": "orders",
-        "Key": {
-          "pk": "o-2"
-        }
-      },
-      "response": {
-        "Item": {
-          "pk": "o-2",
-          "status": "new"
-        }
-      }
+      "match": {"TableName": "orders", "Key": {"pk": "o-2"}},
+      "response": {"Item": {"pk": "o-2", "status": "new"}}
     }
   ]
 }

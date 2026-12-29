@@ -81,6 +81,9 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     if isinstance(value, dict) and set(value) == {"$unordered"}:
         return _unordered_wire(shape, value["$unordered"], plain)
     if plain and shape is not None and shape.name == "AttributeValue":
+        if isinstance(value, dict) and set(value) == {"$b64"}:
+            decoded = _b64(value)
+            return {"B": value if decoded is None else decoded}
         if isinstance(value, dict) and _has_operator(value):  # a map holding match operators: keep them working
             return {"M": {k: to_wire(shape, v, plain) for k, v in value.items()}}
         if isinstance(value, list) and _has_operator(value):
@@ -133,6 +136,42 @@ def to_wire(shape: Shape | None, value: Any, plain: bool = False, streaming: str
     if t == "blob" and isinstance(value, (dict, list)):  # JSON written inline, e.g. a Lambda Payload
         return json.dumps(value).encode()
     return value
+
+
+_TYPES: dict[str, type | tuple[type, ...]] = {
+    **dict.fromkeys(("S", "N"), str),
+    **dict.fromkeys(("BOOL", "NULL"), bool),
+    **dict.fromkeys(("L", "SS", "NS", "BS"), (list, tuple)),
+    "B": (bytes, str),
+    "M": dict,
+}
+
+
+def typed_value(entry: dict) -> Any:
+    """The first DynamoDB value of a stub that is written in the typed form ({"S": "a"}), or None. Looked for where the
+    service has such values, so an error's fields or a condition's names are not taken for one."""
+
+    def first(shape: Shape | None, v: Any, inside: bool = False) -> Any:
+        if shape is not None and shape.name == "AttributeValue":
+            inside = True
+        if inside:
+            if isinstance(v, dict) and len(v) == 1:
+                kind, x = next(iter(v.items()))
+                if kind in _TYPES and isinstance(x, _TYPES[kind]):
+                    return v
+            below = [(None, x) for x in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else ())]
+        elif isinstance(v, dict):
+            members = getattr(shape, "members", None)
+            below = [
+                (members.get(k) if members is not None else getattr(shape, "value", None), x) for k, x in v.items()
+            ]
+        else:
+            below = [(getattr(shape, "member", None), x) for x in v] if isinstance(v, list) else []
+        return next((found for s, x in below if (found := first(s, x, inside)) is not None), None)
+
+    model = service_model(entry["service"]).operation_model(entry["operation"])
+    found = first(model.input_shape, entry.get("match"))
+    return found if found is not None else first(model.output_shape, entry.get("response"))
 
 
 def _b64(value: dict) -> bytes | None:
@@ -304,7 +343,12 @@ def mismatch(expected: Any, actual: Any, path: str = "match") -> str:
         for i, (a, b) in enumerate(zip(expected, actual, strict=True)):
             if not matches(a, b):
                 return mismatch(a, b, f"{path}[{i}]")
-    return f"{path}: stub wants {expected!r}, request has {actual!r}"
+    return f"{path}: stub wants {_brief(expected)}, request has {_brief(actual)}"
+
+
+def _brief(v: Any) -> str:
+    """A long text, such as a file as base64, by its start and length."""
+    return f"{v[:80]!r}... ({len(v)} characters)" if isinstance(v, str) and len(v) > 1000 else repr(v)
 
 
 GENERIC_ERRORS = {
@@ -896,13 +940,18 @@ def _token_patcher() -> Any:
     return mock.patch.object(RequestSigner, "generate_presigned_url", presign)
 
 
-def _waiter_config(kwargs: dict) -> dict:
+def _waiter_config(kwargs: dict, waiter: Any = None) -> dict:
     """A waiter sleeps between tries (20 s for a DynamoDB table). A stubbed answer does not need the time: the
     delay is 0 while a mock is active. A mock that records talks to real AWS, so then the delay stays. The delay
-    the caller gave is still checked, so a mistake there fails as it would without mockkit."""
+    the caller gave is still checked, so a mistake there fails as it would without mockkit. A service left to another
+    tool keeps its delay."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
     if not active or any(m.record for m in active):
+        return kwargs
+    method = getattr(getattr(waiter, "_operation_method", None), "_client_method", None)
+    client = getattr(method, "__self__", None)
+    if client is not None and any(client.meta.service_model.service_name in m.leave for m in active):
         return kwargs
     config = kwargs.get("WaiterConfig", {})
     if not isinstance(config, dict):
@@ -921,7 +970,7 @@ def _waiter_patchers() -> list[Any]:
     original = Waiter.wait
 
     def wait(self: Any, **kwargs: Any) -> Any:
-        return original(self, **_waiter_config(kwargs))
+        return original(self, **_waiter_config(kwargs, self))
 
     patchers = [mock.patch.object(Waiter, "wait", wait)]
     try:
@@ -931,7 +980,7 @@ def _waiter_patchers() -> list[Any]:
     original_async = AIOWaiter.wait
 
     async def wait_async(self: Any, **kwargs: Any) -> Any:
-        return await original_async(self, **_waiter_config(kwargs))
+        return await original_async(self, **_waiter_config(kwargs, self))
 
     return [*patchers, mock.patch.object(AIOWaiter, "wait", wait_async)]
 
@@ -959,11 +1008,19 @@ def _attach(client: BaseClient) -> None:
 
 
 def _stash(params: dict, context: dict, model: OperationModel | None = None, **_: Any) -> None:
-    if _ACTIVE:  # handlers stay attached after a mock ends; they do nothing then
+    # handlers stay attached after a mock ends; they do nothing then
+    if _ACTIVE and not (model is not None and _left(model)):
         context["mockkit_params"] = snapshot(params)
         if model is not None:
             _for_moto(params, model)
             weather.prepare(params, context, model)
+
+
+def _left(model: OperationModel) -> bool:
+    """Is this service left to another tool (`leave`)? Its handler for `before-call` runs after mockkit's own."""
+    service = model.service_model.service_name
+    with _STATE["lock"]:
+        return any(service in m.leave for m in _ACTIVE)
 
 
 def _for_moto(params: dict, model: OperationModel) -> None:
@@ -989,7 +1046,7 @@ def _respond(model: OperationModel, params: dict, context: dict, client: BaseCli
     its length is kept in the call log."""
     with _STATE["lock"]:
         active = list(_ACTIVE)
-    if not active:
+    if not active or _left(model):
         return None
     if getattr(SETUP, "on", False):
         service = model.service_model.service_name
@@ -1251,6 +1308,8 @@ def _own_limit(arn: str) -> int | None:
 
 
 def _keep(http_response: Any, parsed: dict, model: OperationModel, context: dict, **_: Any) -> Any:
+    if _left(model):
+        return None
     rec = context.get("mockkit_record")
     streaming = model.output_shape.serialization.get("payload") if model.has_streaming_output else None
     if rec is not None and inspect.iscoroutinefunction(getattr(parsed.get(streaming), "read", None)):
@@ -1347,6 +1406,7 @@ class AwsMock:
         self.transactions = DataApiTransactions()  # the ids the RDS Data API has given out
         self.weather = weather.Weather()  # calm; replaced by the Kit's
         self.moto: tuple[str, ...] = ()  # services moto answers when no stub matches
+        self.leave: frozenset[str] = frozenset()  # services another tool answers: their calls are not touched
         self.simulators: dict[str, Any] = {}  # service -> the simulator that answers then, instead of moto
         self.log: CallLog | None = None  # the Kit's numbered list of AWS and HTTP calls
         self.errors: list[tuple[tuple[int, str], str, str, str]] = []  # ((id, name), target, kind, text) of failures
@@ -1366,6 +1426,11 @@ class AwsMock:
             if "_src" in e:
                 e["_used"] = 0
             prepare(e, "aws", f"inline#aws[{n + i}]")
+            if e["service"] in self.leave:
+                raise MockError(
+                    f"{e['_src']}: {e['service']} is left to another tool (leave=, mockkit_leave), so this would never "
+                    f"answer: remove this stub, or take {e['service']} out of the list"
+                )
             e["_complete"] = bool(e.get("complete", self.complete_answers and not e.get("partial")))
             check_entry(e)
             if "match" in e:  # normalise once to the JSON form requests are compared in (plain -> typed too)
@@ -1691,8 +1756,11 @@ def _mockkit_version() -> str:
 
 def write_recording(path: Path, recorded: list[dict], regions: Any = ()) -> None:
     """Replace the `aws` section of a mock file with recorded calls (http and other keys are kept).
-    Stable output (sorted keys, 2-space indent) so a re-record shows real changes in the diff."""
-    doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    Stable output (sorted keys, the style the file has) so a re-record shows real changes in the diff."""
+    from .fmt import in_style_of
+
+    old = path.read_text(encoding="utf-8") if path.exists() else None
+    doc = json.loads(old) if old is not None else {}
     doc["aws"] = [{k: scrub(v, in_match=(k == "match")) for k, v in entry.items()} for entry in recorded]
     doc["recorded"] = {
         "botocore": botocore.__version__,
@@ -1700,4 +1768,4 @@ def write_recording(path: Path, recorded: list[dict], regions: Any = ()) -> None
         "mockkit": _mockkit_version(),
         "regions": sorted(regions),
     }
-    path.write_text(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(in_style_of(old, doc, sort_keys=True), encoding="utf-8")

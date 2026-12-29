@@ -6,18 +6,11 @@
       "operation": "UpdateItem",
       "plain": true,
       "match": {
-        "Key": {
-          "pk": "SKU#kettle"
-        },
+        "Key": {"pk": "SKU#kettle"},
         "ConditionExpression": "qty >= :n",
-        "ExpressionAttributeValues": {
-          ":n": 50
-        }
+        "ExpressionAttributeValues": {":n": 50}
       },
-      "error": {
-        "code": "ConditionalCheckFailedException",
-        "message": "The conditional request failed"
-      }
+      "error": {"code": "ConditionalCheckFailedException", "message": "The conditional request failed"}
     }
   ]
 }

@@ -11,6 +11,8 @@ from mockkit import Kit, MockError, openapi
 from mockkit.cli import main
 from mockkit.spec import load
 
+pytestmark = pytest.mark.usefixtures("weak_stubs")  # the stubs here are weak on purpose
+
 ORDER = """
 local shop = import 'shop.libsonnet';
 function(status='paid', n=1) {

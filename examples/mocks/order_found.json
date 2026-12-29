@@ -1,25 +1,12 @@
 {
- "description": "GetItem hit, plain JSON item",
- "aws": [
-  {
-   "service": "dynamodb",
-   "operation": "GetItem",
-   "plain": true,
-   "match": {
-    "Key": {
-     "pk": "ORDER#o-1",
-     "sk": "META"
+  "description": "GetItem hit, plain JSON item",
+  "aws": [
+    {
+      "service": "dynamodb",
+      "operation": "GetItem",
+      "plain": true,
+      "match": {"Key": {"pk": "ORDER#o-1", "sk": "META"}},
+      "response": {"Item": {"pk": "ORDER#o-1", "sk": "META", "customer": "acme", "total": 12.5, "status": "NEW"}}
     }
-   },
-   "response": {
-    "Item": {
-     "pk": "ORDER#o-1",
-     "sk": "META",
-     "customer": "acme",
-     "total": 12.5,
-     "status": "NEW"
-    }
-   }
-  }
- ]
+  ]
 }

@@ -5,17 +5,8 @@
       "service": "dynamodb",
       "operation": "GetItem",
       "plain": true,
-      "match": {
-        "Key": {
-          "pk": "SKU#kettle"
-        }
-      },
-      "response": {
-        "Item": {
-          "pk": "SKU#kettle",
-          "qty": 12
-        }
-      }
+      "match": {"Key": {"pk": "SKU#kettle"}},
+      "response": {"Item": {"pk": "SKU#kettle", "qty": 12}}
     }
   ]
 }

@@ -5,20 +5,11 @@
       "service": "dynamodb",
       "operation": "PutItem",
       "plain": true,
-      "match": {
-        "ConditionExpression": "version = :v",
-        "ReturnValuesOnConditionCheckFailure": "ALL_OLD"
-      },
+      "match": {"ConditionExpression": "version = :v", "ReturnValuesOnConditionCheckFailure": "ALL_OLD"},
       "error": {
         "code": "ConditionalCheckFailedException",
         "message": "The conditional request failed",
-        "extra": {
-          "Item": {
-            "pk": "SKU#kettle",
-            "qty": 9,
-            "version": 8
-          }
-        }
+        "extra": {"Item": {"pk": "SKU#kettle", "qty": 9, "version": 8}}
       }
     }
   ]

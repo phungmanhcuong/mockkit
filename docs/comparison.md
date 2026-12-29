@@ -65,12 +65,12 @@ Lines of test code and of data files per scenario, and seconds per test (setup +
 
 | Tool | Scenario | Test lines | Data lines | Seconds |
 |---|---|---:|---:|---:|
-| mockkit | DynamoDB item | 3 | 23 | 0.08 |
-| mockkit | Conditional write fails | 4 | 23 | 0.08 |
-| mockkit | Pagination | 3 | 51 | 0.07 |
-| mockkit | Lambda function error | 4 | 39 | 0.07 |
-| mockkit | HTTP 503 then 200 | 3 | 31 | 0.03 |
-| mockkit | OpenSearch search | 3 | 62 | 0.02 |
+| mockkit | DynamoDB item | 3 | 12 | 0.08 |
+| mockkit | Conditional write fails | 4 | 16 | 0.08 |
+| mockkit | Pagination | 3 | 26 | 0.07 |
+| mockkit | Lambda function error | 4 | 21 | 0.07 |
+| mockkit | HTTP 503 then 200 | 3 | 12 | 0.03 |
+| mockkit | OpenSearch search | 3 | 38 | 0.02 |
 | botocore Stubber | DynamoDB item | 4 | 0 | 0.06 |
 | botocore Stubber | Conditional write fails | 7 | 0 | 0.06 |
 | botocore Stubber | Pagination | 7 | 0 | 0.06 |

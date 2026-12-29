@@ -4,28 +4,15 @@
     {
       "service": "textract",
       "operation": "StartDocumentAnalysis",
-      "match": {
-        "DocumentLocation": {
-          "S3Object": {
-            "Bucket": "scans",
-            "Name": "fy2025.pdf"
-          }
-        }
-      },
-      "response": {
-        "JobId": "job-1"
-      }
+      "match": {"DocumentLocation": {"S3Object": {"Bucket": "scans", "Name": "fy2025.pdf"}}},
+      "response": {"JobId": "job-1"}
     },
     {
       "service": "textract",
       "operation": "GetDocumentAnalysis",
-      "match": {
-        "JobId": "job-1"
-      },
+      "match": {"JobId": "job-1"},
       "from_document": "../../docs/financial_report.docx",
-      "features": [
-        "TABLES"
-      ]
+      "features": ["TABLES"]
     }
   ]
 }

@@ -6,6 +6,8 @@ import requests
 
 from mockkit import Kit, MockError
 
+pytestmark = pytest.mark.usefixtures("weak_stubs")  # the stubs here are weak on purpose
+
 R = "ap-southeast-1"
 
 

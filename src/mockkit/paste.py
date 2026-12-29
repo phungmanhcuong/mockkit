@@ -183,7 +183,8 @@ def append_stubs(path: Path, new: dict[str, list[dict]]) -> tuple[int, int]:
     same file: a lock file around read-change-write, and the new text replaces the old one in a single step.
     Returns (stubs added, `$todo` left in the file)."""
     with _locked(path):
-        doc = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        old = path.read_text(encoding="utf-8") if path.exists() else None
+        doc = json.loads(old) if old is not None else {}
         added = 0
         for section, stubs in new.items():
             have = doc.setdefault(section, [])
@@ -199,7 +200,9 @@ def append_stubs(path: Path, new: dict[str, list[dict]]) -> tuple[int, int]:
         if added:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+            from .fmt import in_style_of
+
+            tmp.write_text(in_style_of(old, doc), encoding="utf-8", newline="\n")
             for attempt in range(20):  # Windows refuses while another worker has the file open for reading
                 try:
                     os.replace(tmp, path)

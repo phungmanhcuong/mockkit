@@ -9,6 +9,8 @@ import pytest
 from mockkit import cases as cases_mod
 from mockkit.spec import MockError
 
+pytestmark = pytest.mark.usefixtures("weak_stubs")  # the stubs here are weak on purpose
+
 PURE = """
 def add(a, b=0):
     return {"sum": a + b, "tags": ["x", "y"], "at": "2026-12-20T10:00:00Z", "n": 1}

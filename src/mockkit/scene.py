@@ -69,8 +69,8 @@ class JsonBody(bytes):
 
 
 def _body(value: Any, folder: Path, what: str) -> bytes:
-    """An object's content: text, {"$json": ...} for JSON, {"$b64": "..."} for bytes, or {"file": "x.pdf"} (next to the
-    mock file)."""
+    """An object's content: text, {"$json": ...} for JSON, {"$b64": "..."} for bytes, or {"$file": "x.pdf"} (next to the
+    mock file; "file" without the $ works too)."""
     if isinstance(value, dict) and set(value) == {"$json"}:
         body = JsonBody(json.dumps(value["$json"], ensure_ascii=False).encode())
         body.value = value["$json"]
@@ -82,12 +82,13 @@ def _body(value: Any, folder: Path, what: str) -> bytes:
             return base64.b64decode(value["$b64"], validate=True)
         except ValueError:
             raise MockError(f"{what}: $b64 is not valid base64") from None
-    if isinstance(value, dict) and set(value) == {"file"} and isinstance(value["file"], str):
+    name = next(iter(value.values())) if isinstance(value, dict) and set(value) in ({"file"}, {"$file"}) else None
+    if isinstance(name, str):
         try:
-            return (folder / value["file"]).read_bytes()
+            return (folder / name).read_bytes()
         except OSError as e:
             raise MockError(f"{what}: {e}") from None
-    raise MockError(f'{what} must be text, {{"$json": ...}}, {{"$b64": "..."}} or {{"file": "name"}}; got {value!r}')
+    raise MockError(f'{what} must be text, {{"$json": ...}}, {{"$b64": "..."}} or {{"$file": "name"}}; got {value!r}')
 
 
 def _number(v: Any) -> Any:

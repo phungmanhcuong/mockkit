@@ -4,6 +4,8 @@
     {
       "service": "dynamodb",
       "operation": "GetItem",
+      "plain": true,
+      "match": {"TableName": "inventory", "Key": {"pk": "SKU#nope"}},
       "response": {}
     }
   ]

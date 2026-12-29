@@ -3,18 +3,9 @@
     {
       "method": "POST",
       "path": "/v1/labels",
-      "match": {
-        "json": {
-          "weight_g": 1500,
-          "insured_cents": 6300,
-          "order_id": "${order_id}"
-        }
-      },
+      "match": {"json": {"weight_g": 1500, "insured_cents": 6300, "order_id": "${order_id}"}},
       "status": 201,
-      "json": {
-        "label_id": "L-77",
-        "label_url": "https://labels.example/L-77.pdf"
-      }
+      "json": {"label_id": "L-77", "label_url": "https://labels.example/L-77.pdf"}
     }
   ]
 }

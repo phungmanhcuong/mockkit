@@ -158,7 +158,20 @@ def render(records: list[dict[str, Any]], out: Path, root: Path, deselected: int
         for k in keys:
             cases = sorted(scenarios[k], key=lambda r: (r["case_order"], r["case"], r["nodeid"]))
             lines += _scenario(cases, out, root)
-    return "\n".join(lines) + "\n"
+    return _without_folders("\n".join(lines) + "\n", root)
+
+
+def _without_folders(text: str, root: Path) -> str:
+    """The page is committed: a path in a parameter or an error counts from the project, or from `~`, so it is the same
+    on every computer and names no user."""
+    folders = [(root, ""), (root.resolve(), ""), (Path.home(), "~"), (Path.home().resolve(), "~")]
+    for folder, short in sorted(folders, key=lambda f: -len(str(f[0]))):  # the inner one of two first
+        if folder == folder.parent:  # the root of the disk is in every path
+            continue
+        name = re.escape(str(folder))
+        text = re.sub(rf"(?<![\w./\\-]){name}[/\\](?=\w|\.)", f"{short}/" if short else "", text)
+        text = re.sub(rf"(?<![\w./\\-]){name}(?![\w./\\-])", short or ".", text)
+    return text
 
 
 def _scenario(cases: list[dict[str, Any]], out: Path, root: Path) -> list[str]:

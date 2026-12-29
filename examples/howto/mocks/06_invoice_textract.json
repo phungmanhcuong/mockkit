@@ -4,11 +4,7 @@
     {
       "service": "textract",
       "operation": "AnalyzeDocument",
-      "match": {
-        "FeatureTypes": [
-          "TABLES"
-        ]
-      },
+      "match": {"FeatureTypes": ["TABLES"]},
       "from_document": "../../docs/invoice.docx"
     }
   ]

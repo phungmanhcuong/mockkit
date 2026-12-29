@@ -114,10 +114,7 @@ Fill in each $todo in these files, then run again.
     {
       "service": "sqs",
       "operation": "ReceiveMessage",
-      "match": {
-        "QueueUrl": "https://sqs.ap-southeast-1.amazonaws.com/123456789012/jobs",
-        "MaxNumberOfMessages": 1
-      },
+      "match": {"QueueUrl": "https://sqs.ap-southeast-1.amazonaws.com/123456789012/jobs", "MaxNumberOfMessages": 1},
       "response": {
         "$todo": "fill in what the service answers; fields: Messages[{MessageId, ReceiptHandle, MD5OfBody, Body, ...}]"
       }
@@ -220,6 +217,9 @@ needs a real answer before it can make the next call. What goes away is the copy
 
 From 0.7 the test needs no file name, and with `mockkit_auto = true` no marker. The mock file can also hold the
 environment variables, so `env=` moves out of the test. See [the start and the end of a test](auto.md).
+
+A short answer needs no file at all: [a stub in one line](reference.md#a-stub-in-one-line). And `mockkit fmt mocks` writes the
+files you have on fewer lines.
 
 ## Many similar answers
 
