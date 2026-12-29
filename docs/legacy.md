@@ -45,13 +45,13 @@ gets a client as an argument is not put in list 2 when the scan is not sure.
 | `os.environ["TABLE"]` read when the file is loaded | `env=` on the marker, and import the module inside the test |
 | Something remembered between calls: a global, `@cache`, a single object | `importlib.reload(module)`, or set it back with `monkeypatch.setattr` |
 | `datetime.now()`, `time.time()` | `with mockkit.clock.frozen():` ([time](flows.md#time)) |
-| `time.sleep(30)` | `monkeypatch.setattr("time.sleep", lambda s: None)` |
+| `time.sleep(30)` | `sleep="skip"` on the marker; `mockkit.waits` then says how long it would have slept ([reference](reference.md#nobody-waits)) |
 | `uuid4()` in a request | `{"$regex": "..."}` in the stub, or no word about it |
 | `except Exception: pass` | Check what is stored or sent. A call without a stub fails the test at its end, also when the code hid the error |
 | A constructor that connects to everything | `hosts=`; or `object.__new__(Manager)` and set the two attributes that one method uses |
 | A script without functions | `runpy.run_path("export.py", run_name="__main__")`, with `monkeypatch.setattr("sys.argv", [...])` |
 | `sys.exit(3)` | `with pytest.raises(SystemExit) as end:` and check `end.value.code` |
-| E-mail over SMTP, FTP, another database | `monkeypatch.setattr("smtplib.SMTP", Fake)`: mockkit does not speak these |
+| E-mail over SMTP, FTP, another database | `mockkit.replace("smtplib.SMTP", runs=Fake)`: mockkit does not speak these ([reference](reference.md#a-python-function-in-the-way)) |
 
 ## Addresses written into the code
 

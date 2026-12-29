@@ -204,12 +204,14 @@ For HTTP it works in `json`, `ndjson`, `query` and `headers`. It may be called m
 | ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
 | ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
 | ini `mockkit_leave` / marker `leave=["textract"]` (also `Kit`) | These services are left to another tool, and stubs answer all others ([leave one service](simulators.md#leave-one-service-to-another-tool)). The marker wins |
+| ini `mockkit_sleep` / marker `sleep=` (also `Kit`) | `real` (default) or `skip`: the code does not wait ([nobody waits](#nobody-waits)). The marker wins |
+| ini `mockkit_fake_aws` | `true` (default): a Region and fake keys where there are none ([Region and keys](#region-and-keys)) |
 | ini `mockkit_weak` / marker `weak=` | `fail` (default), `note`, `off`: a test that checks nothing, and a request that no test of the run looks at ([which mock, when](which-mock.md#tests-that-would-not-notice)). Unless `off`, a request [sent twice](which-mock.md#a-request-sent-twice) is noted |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches, `simulators=["dynamodb"]` a [service simulator](simulators.md) |
 | `values={"status": "paid"}` on the marker (also `Kit`, `kit.load`) | The arguments of a [Jsonnet](jsonnet.md) mock file that is a function |
 | `hosts=["https://pay.example.com"]` on the marker (also `Kit`) | Addresses written into the code lead to mockkit's server, `mysql://...` to its MySQL server ([guide](legacy.md#addresses-written-into-the-code)) |
 | ini `mockkit_simulators` | Services a [simulator](simulators.md) answers in every test, when no stub matches: `dynamodb`, `sqs`, `sns`, `s3`. A marker's `simulators=[...]` wins |
-| `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.stub(...)`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)`, and between them `.subscription(...)`, `.rule(...)`, `.notification(...)` ([routing](flows.md#routing-subscriptions-rules-and-notifications)) |
+| `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.stub(...)`, `.replace(...)`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)`, and between them `.subscription(...)`, `.rule(...)`, `.notification(...)` ([routing](flows.md#routing-subscriptions-rules-and-notifications)) |
 | ini `mockkit_complete_answers` | `true`: every AWS stub must hold the members the botocore model calls required (default `false`: a stub needs only the fields your code reads). `"partial": true` lets one stub out |
 | ini `mockkit_limits` | `true` (default): a request over a documented AWS limit gets AWS's error. `warn`: only a warning. `false`: not checked. In `[tool.pytest]` of pytest 9 in quotes. A `limits` key in a mock file wins ([limits](limits.md)) |
 | `--mockkit-weather=rough`, marker `weather=` | Messages come twice or out of order, reads are stale, batches done in part, calls throttled: what AWS documents it may do. `calm` (default), `rough`, or effects by name. The marker wins, then a `weather` key in a mock file ([weather](weather.md)) |
@@ -230,13 +232,15 @@ For HTTP it works in `json`, `ndjson`, `query` and `headers`. It may be called m
 |---|---|
 | `AwsMock(entries, record=False, limits=None)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
-| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=None, complete_answers=False, strict_age=False, deny=None, policy=None, weather=None, seed=None, values=None, hosts=(), leave=())` | Both, from files; `verify()` with no arguments runs the teardown checks |
+| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=None, complete_answers=False, strict_age=False, deny=None, policy=None, weather=None, seed=None, values=None, hosts=(), leave=(), sleep="real")` | Both, from files; `verify()` with no arguments runs the teardown checks |
 | `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order. An SDK's own retries are calls too: `.attempt` is 1, 2, 3, …, and `.waited` the seconds the SDK would have slept so far. "Gave up after 3 attempts, about 3 seconds": `kit.calls[-1].attempt == 3 and kit.calls[-1].waited <= 3` |
 | `kit.clock` | The clock of the test: `.now()`, `.advance(minutes=15)`, `.set(datetime)`, `with .frozen(using=None):` for the code under test ([time](flows.md#time)) |
 | `kit.weather` | `.applied`: what the [weather](weather.md) did to this test; `.seed`; `.report()` as in a failed test |
 | `kit.verify(target, *, stub=None, times=None, at_least=None, at_most=None, match=None, plain=False, timeout=None, after=None)` | How often a call happened; no count = exactly once; returns the calls ([Mockito](mockito.md#verify-how-often)) |
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
 | `kit.stub(target, match=None, response=None, *, error=None, status=None, headers=None, times=None, lenient=False, name=None, plain=True)` | [A stub in one line](#a-stub-in-one-line) |
+| `kit.replace(target, *, returns=None, raises=None, runs=None, times=None, lenient=False)` | [A Python function in the way](#a-python-function-in-the-way); returns an object with `.original` and `.calls` |
+| `kit.waits` | With `sleep="skip"`: the seconds the code would have slept, `[1, 2, 4]` ([nobody waits](#nobody-waits)) |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `kit.deny(action, resource="*", *, lenient=False)` | From now on such a call gets the service's access-denied error ([permissions](permissions.md#deny)) |
 | `kit.as_role(policy=None, name="role")` | `with` block: calls the test makes itself are under `deny` and `policy` too ([whose calls are checked](permissions.md#whose-calls-are-checked)), or under a role of its own |
@@ -275,6 +279,57 @@ Messages name the line of the test: `unused stub test_stock.py:12: stub dynamodb
 **It comes first.** For the same call it answers before a stub of a mock file and before an `answer`, so a test can change
 one answer of a shared file. The replaced stub of the file does not count as unused, unless it has `times`: then it is a
 step of a sequence, such as one throttle before the answer, and the test would no longer show it.
+
+### A Python function in the way
+
+```python
+mockkit.replace("mailer.send", returns="ok")
+mockkit.replace("payment.charge", raises=Declined("no money"))
+mockkit.replace("uuid.uuid4", runs=lambda: "id-1")
+
+mockkit.verify("mailer.send", match={"to": "ann@mail.example"})
+mockkit.in_order("dynamodb.PutItem", "mailer.send")
+```
+
+The function gives way until the test ends. Compared with pytest's `monkeypatch.setattr`:
+
+| | `monkeypatch` | `mockkit.replace` |
+|---|---|---|
+| The code calls it with wrong or missing arguments | passes | `TypeError`, as from the real function |
+| Nobody calls it | passes | the test fails, unless `lenient=True` |
+| Another file did `from payment import charge` | the real one runs | replaced there too, in the files of your project |
+| How often, in what order | you write it | `verify` and `in_order`, together with AWS and HTTP; `match` compares the arguments by name |
+
+`times=1` answers one call, then the real function is back. `.original` is the real one: a function that dies right after its
+work is `runs=` with a call of `original` and a `raise`. Methods go by their class: `"shop.Cart.total"`. For values that are
+no functions, `sys.argv` for example, use `monkeypatch`.
+
+Replace as little as you can: [which mock, when](which-mock.md).
+
+### Nobody waits
+
+```python
+@pytest.mark.mockkit(sleep="skip")
+def test_it_waits_longer_each_time(mockkit):
+    assert importer.run() == "gave up"
+    assert mockkit.waits == [1, 2, 4]
+```
+
+`time.sleep` and `asyncio.sleep` return at once, also after `from time import sleep`. The clock of the test moves on by the
+same time, so delayed messages come and `clock.frozen()` shows it. This holds for your code, your tests, and libraries that
+try again for it (`tenacity`, `backoff`, `retrying`, `stamina`, `polling`, `urllib3`); other libraries really wait. The SDK's own retries
+never sleep with a mock on: see `.waited` of a call. For every test: ini `mockkit_sleep = skip`.
+
+### Region and keys
+
+| Missing | A test gets |
+|---|---|
+| A Region: no variable, no profile, no argument | `us-east-1`, for the whole run, so also for a client that is made when a file is loaded |
+| AWS keys in the environment | Fake ones (`testing`). They win over a profile in `~/.aws` |
+
+Real keys that your shell has (`AKIA...`, `ASIA...`) are taken away while a test runs. What a `conftest.py`, a fixture or `env=`
+sets stays. Not with `aws=False`, `leave=` or `--mockkit-record`: there another tool, or AWS, needs the keys. Off: ini
+`mockkit_fake_aws = false`.
 
 ## Long jobs: `mockkit.jobs`
 

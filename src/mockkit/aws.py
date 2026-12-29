@@ -39,7 +39,7 @@ from botocore.regions import EndpointResolver
 from botocore.response import StreamingBody
 from botocore.utils import parse_timestamp
 
-from . import access, events, jobs, limits, paste, simulators, weather
+from . import access, aws_defaults, events, jobs, limits, paste, simulators, weather
 from .calllog import CallLog
 from .clock import Clock
 from .limits import mode as limits_mode
@@ -1495,6 +1495,8 @@ class AwsMock:
 
                 def wrapper(client: BaseClient, operation_name: str, api_params: dict) -> Any:
                     _attach(client)
+                    if not any(m.record for m in _ACTIVE):
+                        aws_defaults.sign(client)
                     return original(client, operation_name, api_params)
 
                 patchers = [mock.patch.object(BaseClient, "_make_api_call", wrapper)]

@@ -42,7 +42,7 @@ CHANCE = {"uuid.uuid1", "uuid.uuid4", "random.random", "random.randint", "random
 FIX = {
     "clock": "stop the clock: `with mockkit.clock.frozen():`",
     "chance": 'a new value each time: in the mock file use {"$regex": "..."} for it',
-    "sleep": 'do not wait: `monkeypatch.setattr("time.sleep", lambda s: None)`',
+    "sleep": 'do not wait: `@pytest.mark.mockkit(sleep="skip")`',
     "swallows": "catches every error: check what is stored or sent, not only that nothing was raised",
     "global": "remembers between calls: load the module anew for each test (importlib.reload)",
     "import env": "read when the module is loaded: import it inside the test, so that env= of the marker comes first",

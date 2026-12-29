@@ -28,6 +28,7 @@ ALLOWED = {
     "src/mockkit/llm.py": {"noqa": 1, "asks-for-test-or-ci": 1},  # CI: a cache miss fails instead of calling the model
     "src/mockkit/mysql.py": {"noqa": 2},
     "src/mockkit/pytest_plugin.py": {"asks-for-test-or-ci": 3, "reaches-pytest": 1},  # CI: recording is refused
+    "src/mockkit/replace.py": {"sys.modules": 1},  # `from payment import charge` copies a name into other modules
     "src/mockkit/sources.py": {"sys.modules": 1},
     "src/mockkit/stories_doc.py": {"reaches-pytest": 1},
     "src/mockkit/story.py": {"type-ignore": 1, "reaches-pytest": 1},
