@@ -30,6 +30,8 @@ mockkit_offline = true
 This gives every test fake AWS keys and no AWS profile, and refuses any real AWS call, so a unit test can never
 reach a real account. Environment variables your code reads go on the marker: `env={"ORDERS_TABLE": "orders"}`.
 
+Not sure whether you need a stub, moto or no mock at all? [Which mock, when](which-mock.md) is one page.
+
 ## 3. Write the first stub and test
 
 `tests/mocks/order_found.json`:

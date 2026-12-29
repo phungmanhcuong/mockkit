@@ -71,7 +71,7 @@ mocks/
 > A file with a misspelled name would never be used, and the test would run without its stubs and checks. So
 > mockkit refuses it: a JSON file in `mocks/test_orders/` that no test in `test_orders.py` uses is an error. The
 > message lists the names it expected. The check is skipped when you run only some of the tests (`-k`, `-m`, or a
-> test id). A file that a mock file uses as bucket content (`{"file": "payload.json"}`) is not counted.
+> test id). A file that a mock file uses as bucket content (`{"$file": "payload.json"}`) or as an answer (`response_file`, `body_file`) is not counted.
 
 ## 2. One setting turns the mocks on for every test
 
@@ -192,7 +192,7 @@ What many tests need can live in one file. A test's own file names it and says o
 | `topics` | `["news"]` | |
 | | `"prices": {"items": [], "region": "eu-west-1"}`, `{"name": "ship", "region": "eu-west-1"}` | A table, queue or topic in another Region, or with `account` in another account: [what a client gets](permissions.md#another-region-or-account) |
 | `buckets` | `"labels": {"o-1.txt": "LBL-1", "o-1.json": {"$json": {"id": "o-1"}}}` | Key to text, or to JSON |
-| | `"files": {"logo.png": {"file": "logo.png"}}` | A file next to the mock file |
+| | `"files": {"logo.png": {"$file": "logo.png"}}` | A file next to the mock file (`"file"` without the `$` works too) |
 | | `"files": {"raw": {"$b64": "AAH/"}}` | Bytes as base64 |
 | | `"out": {}` | An empty bucket |
 | `subscriptions` | `[{"topic": "news", "to": "ship", "filter_policy": {"kind": ["order"]}}]` | `to` is a queue, or a function: `"lambda:mailer"`. Also `"filter_scope": "body"`, `"raw": true` |
@@ -225,7 +225,7 @@ expect.tables.orders: the table holds [{"pk": "o-1", "status": "paid"}]
 |---|---|---|
 | `queues` | `"ship": [{"id": "o-1"}]` | The queue holds exactly these messages, in any order (in this order for a `.fifo` queue). A body that is a JSON object or list is compared as JSON; any other body as text (`"42"`) |
 | `tables` | `"orders": [{"pk": "o-1", "status": "shipping"}]` | The table holds exactly these items, in any order. A DynamoDB set is written as a list, in any order |
-| `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content, written as in `resources` (text, `{"$json": ...}`, `{"file": ...}` or `{"$b64": ...}`). `$json` compares as JSON, so spaces and key order do not matter, and [operators](reference.md#matching) work in it |
+| `buckets` | `"out": {"a.txt": "done"}` | The bucket holds exactly these keys with this content, written as in `resources` (text, `{"$json": ...}`, `{"$file": ...}` or `{"$b64": ...}`). `$json` compares as JSON, so spaces and key order do not matter, and [operators](reference.md#matching) work in it |
 | `calls` | `{"sqs.SendMessage": 1, "s3.DeleteObject": 0}` | The call happened this many times; `0` means never. The name is the boto3 service name and the AWS name of the operation: `send_message` is `sqs.SendMessage`, `table.update_item` is `dynamodb.UpdateItem`. It is the name in a "no stub for ..." message and in a stub's `operation`. A wrong name is an error that lists the names that are close. This is also how to check a topic: `"sns.Publish": 1`. To check what was published, use `mockkit.verify("sns.Publish", match={...})` in the test |
 
 The checks are exact: one message too many, or one field too many, fails. For a value that changes on every run,

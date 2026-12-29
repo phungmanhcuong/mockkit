@@ -28,6 +28,7 @@ and no network.
 | 🧩 **Any boto3 service** | One format for all. A test walks all 19,385 operations of 434 services; [99.8% pass](docs/services.md) |
 | ⚙️ **Start and end done for you** | The mock file is found by the test's name, sets up env, tables and queues, and checks them [at the end](docs/auto.md) |
 | ✅ **Stubs checked on load** | Keys, types, operations and error codes are checked against botocore's own models |
+| 🕵️ **Weak tests fail** | A test that checks nothing, and a request that no test of the run looks at ([which mock, when](docs/which-mock.md)) |
 | 🔁 **Real retry behaviour** | A stubbed throttle goes through botocore's retry decision, as it would against AWS |
 | 🌐 **HTTP on a real server** | `requests`, `httpx`, `urllib3`, `opensearch-py`: anything that opens a socket |
 | 📜 **OpenAPI contracts** | Generate stubs from a spec; check stub responses *and* your requests against it |
@@ -96,6 +97,18 @@ If the code builds the key wrong, no stub matches and the test fails with the fi
 > The [cookbook](docs/cookbook.md) has 26 recipes like this one: errors, pagination, Lambda, Textract, retries,
 > OpenSearch, third-party APIs, contracts, faults. Each one is a test that runs in CI.
 
+For a short answer the test needs no file:
+
+<!-- function: examples/which/test_which.py::test_what_the_payment_service_is_asked -->
+```python
+def test_what_the_payment_service_is_asked(mockkit):
+    mockkit.stub("POST /v1/refunds", {"json": {"order": "o-1", "cents": 1990}}, {"status": "paid"})
+    assert paybacks.refund(ORDER) == "paid"
+```
+
+A test that would not notice a mistake fails too: one that checks nothing, or a request that no test looks at.
+[Which mock, when](docs/which-mock.md) is one page, with rules to copy for coding agents.
+
 ## Tests that read as documentation
 
 Write the same test in business words. Stubs are named after the fact they make true:
@@ -150,6 +163,7 @@ supplies the response. Details: [how it works](docs/how-it-works.md).
 | [Setting up a test quickly](docs/setup.md) | One ini line instead of a conftest; mockkit writes the stub files, you fill in the answers |
 | [Code without tests](docs/legacy.md) | Where to test old code first (`mockkit scan`), and how to get past fixed addresses, globals and the clock without changing it |
 | [The start and the end of a test](docs/auto.md) | No marker and no setup lines: the mock file is found by name, creates tables and queues, and checks them at the end |
+| [Which mock, when](docs/which-mock.md) | No mock, a stub, moto or a check of what was sent; tests that would not notice a mistake; rules for coding agents |
 | [Which AWS services work](docs/services.md) | Every operation of every service, checked by a test; what a stub does not cover |
 | [Testing a whole flow](docs/flows.md) | Steps that depend on each other: messages, routing, timing, memory, moto |
 | [Requests, streams and schedules](docs/event-sources.md) | Events for a Lambda handler: API Gateway, function URL, load balancer, DynamoDB Streams, Kinesis, schedules, S3 |

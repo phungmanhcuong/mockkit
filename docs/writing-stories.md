@@ -239,7 +239,8 @@ pytest examples/stories examples/flows --mockkit-stories=docs/stories.md
 writes [docs/stories.md](stories.md): a summary table per feature, then every scenario with its steps, ✅ / ❌ / ⏭️,
 the examples table, skip and expected-failure reasons, and a collapsed block with links to the test and its stubs.
 
-- Deterministic: sorted, no timestamps, so it can be committed and reviewed in a pull request.
+- Deterministic: sorted, no timestamps, paths from the project or from `~`, so it can be committed and reviewed in a
+  pull request.
 - Works with `pytest -n auto` (pytest-xdist): the output equals a serial run.
 - A run with `-k` or `-m` that leaves tests out, or that stops early (`-x`, `--maxfail`), says so at the top
   ("Partial run").
@@ -264,7 +265,8 @@ usual:
 mockkit_aws = false
 ```
 
-or for one test, `@pytest.mark.mockkit(aws=False)`. The Given is then a sentence, with the setup as plain code under
+or for one test, `@pytest.mark.mockkit(aws=False)`. When the simulator holds one service and stubs answer the others, leave
+[only that one](simulators.md#leave-one-service-to-another-tool). The Given is then a sentence, with the setup as plain code under
 it; a When block keeps an error for the Then to check:
 
 ```python

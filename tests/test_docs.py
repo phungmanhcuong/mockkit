@@ -46,7 +46,7 @@ def test_links_and_images_resolve(page):
 def test_readme_code_blocks_equal_the_files_they_show():
     text = (ROOT / "README.md").read_text()
     blocks = re.findall(r"<!-- (file|function): ([^ ]+) -->\n```\w*\n(.*?)\n```", text, re.S)
-    assert len(blocks) == 4
+    assert len(blocks) == 5
     for kind, ref, code in blocks:
         if kind == "file":
             assert code == (ROOT / ref).read_text().rstrip(), ref
@@ -55,7 +55,7 @@ def test_readme_code_blocks_equal_the_files_they_show():
             assert code == gen_docs.functions(ROOT / file)[name], ref
 
 
-@pytest.mark.parametrize("page", ["docs/flows.md", "docs/mockito.md", "docs/setup.md"])
+@pytest.mark.parametrize("page", ["docs/flows.md", "docs/mockito.md", "docs/setup.md", "docs/which-mock.md"])
 def test_guides_show_the_real_examples(page):
     quoted = re.findall(r"<!-- function: ([^ ]+) -->\n```python\n(.*?)\n```", (ROOT / page).read_text(), re.S)
     assert quoted

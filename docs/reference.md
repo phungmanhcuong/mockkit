@@ -32,7 +32,7 @@ The file can also be written in [Jsonnet](jsonnet.md).
 | `service` | string | boto3 service name: `dynamodb`, `lambda`, `s3`, `textract`, … |
 | `operation` | string | API operation: `GetItem`, `Invoke`, … (did-you-mean on a typo) |
 | `match` | object | Partial match on the request parameters (see [matching](#matching)) |
-| `response` | object | The parsed response as JSON. Only the fields your code reads are needed; a wrong type or an unknown field is refused. Timestamps as ISO strings, blobs as base64 or inline JSON, streams (Lambda `Payload`, S3 `Body`) as JSON, text, or `{"$b64": …}`; `{"$b64": …}` gives bytes in every other blob field too. An event stream (Bedrock `stream`, S3 Select `Payload`) is a list of events, each an object with one key; an event that is an error is raised when the code reaches it |
+| `response` | object | The parsed response as JSON. Only the fields your code reads are needed; a wrong type or an unknown field is refused. Timestamps as ISO strings, blobs as base64 or inline JSON, streams (Lambda `Payload`, S3 `Body`) as JSON, text, or `{"$b64": …}`; `{"$b64": …}` gives bytes in every other blob field too, and `{"$file": "a.pdf"}` the bytes of a file, named from the mock file. An event stream (Bedrock `stream`, S3 Select `Payload`) is a list of events, each an object with one key; an event that is an error is raised when the code reaches it |
 | `error` | object | `code`, `message`, `status` (default: the one AWS documents, [below](#the-status-of-an-error)), `extra` (modeled fields such as `Item`), `unmodeled: true` for real codes the model lacks |
 | `plain` | bool | DynamoDB items, keys and values in plain JSON; `null` becomes `{"NULL": true}` |
 | `times` | int ≥ 1 | Serve at most N times; with file order this makes sequences |
@@ -132,7 +132,7 @@ raised, so `filterwarnings = error` is not affected. `"unmodeled": true` in the 
 | `path` | string | `/users/{id}`: one path segment per placeholder |
 | `match` | object | `query`, `headers` (case-insensitive), `json` (subset), `json_exact`, `body_contains`, `ndjson` (a body of JSON lines, matched line by line; `_bulk`, `_msearch`), `sigv4_service` (`es`, `aoss`, …; also presigned URLs), `sigv4_region` |
 | `status` | int | Default 200 |
-| `json` / `text` / `body_b64` | any | The body; one of them |
+| `json` / `text` / `body_b64` / `body_file` | any | The body; one of them. `body_file` is a file, named from the mock file, whose bytes are sent; give its `Content-Type` in `headers` |
 | `headers` | object | Response headers; `Content-Length` and hop-by-hop headers are dropped |
 | `delay` | number | Seconds before answering (client timeouts) |
 | `fault` | string | `connection_reset` (TCP reset) or `empty_response`: the client sees a connection error |
@@ -161,7 +161,11 @@ the run ([transactions](mysql.md#transactions-a-missing-commit)).
 | `"${name}"` | equal to what an earlier stub remembered |
 | `{"$exists": false}` | the key is absent (`true`: present, whatever its value). Only `true` and `false` are allowed |
 | `{"$unordered": [x, y]}` | the list has the same items in any order, each paired with one request item; with `plain`, it matches a DynamoDB list (`L`) or set (`SS`, `NS`) |
+| `{"$file": "a.pdf"}` | AWS bytes (S3 `Body`, Textract `Bytes`) equal to the file's; `{"$b64": "..."}` for bytes written here |
 | `true` | `true` only; `1` does not match |
+
+A `$` key that is nearly one of these is refused, with the right one: `` `$regx`: did you mean `$regex`? `` Other `$`
+keys, such as `$ref`, are data.
 
 Requests are compared in JSON form: bytes as JSON or base64, datetimes as ISO strings. A call with no matching stub
 fails with the first difference for each candidate stub.
@@ -175,11 +179,13 @@ fails with the first difference for each candidate stub.
 | `@pytest.mark.no_mockkit` | With `mockkit_auto`: leave this test, class or module without the mocks |
 | ini `mockkit_mocks_dir` | The folder name used above (default `mocks`) |
 | ini `mockkit_aws` / marker `aws=False` | `false`: AWS stubs off, AWS calls left to another tool such as a service simulator ([stories with a simulator](writing-stories.md#stories-with-a-service-simulator)) |
+| ini `mockkit_leave` / marker `leave=["textract"]` (also `Kit`) | These services are left to another tool, and stubs answer all others ([leave one service](simulators.md#leave-one-service-to-another-tool)). The marker wins |
+| ini `mockkit_weak` / marker `weak=` | `fail` (default), `note`, `off`: a test that checks nothing, and a request that no test of the run looks at ([which mock, when](which-mock.md#tests-that-would-not-notice)) |
 | `@pytest.mark.mockkit("a.json", "b.json", strict=True)` | Files relative to the test file. Closest marker first: a test's own file wins over a module's. `strict=False` skips the teardown checks; `moto=["dynamodb"]` lets [moto](flows.md#moto) answer calls no stub matches, `simulators=["dynamodb"]` a [service simulator](simulators.md) |
 | `values={"status": "paid"}` on the marker (also `Kit`, `kit.load`) | The arguments of a [Jsonnet](jsonnet.md) mock file that is a function |
 | `hosts=["https://pay.example.com"]` on the marker (also `Kit`) | Addresses written into the code lead to mockkit's server, `mysql://...` to its MySQL server ([guide](legacy.md#addresses-written-into-the-code)) |
 | ini `mockkit_simulators` | Services a [simulator](simulators.md) answers in every test, when no stub matches: `dynamodb`, `sqs`, `sns`, `s3`. A marker's `simulators=[...]` wins |
-| `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)`, and between them `.subscription(...)`, `.rule(...)`, `.notification(...)` ([routing](flows.md#routing-subscriptions-rules-and-notifications)) |
+| `mockkit` fixture | The active `Kit`: `.url`, `.calls`, `.stub(...)`, `.verify(...)`, `.in_order(...)`, `.answer(...)`, `.load(file)`, `.memory.values`; with moto `.table(...)`, `.queue(...)`, `.bucket(...)`, `.topic(...)`, `.stream(...)`, and between them `.subscription(...)`, `.rule(...)`, `.notification(...)` ([routing](flows.md#routing-subscriptions-rules-and-notifications)) |
 | ini `mockkit_complete_answers` | `true`: every AWS stub must hold the members the botocore model calls required (default `false`: a stub needs only the fields your code reads). `"partial": true` lets one stub out |
 | ini `mockkit_limits` | `true` (default): a request over a documented AWS limit gets AWS's error. `warn`: only a warning. `false`: not checked. In `[tool.pytest]` of pytest 9 in quotes. A `limits` key in a mock file wins ([limits](limits.md)) |
 | `--mockkit-weather=rough`, marker `weather=` | Messages come twice or out of order, reads are stale, batches done in part, calls throttled: what AWS documents it may do. `calm` (default), `rough`, or effects by name. The marker wins, then a `weather` key in a mock file ([weather](weather.md)) |
@@ -200,12 +206,13 @@ fails with the first difference for each candidate stub.
 |---|---|
 | `AwsMock(entries, record=False, limits=None)` | Context manager with inline AWS stubs; mocks nest, the innermost answers first |
 | `HttpMock(entries)` | Local HTTP server (`.start()`, `.url`, `.stop()`, `.calls`, `.unmatched`) |
-| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=None, complete_answers=False, strict_age=False, deny=None, policy=None, weather=None, seed=None, values=None, hosts=())` | Both, from files; `verify()` with no arguments runs the teardown checks |
+| `Kit(*files, base=".", record=False, strict=True, settle=1.0, limits=None, complete_answers=False, strict_age=False, deny=None, policy=None, weather=None, seed=None, values=None, hosts=(), leave=())` | Both, from files; `verify()` with no arguments runs the teardown checks |
 | `kit.calls` | Every AWS and HTTP call of the test, as `Call` objects (`.seq`, `.kind`, `.target`, `.stub`, `.request`, `.thread`), in order. An SDK's own retries are calls too: `.attempt` is 1, 2, 3, …, and `.waited` the seconds the SDK would have slept so far. "Gave up after 3 attempts, about 3 seconds": `kit.calls[-1].attempt == 3 and kit.calls[-1].waited <= 3` |
 | `kit.clock` | The clock of the test: `.now()`, `.advance(minutes=15)`, `.set(datetime)`, `with .frozen(using=None):` for the code under test ([time](flows.md#time)) |
 | `kit.weather` | `.applied`: what the [weather](weather.md) did to this test; `.seed`; `.report()` as in a failed test |
 | `kit.verify(target, *, stub=None, times=None, at_least=None, at_most=None, match=None, plain=False, timeout=None, after=None)` | How often a call happened; no count = exactly once; returns the calls ([Mockito](mockito.md#verify-how-often)) |
 | `kit.in_order(*steps)` | Targets or `Call`s happened in this order; a target called more than once must be narrowed down |
+| `kit.stub(target, match=None, response=None, *, error=None, status=None, headers=None, times=None, lenient=False, name=None, plain=True)` | [A stub in one line](#a-stub-in-one-line) |
 | `kit.answer(target, fn, *, plain=False, match=None, times=None, lenient=False, name=None)` | Answer an AWS call with `fn(request)` ([Mockito](mockito.md#answer-one-function-instead-of-many-stubs)) |
 | `kit.deny(action, resource="*", *, lenient=False)` | From now on such a call gets the service's access-denied error ([permissions](permissions.md#deny)) |
 | `kit.as_role(policy=None, name="role")` | `with` block: calls the test makes itself are under `deny` and `policy` too ([whose calls are checked](permissions.md#whose-calls-are-checked)), or under a role of its own |
@@ -219,6 +226,28 @@ fails with the first difference for each candidate stub.
 | `mockkit.sources` | Events for a handler: `rest_api`, `http_api`, `function_url`, `alb`, `dynamodb_stream`, `kinesis`, `s3`, `s3_test_event`, `scheduled_rule`, `scheduler` ([table](event-sources.md)) |
 | `MockError` | Raised for every stub problem (subclass of `AssertionError`) |
 
+### A stub in one line
+
+For a test that needs no file. It is checked like a stub in a mock file, and `times`, `lenient` and `name` mean the same:
+
+```python
+mockkit.stub("dynamodb.GetItem", {"Key": {"pk": "SKU#kettle"}}, {"Item": {"qty": 12}})
+mockkit.stub("dynamodb.PutItem", error="ConditionalCheckFailedException")
+mockkit.stub("POST /v1/refunds", {"json": {"amount": 3000}}, {"id": "r-1"}, status=201)
+mockkit.stub("GET /label.pdf", response={"$file": "label.pdf"}, headers={"Content-Type": "application/pdf"})
+mockkit.stub("GET /v1/rates", error="connection_reset")
+```
+
+| Part | Meaning |
+|---|---|
+| target | `"service.Operation"` or `"METHOD /path"`, as in `verify` |
+| `match` | As in a mock file. `None` takes any request and `{}` says so on purpose ([why it matters](which-mock.md#a-request-that-no-test-looks-at)) |
+| `response` | AWS: the parsed response. HTTP: JSON; text, bytes or `{"$file": ...}` are sent as they are. A path counts from the test file |
+| `error` | AWS: an error code, or the whole `error` object. HTTP: a `fault` |
+| `plain` | DynamoDB values are plain (`{"qty": 12}`). `plain=False` takes the typed form (`{"qty": {"N": "12"}}`), which is refused otherwise |
+
+Messages name the line of the test: `unused stub test_stock.py:12: stub dynamodb.GetItem`.
+
 ## Long jobs: `mockkit.jobs`
 
 Each function returns stubs for `kit.load_doc({"aws": [...]})` (the `mockkit` fixture is a `Kit`), or for a mock file. The
@@ -226,9 +255,9 @@ test says which statuses the job goes through; the last one repeats.
 
 | Function | Answers |
 |---|---|
-| `execution(("RUNNING", "SUCCEEDED"), output=...)` | Step Functions `StartExecution`, then `DescribeExecution`. `output` comes with `SUCCEEDED` only (`null` when you give none), `error=` and `cause=` with `FAILED`. Statuses that end with `ABORTED` also answer `StopExecution` |
+| `execution(("RUNNING", "SUCCEEDED"), output=...)` | Step Functions `StartExecution`, then `DescribeExecution`. `output` comes with `SUCCEEDED` only (`null` when you give none), `error=` and `cause=` with `FAILED`. Statuses that end with `ABORTED` also answer `StopExecution`. `input=` is what the start must send, compared as JSON |
 | `sync_execution("SUCCEEDED", output=...)` | `StartSyncExecution` of an Express state machine. A failed execution is [also a 200 answer](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartSyncExecution.html), with `status`, `error` and `cause` |
-| `textract_job(kind, ("IN_PROGRESS", "SUCCEEDED"), blocks=[...])` | Textract `Start...` and `Get...`. `kind` is `"analysis"`, `"detection"`, `"expense"` or `"lending"`; `blocks` is the list the job returns |
+| `textract_job(kind, ("IN_PROGRESS", "SUCCEEDED"), blocks=[...])` | Textract `Start...` and `Get...`. `kind` is `"analysis"`, `"detection"`, `"expense"` or `"lending"`; `blocks` is the list the job returns, `match=` what the start must ask for |
 
 - **Two jobs in one test**: call the function twice and give each its own `name=` or `arn=` (Step Functions) or `job_id=`
   (Textract). Each answers one start, in order; one start more than jobs fails with "used up".
@@ -272,6 +301,7 @@ holds `$todo` does not load. A failed test shows the stub for an HTTP call nothi
 | `mockkit doctor [PATH]` | The recordings under PATH by age, and which to record again |
 | `mockkit render FILE [--value NAME=VALUE]` | Print the JSON a [Jsonnet](jsonnet.md) file becomes; `check` takes `--value` too |
 | `mockkit scan PATH... [--all]` | Where to test code that has no tests, and what to mock there; reads the source, never runs it ([guide](legacy.md)) |
+| `mockkit fmt PATH... [--check]` | Write mock files and `*.cases.json` on fewer lines: what fits on a line of 118 stays on it. The content, the key order and the way numbers are written stay. Other JSON and Jsonnet are not touched. `--check` writes nothing and exits with 1 when a file would change |
 | `mockkit schema` | Print the JSON Schema of mock files |
 
 ## Editor help
